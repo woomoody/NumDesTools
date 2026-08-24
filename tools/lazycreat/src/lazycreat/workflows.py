@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import anyio
+from playwright.async_api import APIResponse, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from .config import Config
+from .errors import LazycreatError
+from .models import AssetKind, GenerateRequest
+from .output import make_run_dir
+
+
+@dataclass(frozen=True, slots=True)
+class StatusResult:
+    status: str
+    progress: int
+    url: str | None
+
+
+def strip_preview_query(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def parse_status(payload: dict[str, str | int | None]) -> StatusResult:
+    status = payload.get("status")
+    progress = payload.get("progress", 0)
+    url = payload.get("url")
+    if not isinstance(status, str) or status not in {"processing", "completed"}:
+        raise LazycreatError(f"视频状态无效：{json.dumps(payload, ensure_ascii=False)}")
+    if not isinstance(progress, int) or not 0 <= progress <= 100:
+        raise LazycreatError("视频状态进度无效")
+    if url is not None and not isinstance(url, str):
+        raise LazycreatError("视频状态 URL 无效")
+    return StatusResult(status, progress, url)
+
+
+async def fill_request(page: Page, request: GenerateRequest) -> None:
+    if request.reference_images:
+        await page.locator('input[type="file"]').first.set_input_files(
+            [str(path) for path in request.reference_images]
+        )
+    prompt = page.locator(
+        {
+            AssetKind.IMAGE: '[data-testid="image-prompt"]',
+            AssetKind.VIDEO: '[data-testid="video-prompt"]',
+            AssetKind.VOICE: '[data-testid="voice-prompt"]',
+        }[request.kind]
+    ).first
+    if await prompt.count() == 0:
+        prompt = page.locator("textarea").first
+    await prompt.fill(request.prompt)
+    if request.model:
+        model = page.locator("h3").filter(has_text=request.model).last
+        if await model.count() == 0:
+            model = page.get_by_text(request.model, exact=True).last
+        await model.click()
+    for name, value in request.parameters.items():
+        control = page.get_by_label(name, exact=True).first
+        if await control.count():
+            await control.fill(str(value))
+            continue
+        option = page.get_by_role("button", name=str(value), exact=True).last
+        if await option.count():
+            await option.click()
+
+
+async def _save_response(
+    response: APIResponse, destination: Path, kind: AssetKind, max_bytes: int
+) -> Path:
+    if not response.ok:
+        raise LazycreatError(f"下载 {kind.value} 失败：HTTP {response.status}")
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+    allowed = {
+        AssetKind.IMAGE: {"image/png", "image/jpeg", "image/webp"},
+        AssetKind.VIDEO: {"video/mp4", "video/webm", "application/octet-stream"},
+        AssetKind.VOICE: {"audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav"},
+    }[kind]
+    if content_type not in allowed:
+        raise LazycreatError(f"下载内容类型不受支持：{content_type or '未知'}")
+    body = await response.body()
+    if not body or len(body) > max_bytes:
+        raise LazycreatError(f"下载内容大小无效：{len(body)} bytes")
+    destination.write_bytes(body)
+    return destination
+
+
+async def _get_media(
+    page: Page, url: str, destination: Path, kind: AssetKind, max_bytes: int
+) -> Path:
+    return await _save_response(await page.request.get(url), destination, kind, max_bytes)
+
+
+async def download_image(page: Page, output_dir: Path, max_bytes: int, index: int) -> Path:
+    try:
+        await page.locator('button[title="下载图片"]').last.wait_for(
+            state="attached", timeout=300_000
+        )
+    except PlaywrightTimeoutError as exc:
+        raise LazycreatError("等待图片生成结果超时") from exc
+    images = page.locator("img[src]")
+    for image_index in range(await images.count() - 1, -1, -1):
+        source = await images.nth(image_index).get_attribute("src")
+        if source and not source.startswith("data:"):
+            original = strip_preview_query(source)
+            return await _get_media(
+                page, original, output_dir / f"image-{index:02d}.png", AssetKind.IMAGE, max_bytes
+            )
+    raise LazycreatError("图片生成完成但没有原始媒体地址")
+
+
+def video_task_ids(payload: object) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    candidates = [payload.get("id"), payload.get("ids"), payload.get("content_ids")]
+    for candidate in candidates:
+        if isinstance(candidate, (str, int)):
+            return [str(candidate)]
+        if isinstance(candidate, list):
+            ids = [str(value) for value in candidate if isinstance(value, (str, int))]
+            if ids:
+                return ids
+    return []
+
+
+async def download_video(
+    page: Page, response: APIResponse, output_dir: Path, max_bytes: int, index: int, timeout: int
+) -> Path:
+    if not response.ok:
+        raise LazycreatError(f"视频任务提交失败：HTTP {response.status}")
+    payload = await response.json()
+    task_ids = video_task_ids(payload)
+    if not task_ids:
+        raise LazycreatError("视频任务响应缺少 id")
+    task_id = task_ids[0]
+    with anyio.fail_after(timeout):
+        while True:
+            status_response = await page.request.get(
+                f"https://ai.solotopiax.com/api/content/status/{task_id}"
+            )
+            if not status_response.ok:
+                raise LazycreatError(f"视频状态查询失败：HTTP {status_response.status}")
+            status_payload = await status_response.json()
+            if not isinstance(status_payload, dict):
+                raise LazycreatError("视频状态响应不是对象")
+            status = parse_status(status_payload)
+            if status.status == "completed":
+                if status.url is None:
+                    raise LazycreatError("视频已完成但没有媒体地址")
+                return await _get_media(
+                    page,
+                    status.url,
+                    output_dir / f"video-{index:02d}.mp4",
+                    AssetKind.VIDEO,
+                    max_bytes,
+                )
+            await anyio.sleep(2)
+
+
+async def download_voice(page: Page, output_dir: Path, max_bytes: int, index: int) -> Path:
+    audio = page.locator("audio[src]").last
+    try:
+        await audio.wait_for(state="attached", timeout=300_000)
+        source = await audio.get_attribute("src")
+    except PlaywrightTimeoutError as exc:
+        raise LazycreatError("等待语音生成超时") from exc
+    if not source:
+        raise LazycreatError("语音生成完成但没有音频地址")
+    return await _get_media(
+        page, source, output_dir / f"voice-{index:02d}.mp3", AssetKind.VOICE, max_bytes
+    )
+
+
+async def generate_one(
+    request: GenerateRequest, page: Page, output_dir: Path, index: int, config: Config
+) -> Path:
+    await fill_request(page, request)
+    button = page.locator(
+        {
+            AssetKind.IMAGE: '[data-testid="image-generate"]',
+            AssetKind.VIDEO: '[data-testid="video-generate"]',
+            AssetKind.VOICE: '[data-testid="voice-generate"]',
+        }[request.kind]
+    ).first
+    if await button.count() == 0:
+        raise LazycreatError(f"未找到 {request.kind.value} 生成控件")
+    match request.kind:
+        case AssetKind.IMAGE:
+            await button.click()
+            return await download_image(page, output_dir, config.download_max_bytes, index)
+        case AssetKind.VIDEO:
+            async with page.expect_response(
+                lambda response: "/api/video/generate" in response.url
+            ) as event:
+                await button.click()
+            return await download_video(
+                page,
+                await event.value,
+                output_dir,
+                config.download_max_bytes,
+                index,
+                config.generation_timeout_sec,
+            )
+        case AssetKind.VOICE:
+            await button.click()
+            return await download_voice(page, output_dir, config.download_max_bytes, index)
+
+
+async def generate(request: GenerateRequest, page: Page, config: Config) -> list[Path]:
+    output_dir = make_run_dir(request.output_dir, request.kind.value)
+    results: list[Path] = []
+    for index in range(request.count):
+        result = await generate_one(request, page, output_dir, index + 1, config)
+        results.append(result)
+        print(f"已串行完成第 {index + 1}/{request.count} 个：{result}")
+    return results

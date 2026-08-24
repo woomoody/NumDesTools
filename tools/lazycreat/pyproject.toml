@@ -1,0 +1,40 @@
+[project]
+name = "lazycreat"
+version = "0.1.0"
+description = "TUI automation for generating assets through the authenticated AI web UI"
+requires-python = ">=3.13"
+dependencies = [
+    "playwright>=1.55",
+    "pydantic>=2.11",
+    "rich>=14.0",
+    "anyio>=4.10",
+]
+
+[project.scripts]
+lazycreat = "lazycreat.cli:main"
+
+[tool.uv]
+package = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "ruff>=0.12",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

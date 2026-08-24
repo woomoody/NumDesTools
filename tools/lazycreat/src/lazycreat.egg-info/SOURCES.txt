@@ -1,0 +1,17 @@
+README.md
+pyproject.toml
+src/lazycreat/__init__.py
+src/lazycreat/backend.py
+src/lazycreat/browser.py
+src/lazycreat/cli.py
+src/lazycreat/config.py
+src/lazycreat/errors.py
+src/lazycreat/models.py
+src/lazycreat/output.py
+src/lazycreat.egg-info/PKG-INFO
+src/lazycreat.egg-info/SOURCES.txt
+src/lazycreat.egg-info/dependency_links.txt
+src/lazycreat.egg-info/entry_points.txt
+src/lazycreat.egg-info/requires.txt
+src/lazycreat.egg-info/top_level.txt
+tests/test_models.py

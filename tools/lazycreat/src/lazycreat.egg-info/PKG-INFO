@@ -1,0 +1,9 @@
+Metadata-Version: 2.4
+Name: lazycreat
+Version: 0.1.0
+Summary: TUI automation for generating assets through the authenticated AI web UI
+Requires-Python: >=3.13
+Requires-Dist: playwright>=1.55
+Requires-Dist: pydantic>=2.11
+Requires-Dist: rich>=14.0
+Requires-Dist: anyio>=4.10

@@ -1,0 +1,4 @@
+playwright>=1.55
+pydantic>=2.11
+rich>=14.0
+anyio>=4.10

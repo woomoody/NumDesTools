@@ -1,0 +1,2 @@
+[console_scripts]
+lazycreat = lazycreat.cli:main
