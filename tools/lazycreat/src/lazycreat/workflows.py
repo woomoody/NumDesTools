@@ -55,11 +55,16 @@ async def fill_request(page: Page, request: GenerateRequest) -> None:
     if await prompt.count() == 0:
         prompt = page.locator("textarea").first
     await prompt.fill(request.prompt)
-    if request.model:
-        model = page.locator("h3").filter(has_text=request.model).last
-        if await model.count() == 0:
-            model = page.get_by_text(request.model, exact=True).last
-        await model.click()
+    if request.model is not None:
+        labels = await page.locator("h3").all_text_contents()
+        model_index = next(
+            (index for index, label in enumerate(labels) if label.strip() == request.model),
+            None,
+        )
+        if model_index is None:
+            available = ", ".join(label.strip() for label in labels if label.strip()) or "无"
+            raise LazycreatError(f"未找到请求的模型标签：{request.model}；可用标签：{available}")
+        await page.locator("h3").nth(model_index).click()
     for name, value in request.parameters.items():
         control = page.get_by_label(name, exact=True).first
         if await control.count():
