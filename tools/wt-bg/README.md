@@ -1,0 +1,82 @@
+# wt-bg — Windows Terminal background rotator with preference learning
+
+Rotates the WT background through an image library on a timer, lets you skip the
+current one with a key, retires images you skip 3× (without deleting the file),
+and generates 10 fresh images nightly that show first the next day.
+
+## Layout
+
+- `wtbg/engine.py` — pure rotation engine (pick/skip/exclude/new-batch). No I/O.
+- `wtbg/store.py` — JSON state persistence (`state.json`).
+- `wtbg/wt_settings.py` — edits `profiles.defaults.backgroundImage` in WT
+  settings.json (atomic write; new filename → WT hot-reloads, sidesteps cache).
+- `wtbg/library.py` — scan library dir, download by URL.
+- `wtbg/generator.py` — lazycreat-first gpt-image-2 generation with LiteLLM fallback.
+- `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `daily`.
+- `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `skip`.
+- `state.json` — runtime state (per-image skip_count/shown/last_shown/excluded/is_new).
+- Library: `C:\Users\cent\Pictures\WT\lib\`.
+
+## CLI
+
+Run with the venv python (any cwd — `cli.py` bootstraps its own sys.path):
+
+```
+C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python.exe C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\wtbg\cli.py <cmd>
+  import-seed <urls.txt>   download favorite images (one-time; skips existing)
+  rotate                   pick + apply next, record shown, save  (scheduler: 30 min)
+  skip                     skip current, apply + record next     (hotkey: Ctrl+Shift+B)
+  daily                    generate 10 via gpt-image-2, mark priority (scheduler: 03:07)
+  dedupe                   find near-duplicates via pHash, list (dry-run). --apply moves
+                           duplicates to .dedupe-trash/ and marks them excluded.
+                           --threshold N (default 6) sets the Hamming-distance cutoff.
+  taste                    recompute taste.json (search keywords + gen prompt driven by
+                           the library's tags; prompts the LLM to AVOID duplicating
+                           existing themes when deriving new directions)
+  backfill-tags            fill missing image tags via vision; skips tagged images and
+                           does not rename files or change scores
+```
+
+### Dedupe & diversity
+
+Two mechanisms keep the library from filling with near-duplicates:
+
+- **`dedupe` command** — pHash (DCT-based perceptual hash) clusters images within
+  `DEDUPE_THRESHOLD` bits; each cluster keeps the highest-score image and the rest
+  move to `.dedupe-trash/` (file stays on disk, just marked `excluded` so rotation
+  skips it). Run `dedupe` (dry-run) first to preview, then `dedupe --apply`.
+- **search/gen-time rejection** — `daily` computes a pHash for every web-downloaded
+  and AI-generated image and rejects any within `DEDUPE_THRESHOLD` of an existing
+  library image (deletes the just-downloaded file, doesn't count toward the batch).
+  The `taste` LLM prompt is also rewritten to derive directions DISTINCT from the
+  library's existing tags, so searches and generations target new themes.
+
+## Scheduled (Task Scheduler)
+
+- `WT-BG-Rotate` — every 30 min.
+- `WT-BG-Daily` — daily 03:07.
+- `wt-bg-skip.lnk` in Startup — launches the AHK hotkey at logon.
+
+List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate /f`.
+
+## Behavior
+
+- Selection: unshown "new" (daily batch) first, then least-recently-shown.
+- Skip bumps the skipped image to the back of the line and +1 skip_count.
+- 3 skips → `excluded: true` (never picked again; file stays on disk).
+- Daily batch: `is_new: true` until first showing, then merges into normal rotation.
+
+## Tunables
+
+- Rotate interval: recreate `WT-BG-Rotate` with a different `/mo` (minutes).
+- Skip key: edit `^+b` in `wt-bg-skip.ahk` (don't use `^+p` — that's WT's palette).
+- Generation prompt: `GEN_PROMPT` in `wtbg/cli.py`.
+- Gateway key: `LITELLM_KEY` env var; optional comma-separated fallback keys use
+  `WT_BG_FALLBACK_KEYS`.
+- Pexels key: `PEXELS_API_KEY` env var.
+- Set `LAZYCREAT_WTBG=0` to skip lazycreat and use LiteLLM directly.
+- Library dir / state path: constants at the top of `wtbg/cli.py`.
+
+## Tests
+
+`uv run pytest` — 15 tests, engine + store + wt_settings + library + generator.

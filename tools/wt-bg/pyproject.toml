@@ -1,0 +1,13 @@
+[project]
+name = "wt-bg"
+version = "0.1.0"
+description = "Windows Terminal background rotator with skip-based preference learning"
+requires-python = ">=3.13"
+dependencies = [
+    "pillow>=12.3.0",
+    "pytest>=9.1.1",
+    "requests>=2.34.2",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

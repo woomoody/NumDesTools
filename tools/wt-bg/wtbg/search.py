@@ -1,0 +1,65 @@
+"""Search images via the Pexels API (key required). Returns downloaded
+filenames in the library dir. Skips already-downloaded (by pexels photo id).
+"""
+
+from __future__ import annotations
+from pathlib import Path
+
+import requests
+
+from wtbg.phash import are_similar
+
+PEXELS_API = "https://api.pexels.com/v1/search"
+
+
+def is_duplicate_of_library(
+    new_hash: str, existing_hashes: list[str], threshold: int = 8
+) -> bool:
+    """True if `new_hash` is within `threshold` bits of any existing library hash.
+
+    Used after a web/AI image is downloaded to reject near-duplicates before
+    they enter rotation. Pure (no I/O) so it can be tested without files.
+    """
+    return any(are_similar(new_hash, h, threshold) for h in existing_hashes)
+
+
+def search_pexels(
+    query: str,
+    count: int,
+    dest_dir: str,
+    api_key: str,
+    negative_keywords: list[str] | None = None,
+) -> list[str]:
+    """Search Pexels for `query`, download up to `count` photos into dest_dir.
+    Returns the downloaded (or already-present) filenames. Skips existing."""
+    negative = negative_keywords or []
+    search_query = " ".join([query, *(f"-{keyword}" for keyword in negative)])
+    resp = requests.get(
+        PEXELS_API,
+        params={"query": search_query, "per_page": count},
+        headers={"Authorization": api_key},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    photos = resp.json().get("photos", [])
+    fns: list[str] = []
+    lowered_negative = [keyword.lower() for keyword in negative]
+    accepted = [
+        photo
+        for photo in photos
+        if not any(
+            keyword in str(photo.get("alt", "")).lower() for keyword in lowered_negative
+        )
+    ]
+    for p in accepted[:count]:
+        url = p["src"]["original"]
+        fn = f"pexels-photo-{p['id']}.jpeg"
+        dest = Path(dest_dir) / fn
+        if dest.exists():
+            fns.append(fn)
+            continue
+        r = requests.get(url, timeout=60)
+        r.raise_for_status()
+        dest.write_bytes(r.content)
+        fns.append(fn)
+    return fns
