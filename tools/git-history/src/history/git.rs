@@ -117,7 +117,7 @@ pub(super) fn pipe_diff_two_to_delta(
 
 fn pipe_git_to_delta_and_less(git_command: &mut Command) -> io::Result<()> {
     // git diff → delta → 临时文件（管道完整执行完才进 less，避免 less 提前 q 退出导致管道死锁）
-    let tmp = std::env::temp_dir().join(format!("git-tui-diff-{}.txt", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("git-history-diff-{}.txt", std::process::id()));
     {
         let mut git = git_command.stdout(Stdio::piped()).spawn()?;
         let git_stdout = git

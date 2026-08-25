@@ -4,7 +4,7 @@ use std::{env, io, path::PathBuf, process::Command};
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("git-tui: {error}");
+        eprintln!("git-history: {error}");
         std::process::exit(1);
     }
 }
@@ -19,7 +19,10 @@ fn run() -> io::Result<()> {
     {
         Some("history") => {
             let file = args.next().map(PathBuf::from).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "用法: git-tui history <file>")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "用法: git-history history <file>",
+                )
             })?;
             if args.next().is_some() {
                 return Err(io::Error::new(
@@ -31,11 +34,11 @@ fn run() -> io::Result<()> {
         }
         Some(command) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("未知子命令: {command}\n用法: git-tui history <file>"),
+            format!("未知子命令: {command}\n用法: git-history history <file>"),
         )),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "用法: git-tui history <file>",
+            "用法: git-history history <file>",
         )),
     }
 }
