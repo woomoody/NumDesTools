@@ -1,0 +1,51 @@
+#!/usr/bin/env pwsh
+# 同步远程：先 push，远端有新提交被拒绝则 pull --rebase 后重试 push
+# 自动检测：未 push commit 无 LFS 文件则跳过 LFS 检查（快 ~7s），有 LFS 则正常 push
+$ErrorActionPreference = "Continue"
+
+# fetch 刷新 remote-tracking（缩 pre-push LFS 扫描范围，issue #5505；有 LFS commit 也提速）
+Write-Output "Fetching origin (refresh remote-tracking)..."
+git fetch origin --quiet 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Output "fetch 失败，继续（LFS 扫描范围可能偏大）" }
+
+# 检测未 push commit 是否含 LFS 文件（默认保守=有 LFS，检测成功且无 LFS 才 skip）
+$hasLfs = $true
+try {
+    $files = git log --name-only --format='' "@{u}..HEAD" 2>$null | Where-Object { $_.Trim() }
+    if ($files) {
+        $hasLfs = $false
+        foreach ($f in $files) {
+            $attr = git check-attr filter -- $f 2>$null
+            if ($attr -match 'filter:\s*lfs') { $hasLfs = $true; break }
+        }
+    }
+} catch {}
+
+if (-not $hasLfs) {
+    $env:GIT_LFS_SKIP_PUSH = '1'
+    Write-Output "Unpushed commits have no LFS files → skip LFS check (faster)."
+} else {
+    Remove-Item Env:\GIT_LFS_SKIP_PUSH -ErrorAction SilentlyContinue
+    Write-Output "Unpushed commits contain LFS files (or detection failed) → push with LFS check."
+}
+
+Write-Output "Pushing..."
+git push
+if ($LASTEXITCODE -eq 0) {
+    Write-Output "Pushed successfully."
+} else {
+    Write-Output "Push rejected (exit $LASTEXITCODE), pulling with rebase..."
+    git pull --rebase
+    if ($LASTEXITCODE -eq 0) {
+        Write-Output "Rebase OK, retrying push..."
+        git push
+        if ($LASTEXITCODE -eq 0) {
+            Write-Output "Pushed successfully."
+        } else {
+            Write-Output "Push failed again (exit $LASTEXITCODE)."
+        }
+    } else {
+        Write-Output "Pull --rebase failed (exit $LASTEXITCODE, likely conflicts)."
+        Write-Output "Resolve conflicts then run: git rebase --continue && git push"
+    }
+}

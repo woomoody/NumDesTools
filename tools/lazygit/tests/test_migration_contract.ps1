@@ -14,7 +14,7 @@ Assert-True (Test-Path -LiteralPath $rustProject) 'tools/git-history/Cargo.toml 
 $configText = Get-Content -LiteralPath $config -Raw -Encoding UTF8
 Assert-True (($configText -split "`r?`n" | Where-Object { $_ -match 'git-history\.exe history' }).Count -eq 2) 'file history commands use git-history.exe'
 Assert-True ($configText -match 'tools/lazygit/lazygit-pager\.cmd') 'LazyGit pager uses tools/lazygit'
-Assert-True ($configText -match 'Documents/LazyGit/(ai_commit|sync_push|conflict_manager)') 'personal helpers remain in old directory'
+Assert-True ($configText -match 'tools/lazygit/(ai_commit|sync_push|conflict_manager)') 'migrated helpers use tools/lazygit'
 Assert-True (-not ($configText -match 'Documents/LazyGit/lazygit-pager')) 'public pager does not use old path'
 
 $packageText = Get-Content -LiteralPath $rustProject -Raw -Encoding UTF8

@@ -26,7 +26,7 @@ customCommands:
   - key: t
     description: "切换 skip-worktree（假设不变）"
     context: files
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/toggle_skip_worktree.ps1 {{ .SelectedFile.Name | quote }}"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/toggle_skip_worktree.ps1 {{ .SelectedFile.Name | quote }}"
     output: log
     loadingText: "正在切换 skip-worktree..."
   - key: "T"
@@ -46,31 +46,31 @@ customCommands:
   - key: "<c-a>"
     description: "AI 生成 commit message"
     context: files
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/ai_commit.ps1"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/ai_commit.ps1"
     output: log
     loadingText: "AI 正在分析 diff 生成 commit message..."
   - key: "<f5>"
     description: "同步远程（先push，冲突再pull --rebase重推）"
     context: global
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/sync_push.ps1"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/sync_push.ps1"
     output: log
     loadingText: "正在拉取并推送..."
   - key: "<ctrl+e>"
     description: "Excel 索引搜索（fzf 风格）"
     context: global
-    command: "wt new-tab pwsh -NoProfile -File C:/Users/cent/Documents/LazyGit/search_excel.ps1"
+    command: "wt new-tab pwsh -NoProfile -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/search_excel.ps1"
     output: log
     loadingText: "正在打开 Excel 索引搜索..."
   - key: "<ctrl+x>"
     description: "xlsx 全功能冲突管理器（Picker + WPF 解决）"
     context: global
-    command: "pwsh -NoProfile -File C:/Users/cent/Documents/LazyGit/conflict_manager.ps1"
+    command: "pwsh -NoProfile -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/conflict_manager.ps1"
     output: terminal
     loadingText: "正在加载冲突管理器..."
   - key: "X"
     description: "xlsx 全功能冲突管理器（Picker + TUI 解决，体验版）"
     context: global
-    command: "pwsh -NoProfile -File C:/Users/cent/Documents/LazyGit/conflict_manager_tui.ps1"
+    command: "pwsh -NoProfile -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/conflict_manager_tui.ps1"
     output: terminal
     loadingText: "正在加载冲突管理器（TUI）..."
   - key: "U"
@@ -88,18 +88,18 @@ customCommands:
   - key: "U"
     description: "从全仓库选择文件并查看提交历史"
     context: global
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/file_history.ps1"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/file_history.ps1"
     output: terminal
     loadingText: "正在选择文件提交历史..."
   - key: "Q"
     description: "整个提交 revert（不 commit，可在 Files 面板挑着丢弃）"
     context: commits
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/revert_commit_no_commit.ps1 -Hash {{ .SelectedCommit.Hash }}"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/revert_commit_no_commit.ps1 -Hash {{ .SelectedCommit.Hash }}"
     output: log
     loadingText: "正在 revert（不 commit）..."
   - key: "m"
     description: "用预填消息直接 commit（配合 Q/W）"
     context: files
-    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/cent/Documents/LazyGit/commit_from_merge_msg.ps1"
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/commit_from_merge_msg.ps1"
     output: log
     loadingText: "正在提交..."
