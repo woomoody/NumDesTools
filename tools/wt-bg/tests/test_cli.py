@@ -7,6 +7,7 @@ from wtbg.cli import (
     _record_panel_skips,
     cmd_backfill_tags,
     daily_batch_counts,
+    _rename_on_add,
 )
 from wtbg.engine import RotationEngine
 
@@ -21,6 +22,37 @@ def test_daily_batch_counts_are_capacity_based():
     assert daily_batch_counts(40) == (6, 2)
     assert daily_batch_counts(39) == (8, 2)
     assert daily_batch_counts(0) == (8, 2)
+
+
+def test_vision_rename_preserves_generation_provenance(monkeypatch, tmp_path):
+    source = tmp_path / "lazycreat-geode.png"
+    source.write_bytes(b"image")
+    monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(
+        "wtbg.cli.describe_image", lambda _: {"slug": "crystal-cave", "tags": []}
+    )
+
+    renamed, _ = _rename_on_add(source.name, is_ai=True, taken={source.name})
+
+    assert renamed == "lazycreat-crystal-cave-ai.png"
+    assert (tmp_path / renamed).exists()
+
+
+def test_vision_rename_failure_keeps_source_specific_name(monkeypatch, tmp_path):
+    source = tmp_path / "litellm-geode.png"
+    source.write_bytes(b"image")
+    monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(
+        "wtbg.cli.describe_image",
+        lambda _: (_ for _ in ()).throw(RuntimeError("vision down")),
+    )
+
+    try:
+        _rename_on_add(source.name, is_ai=True, taken={source.name})
+    except RuntimeError:
+        pass
+
+    assert source.exists()
 
 
 def test_elapsed_none_when_missing_or_blank():

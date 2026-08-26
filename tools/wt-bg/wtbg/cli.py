@@ -382,6 +382,16 @@ def _rename_on_add(old_fn: str, is_ai: bool, taken: set[str]) -> tuple[str, list
     -ai suffix; web images don't. Returns (new_filename, tags)."""
     d = describe_image(str(LIBRARY_DIR / old_fn))
     slug = d.get("slug", "image")
+    provenance = next(
+        (
+            prefix
+            for prefix in ("lazycreat-", "litellm-", "gen-")
+            if old_fn.startswith(prefix)
+        ),
+        "",
+    )
+    if provenance:
+        slug = provenance + slug
     if is_ai:
         slug += "-ai"
     new = _unique_name(slug, Path(old_fn).suffix, taken)
@@ -612,7 +622,7 @@ def cmd_simulate() -> int:
     return 0
 
 
-_AUTO_PREFIXES = ("pexels-photo-", "gen-")
+_AUTO_PREFIXES = ("pexels-photo-", "gen-", "lazycreat-", "litellm-")
 
 
 def _unique_name(slug: str, ext: str, taken: set[str]) -> str:
@@ -624,6 +634,18 @@ def _unique_name(slug: str, ext: str, taken: set[str]) -> str:
         n += 1
     taken.add(name)
     return name
+
+
+def _content_name(old_fn: str, slug: str) -> str:
+    provenance = next(
+        (
+            prefix
+            for prefix in ("lazycreat-", "litellm-", "gen-")
+            if old_fn.startswith(prefix)
+        ),
+        "",
+    )
+    return f"{provenance}{slug or 'image'}"
 
 
 def cmd_rename_by_content() -> int:
@@ -649,7 +671,9 @@ def cmd_rename_by_content() -> int:
             old, d = fut.result()
             if d is None:
                 continue
-            new = _unique_name(d.get("slug", "image"), Path(old).suffix, taken)
+            new = _unique_name(
+                _content_name(old, d.get("slug", "image")), Path(old).suffix, taken
+            )
             os.rename(LIBRARY_DIR / old, LIBRARY_DIR / new)
             eng.rename_image(old, new, tags=d.get("tags", []))
             print(f"  {old} -> {new}")

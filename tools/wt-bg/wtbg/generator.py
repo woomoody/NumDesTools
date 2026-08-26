@@ -23,6 +23,7 @@ DEFAULT_MODEL = "gpt-image-2"
 DEFAULT_SIZE = "1536x1024"  # landscape, fits WT
 LAZYCREAT_PROJECT = r"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\lazycreat"
 LAZYCREAT_TIMEOUT = 330
+LAZYCREAT_DOWNLOAD_FAILURE = 3
 _SECRET_RE = re.compile(r"(?:sk-|Bearer\s+)[A-Za-z0-9_.-]+", re.IGNORECASE)
 
 
@@ -86,13 +87,17 @@ def _generate_via_lazycreat(
         if len(images) != 1:
             raise ValueError("lazycreat output count")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / f"gen-{secrets.token_hex(4)}.png"
+        dest = dest_dir / f"lazycreat-{secrets.token_hex(4)}.png"
         shutil.copyfile(images[0], dest)
         return dest.name
     except subprocess.SubprocessError as error:
         code = getattr(error, "returncode", None)
         stdout = _safe_subprocess_text(getattr(error, "output", None))
         stderr = _safe_subprocess_text(getattr(error, "stderr", None))
+        if code == LAZYCREAT_DOWNLOAD_FAILURE:
+            raise RuntimeError(
+                f"lazycreat download failed (exit={code}): {stderr}"
+            ) from error
         details = [f"lazycreat fallback: generation failed (exit={code})"]
         if stdout:
             details.append(f"stdout: {stdout}")
@@ -134,7 +139,7 @@ def generate_image(
 
     resp = request_with_fallback(_call, [api_key] if api_key else None)
     b64 = resp.json()["data"][0]["b64_json"]
-    dest = Path(dest_dir) / f"gen-{secrets.token_hex(4)}.png"
+    dest = Path(dest_dir) / f"litellm-{secrets.token_hex(4)}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(base64.b64decode(b64))
     return dest.name

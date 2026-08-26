@@ -124,7 +124,7 @@ def test_generate_image_copies_lazycreat_png_to_flat_destination(monkeypatch, tm
     name = generate_image("a dark starfield", str(tmp_path))
 
     destination = tmp_path / name
-    assert name.startswith("gen-") and name.endswith(".png")
+    assert name.startswith("lazycreat-") and name.endswith(".png")
     assert destination.read_bytes() == _PNG_BYTES
     assert destination.parent == tmp_path
     assert captured["source"].exists() is False
@@ -167,6 +167,36 @@ def test_generate_image_falls_back_to_litellm_on_lazycreat_failure(
     assert captured["headers"] == {"Authorization": "Bearer sk-test"}
     assert captured["timeout"] == 300
     assert "lazycreat fallback" in capsys.readouterr().err
+
+
+def test_generate_image_propagates_lazycreat_download_failure(monkeypatch, tmp_path):
+    def fake_run(command, **kwargs):
+        raise subprocess.CalledProcessError(3, command, stderr=b"download failed")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("wtbg.generator.requests.post", _reject_litellm)
+
+    with pytest.raises(RuntimeError, match="download failed"):
+        generate_image("a dark starfield", str(tmp_path))
+
+
+def test_generate_image_litellm_name_has_source_prefix(monkeypatch, tmp_path):
+    b64 = base64.b64encode(b"PNGDATA").decode()
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+        ),
+    )
+    monkeypatch.setattr(
+        "wtbg.generator.requests.post",
+        lambda *args, **kwargs: _FakeResp({"data": [{"b64_json": b64}]}),
+    )
+
+    assert generate_image("a dark starfield", str(tmp_path), "sk-test").startswith(
+        "litellm-"
+    )
 
 
 def test_generate_image_diagnostics_redact_secrets_from_lazycreat_output(
