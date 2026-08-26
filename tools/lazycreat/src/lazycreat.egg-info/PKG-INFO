@@ -7,3 +7,4 @@ Requires-Dist: playwright>=1.55
 Requires-Dist: pydantic>=2.11
 Requires-Dist: rich>=14.0
 Requires-Dist: anyio>=4.10
+Requires-Dist: pillow>=12.3.0

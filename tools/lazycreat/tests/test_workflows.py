@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import pytest
 
-from lazycreat.errors import LazycreatError
+from lazycreat.errors import DownloadError, GenerationError, LazycreatError
 from lazycreat.models import AssetKind, GenerateRequest
-from lazycreat.workflows import fill_request
+from lazycreat.workflows import _save_response, download_image, fill_request
+
+_PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
 
 class FakeLocator:
@@ -82,6 +87,54 @@ class FakePage:
         return FakeLocator(self, f"role:{role}:{name}", [])
 
 
+class FakeResponse:
+    ok = True
+    status = 200
+    headers = {"content-type": "image/png"}
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    async def body(self) -> bytes:
+        return self._body
+
+
+class FakeRequest:
+    def __init__(self, responses: list[FakeResponse]) -> None:
+        self.responses = responses
+        self.calls = 0
+
+    async def get(self, url: str) -> FakeResponse:
+        self.calls += 1
+        return self.responses.pop(0)
+
+
+class FakeImageLocator:
+    @property
+    def last(self) -> FakeImageLocator:
+        return self
+
+    async def wait_for(self, *, state: str, timeout: int) -> None:
+        return None
+
+    async def count(self) -> int:
+        return 1
+
+    def nth(self, index: int) -> FakeImageLocator:
+        return self
+
+    async def get_attribute(self, name: str) -> str:
+        return "https://assets.example/image.png?preview=1"
+
+
+class FakeDownloadPage:
+    def __init__(self, responses: list[FakeResponse]) -> None:
+        self.request = FakeRequest(responses)
+
+    def locator(self, selector: str) -> FakeImageLocator:
+        return FakeImageLocator()
+
+
 def make_request(tmp_path: Path, model: str | None = None) -> GenerateRequest:
     return GenerateRequest(
         kind=AssetKind.IMAGE,
@@ -123,3 +176,29 @@ async def test_missing_model_leaves_website_model_selection_untouched(tmp_path: 
     assert "h3" not in page.located_selectors
     assert page.clicked_labels == []
     assert page.filled_values == ["a test prompt"]
+
+
+@pytest.mark.anyio
+async def test_invalid_image_bytes_are_rejected_before_writing(tmp_path: Path) -> None:
+    destination = tmp_path / "image-01.png"
+
+    with pytest.raises(DownloadError):
+        await _save_response(FakeResponse(b"not an image"), destination, AssetKind.IMAGE, 100)
+
+    assert not destination.exists()
+
+
+@pytest.mark.anyio
+async def test_image_download_retries_after_media_url_is_available(tmp_path: Path) -> None:
+    page = FakeDownloadPage([FakeResponse(b"not an image"), FakeResponse(_PNG_BYTES)])
+
+    result = await download_image(page, tmp_path, 100, 1)
+
+    assert result.read_bytes() == _PNG_BYTES
+    assert page.request.calls == 2
+
+
+@pytest.mark.anyio
+async def test_generation_and_download_failures_are_distinct() -> None:
+    assert issubclass(GenerationError, LazycreatError)
+    assert issubclass(DownloadError, LazycreatError)
