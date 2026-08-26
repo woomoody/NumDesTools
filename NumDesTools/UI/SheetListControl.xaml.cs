@@ -5,7 +5,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Binding = System.Windows.Data.Binding;
-using Brushes = System.Windows.Media.Brushes;
 using ListBox = System.Windows.Controls.ListBox;
 using MenuItem = System.Windows.Controls.MenuItem;
 using MessageBox = System.Windows.MessageBox;
@@ -143,13 +142,9 @@ namespace NumDesTools.UI
             };
 
             trigger.Setters.Add(new Setter(FontStyleProperty, FontStyles.Italic));
-            // 动态资源引用，主题切换时自动跟随（静态 Brush 不会刷新）
-            trigger.Setters.Add(
-                new Setter(
-                    ForegroundProperty,
-                    new DynamicResourceExtension("TextFillColorSecondaryBrush")
-                )
-            );
+            // AccentTextFillColorPrimaryBrush跟着系统强调色走，用户强调色偏暗/偏灰时亮色主题下会
+            // 跟正文几乎同色（见2026-08调研）。改用手调的双主题固定色，保证两个主题下都有区分度。
+            trigger.Setters.Add(new Setter(ForegroundProperty, HiddenSheetForegroundBrush()));
 
             itemContainerStyle.Triggers.Add(trigger);
 
@@ -157,6 +152,18 @@ namespace NumDesTools.UI
             itemContainerStyle.Setters.Add(new Setter(ToolTipProperty, new Binding("DetailInfo")));
 
             listBox.ItemContainerStyle = itemContainerStyle;
+        }
+
+        // 暗色主题偏亮的琥珀色，亮色主题偏深的琥珀色——不跟随系统强调色，保证两个主题下都跟正文黑/白有明显区分
+        private static SolidColorBrush HiddenSheetForegroundBrush()
+        {
+            var isDark =
+                Wpf.Ui.Appearance.ApplicationThemeManager.GetAppTheme()
+                == Wpf.Ui.Appearance.ApplicationTheme.Dark;
+            var hex = isDark ? "#FFC466" : "#A0680D";
+            var color = (System.Windows.Media.Color)
+                System.Windows.Media.ColorConverter.ConvertFromString(hex);
+            return new SolidColorBrush(color);
         }
 
         // 更新 StatusBar 的方法
