@@ -69,6 +69,7 @@ def _generate_via_lazycreat(
         subprocess.run(
             [
                 "uv",
+                "run",
                 "--project",
                 LAZYCREAT_PROJECT,
                 "python",

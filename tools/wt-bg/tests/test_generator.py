@@ -56,6 +56,7 @@ def test_generate_image_builds_lazycreat_request(monkeypatch, tmp_path):
 
     assert captured["command"] == [
         "uv",
+        "run",
         "--project",
         r"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\lazycreat",
         "python",

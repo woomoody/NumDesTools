@@ -36,7 +36,7 @@ LIBRARY_DIR = Path(r"C:\Users\cent\Pictures\WT\lib")
 STATE_PATH = Path(r"C:\Users\cent\Pictures\WT\lib\state.json")
 # 不设 LITELLM_KEY 时传 None，让 generate_image/summarize_taste 走 wtbg.keys 的
 # cent→休眠→车厘子 故障转移链；设了就强制用那一个（不 fallback，方便调试/指定单key）。
-API_KEY = os.environ.get("LITELLM_KEY")
+API_KEY = os.environ.get("LITELLM_KEY") or os.environ.get("LITELLM_API_KEY")
 # diffuse, no point-focal (multi-pane safe); dark, no color band
 GEN_PROMPT = (
     "Dark monochrome starfield background, diffuse, no point focal object, "

@@ -71,7 +71,7 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 - Rotate interval: recreate `WT-BG-Rotate` with a different `/mo` (minutes).
 - Skip key: edit `^+b` in `wt-bg-skip.ahk` (don't use `^+p` — that's WT's palette).
 - Generation prompt: `GEN_PROMPT` in `wtbg/cli.py`.
-- Gateway key: `LITELLM_KEY` env var; optional comma-separated fallback keys use
+- Gateway key: `LITELLM_KEY` or existing `LITELLM_API_KEY` env var; optional comma-separated fallback keys use
   `WT_BG_FALLBACK_KEYS`.
 - Pexels key: `PEXELS_API_KEY` env var.
 - Set `LAZYCREAT_WTBG=0` to skip lazycreat and use LiteLLM directly.
