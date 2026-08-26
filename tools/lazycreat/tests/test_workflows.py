@@ -4,10 +4,12 @@ import base64
 from pathlib import Path
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from lazycreat.config import Config
 from lazycreat.errors import DownloadError, GenerationError, LazycreatError
 from lazycreat.models import AssetKind, GenerateRequest
-from lazycreat.workflows import _save_response, download_image, fill_request
+from lazycreat.workflows import _save_response, download_image, fill_request, generate_one
 
 _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -38,6 +40,8 @@ class FakeLocator:
     async def count(self) -> int:
         if self.selector == "h3":
             return len(self.labels)
+        if self.selector == '[data-testid="image-generate"]':
+            return int(self.page.generate_button_present)
         return 0
 
     async def all_text_contents(self) -> list[str]:
@@ -54,6 +58,9 @@ class FakeLocator:
         return FakeLocator(self.page, self.selector, label=self.labels[index])
 
     async def click(self) -> None:
+        if self.selector == '[data-testid="image-generate"]':
+            self.page.generate_button_clicks += 1
+            return
         if self.label is None and len(self.labels) == 1:
             self.page.clicked_labels.append(self.labels[0])
             return
@@ -64,6 +71,17 @@ class FakeLocator:
     async def fill(self, value: str) -> None:
         self.page.filled_values.append(value)
 
+    async def is_disabled(self) -> bool:
+        if self.selector != '[data-testid="image-generate"]':
+            return False
+        if len(self.page.generate_button_disabled_states) > 1:
+            return self.page.generate_button_disabled_states.pop(0)
+        return (
+            self.page.generate_button_disabled_states[0]
+            if self.page.generate_button_disabled_states
+            else True
+        )
+
 
 class FakePage:
     def __init__(self, model_labels: list[str]) -> None:
@@ -71,6 +89,10 @@ class FakePage:
         self.located_selectors: list[str] = []
         self.clicked_labels: list[str] = []
         self.filled_values: list[str] = []
+        self.generate_button_present = False
+        self.generate_button_clicks = 0
+        self.generate_button_disabled_states: list[bool] = []
+        self.expectation_timeouts: list[int] = []
 
     def locator(self, selector: str) -> FakeLocator:
         self.located_selectors.append(selector)
@@ -85,6 +107,18 @@ class FakePage:
 
     def get_by_role(self, role: str, *, name: str, exact: bool) -> FakeLocator:
         return FakeLocator(self, f"role:{role}:{name}", [])
+
+
+class FakeEnabledExpectation:
+    def __init__(self, locator: FakeLocator) -> None:
+        self.locator = locator
+
+    async def to_be_enabled(self, *, timeout: int) -> None:
+        self.locator.page.expectation_timeouts.append(timeout)
+        for _ in range(len(self.locator.page.generate_button_disabled_states)):
+            if not await self.locator.is_disabled():
+                return
+        raise PlaywrightTimeoutError("button stayed disabled")
 
 
 class FakeResponse:
@@ -176,6 +210,49 @@ async def test_missing_model_leaves_website_model_selection_untouched(tmp_path: 
     assert "h3" not in page.located_selectors
     assert page.clicked_labels == []
     assert page.filled_values == ["a test prompt"]
+
+
+@pytest.mark.anyio
+async def test_generate_one_waits_for_disabled_image_button_to_enable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = FakePage(["Model Pro"])
+    page.generate_button_present = True
+    page.generate_button_disabled_states = [True, False]
+    downloaded = tmp_path / "image-01.png"
+
+    async def fake_download_image(page, output_dir, max_bytes, index):
+        return downloaded
+
+    monkeypatch.setattr("lazycreat.workflows.expect", FakeEnabledExpectation)
+    monkeypatch.setattr("lazycreat.workflows.download_image", fake_download_image)
+
+    result = await generate_one(make_request(tmp_path, "Model Pro"), page, tmp_path, 1, Config())
+
+    assert result == downloaded
+    assert page.generate_button_clicks == 1
+    assert page.expectation_timeouts == [30_000]
+
+
+@pytest.mark.anyio
+async def test_generate_one_reports_disabled_button_state_after_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = FakePage(["Model Pro", "Current Default"])
+    page.generate_button_present = True
+    page.generate_button_disabled_states = [True]
+
+    monkeypatch.setattr("lazycreat.workflows.expect", FakeEnabledExpectation)
+
+    with pytest.raises(GenerationError) as error:
+        await generate_one(make_request(tmp_path, "Model Pro"), page, tmp_path, 1, Config())
+
+    message = str(error.value)
+    assert "button_disabled=True" in message
+    assert "Model Pro" in message
+    assert "Current Default" in message
+    assert "a test prompt" not in message
+    assert page.generate_button_clicks == 0
 
 
 @pytest.mark.anyio

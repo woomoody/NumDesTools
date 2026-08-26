@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import anyio
 from PIL import Image, UnidentifiedImageError
-from playwright.async_api import APIResponse, Page
+from playwright.async_api import APIResponse, Locator, Page, expect
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -204,6 +204,14 @@ async def download_voice(page: Page, output_dir: Path, max_bytes: int, index: in
     )
 
 
+async def _image_button_diagnostic(page: Page, button: Locator) -> str:
+    labels = [
+        label.strip() for label in await page.locator("h3").all_text_contents() if label.strip()
+    ]
+    disabled = await button.is_disabled()
+    return f"button_disabled={disabled}; model_labels={', '.join(labels) or '无'}"
+
+
 async def generate_one(
     request: GenerateRequest, page: Page, output_dir: Path, index: int, config: Config
 ) -> Path:
@@ -219,6 +227,11 @@ async def generate_one(
         raise LazycreatError(f"未找到 {request.kind.value} 生成控件")
     match request.kind:
         case AssetKind.IMAGE:
+            try:
+                await expect(button).to_be_enabled(timeout=30_000)
+            except PlaywrightTimeoutError as exc:
+                diagnostic = await _image_button_diagnostic(page, button)
+                raise GenerationError(f"图片生成按钮在 30 秒内未启用：{diagnostic}") from exc
             await button.click()
             return await download_image(page, output_dir, config.download_max_bytes, index)
         case AssetKind.VIDEO:
