@@ -7,7 +7,7 @@ import anyio
 
 from lazycreat.browser import connect
 from lazycreat.config import Config
-from lazycreat.errors import LazycreatError
+from lazycreat.errors import DownloadError, GenerationError, LazycreatError
 from lazycreat.models import GenerateRequest
 from lazycreat.workflows import generate as run_workflow
 
@@ -36,6 +36,12 @@ def main() -> int:
     args = parser.parse_args()
     try:
         return anyio.run(run_request, args.request)
+    except DownloadError as exc:
+        print(f"错误：{exc}")
+        return 3
+    except GenerationError as exc:
+        print(f"错误：{exc}")
+        return 2
     except LazycreatError as exc:
         print(f"错误：{exc}")
         return 2

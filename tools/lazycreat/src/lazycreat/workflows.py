@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import anyio
+from PIL import Image, UnidentifiedImageError
 from playwright.async_api import APIResponse, Page
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .config import Config
-from .errors import LazycreatError
+from .errors import DownloadError, GenerationError, LazycreatError
 from .models import AssetKind, GenerateRequest
 from .output import make_run_dir
 
@@ -79,7 +82,7 @@ async def _save_response(
     response: APIResponse, destination: Path, kind: AssetKind, max_bytes: int
 ) -> Path:
     if not response.ok:
-        raise LazycreatError(f"下载 {kind.value} 失败：HTTP {response.status}")
+        raise DownloadError(f"下载 {kind.value} 失败：HTTP {response.status}")
     content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
     allowed = {
         AssetKind.IMAGE: {"image/png", "image/jpeg", "image/webp"},
@@ -87,10 +90,16 @@ async def _save_response(
         AssetKind.VOICE: {"audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav"},
     }[kind]
     if content_type not in allowed:
-        raise LazycreatError(f"下载内容类型不受支持：{content_type or '未知'}")
+        raise DownloadError(f"下载内容类型不受支持：{content_type or '未知'}")
     body = await response.body()
     if not body or len(body) > max_bytes:
-        raise LazycreatError(f"下载内容大小无效：{len(body)} bytes")
+        raise DownloadError(f"下载内容大小无效：{len(body)} bytes")
+    if kind is AssetKind.IMAGE:
+        try:
+            with Image.open(BytesIO(body)) as image:
+                image.verify()
+        except (UnidentifiedImageError, OSError) as exc:
+            raise DownloadError("下载图片内容不是有效图像") from exc
     destination.write_bytes(body)
     return destination
 
@@ -98,7 +107,11 @@ async def _save_response(
 async def _get_media(
     page: Page, url: str, destination: Path, kind: AssetKind, max_bytes: int
 ) -> Path:
-    return await _save_response(await page.request.get(url), destination, kind, max_bytes)
+    try:
+        response = await page.request.get(url)
+    except PlaywrightError as exc:
+        raise DownloadError(f"下载 {kind.value} 失败：{exc}") from exc
+    return await _save_response(response, destination, kind, max_bytes)
 
 
 async def download_image(page: Page, output_dir: Path, max_bytes: int, index: int) -> Path:
@@ -107,16 +120,26 @@ async def download_image(page: Page, output_dir: Path, max_bytes: int, index: in
             state="attached", timeout=300_000
         )
     except PlaywrightTimeoutError as exc:
-        raise LazycreatError("等待图片生成结果超时") from exc
+        raise GenerationError("等待图片生成结果超时") from exc
     images = page.locator("img[src]")
     for image_index in range(await images.count() - 1, -1, -1):
         source = await images.nth(image_index).get_attribute("src")
         if source and not source.startswith("data:"):
             original = strip_preview_query(source)
-            return await _get_media(
-                page, original, output_dir / f"image-{index:02d}.png", AssetKind.IMAGE, max_bytes
-            )
-    raise LazycreatError("图片生成完成但没有原始媒体地址")
+            for attempt in range(3):
+                try:
+                    return await _get_media(
+                        page,
+                        original,
+                        output_dir / f"image-{index:02d}.png",
+                        AssetKind.IMAGE,
+                        max_bytes,
+                    )
+                except DownloadError:
+                    if attempt == 2:
+                        raise
+                    await anyio.sleep(1)
+    raise GenerationError("图片生成完成但没有原始媒体地址")
 
 
 def video_task_ids(payload: object) -> list[str]:
