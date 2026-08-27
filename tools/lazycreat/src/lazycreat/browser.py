@@ -75,28 +75,29 @@ def _start_chrome(config: Config) -> int:
     return handle
 
 
+async def connect_to_cdp_with_retry(playwright: Playwright, endpoint: str) -> Browser:
+    for attempt in range(240):
+        try:
+            return await playwright.chromium.connect_over_cdp(endpoint, timeout=1_000)
+        except (PlaywrightError, PlaywrightTimeoutError, OSError):
+            if attempt == 239:
+                raise BrowserConnectionError(f"连接 CDP 超时：{endpoint}")
+            await anyio.sleep(0.25)
+    raise BrowserConnectionError(f"连接 CDP 超时：{endpoint}")
+
+
 async def connect(config: Config, route: str) -> BrowserSession:
     playwright = await async_playwright().start()
     endpoint = config.cdp_endpoint
     try:
         browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=2_000)
-    except (PlaywrightError, PlaywrightTimeoutError, OSError) as first_error:
+    except (PlaywrightError, PlaywrightTimeoutError, OSError):
         lock_handle: int | None = None
         try:
             lock_handle = _start_chrome(config)
-            for _ in range(40):
-                await anyio.sleep(0.25)
-                try:
-                    browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=1_000)
-                    _release_lock(config.chrome_profile, lock_handle)
-                    lock_handle = None
-                    break
-                except (PlaywrightError, PlaywrightTimeoutError, OSError):
-                    continue
-            else:
-                raise BrowserConnectionError(
-                    f"独立 Chrome 启动后仍无法连接 CDP：{endpoint}"
-                ) from first_error
+            browser = await connect_to_cdp_with_retry(playwright, endpoint)
+            _release_lock(config.chrome_profile, lock_handle)
+            lock_handle = None
         except BrowserConnectionError:
             if lock_handle is not None:
                 _release_lock(config.chrome_profile, lock_handle)
