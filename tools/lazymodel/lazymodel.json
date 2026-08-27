@@ -270,8 +270,8 @@
       "scope": "global",
       "role": "model.default",
       "kind": "general",
-      "model": "deepseek-v4-flash",
-      "effort": "default"
+      "model": "gpt-5.6-luna",
+      "effort": "xhigh"
     },
     {
       "harness": "hermes",
@@ -327,7 +327,7 @@
       "role": "delegation.model",
       "kind": "general",
       "model": "gpt-5.6-luna",
-      "effort": "medium"
+      "effort": "xhigh"
     },
     {
       "harness": "hermes",
@@ -335,7 +335,7 @@
       "role": "image_gen.model",
       "kind": "visual",
       "model": "gpt-5.6-luna",
-      "effort": "low"
+      "effort": "xhigh"
     },
     {
       "harness": "claude-code",
