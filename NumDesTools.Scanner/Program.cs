@@ -1,5 +1,7 @@
+using System.Runtime.ExceptionServices;
 using System.Text;
 using NumDesTools.Activity;
+using NumDesTools.ExcelToLua;
 using OfficeOpenXml;
 
 namespace NumDesTools.Scanner;
@@ -15,6 +17,7 @@ namespace NumDesTools.Scanner;
 /// </summary>
 internal class Program
 {
+    [STAThread]
     static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
@@ -23,8 +26,176 @@ internal class Program
         if (args.Contains("--conflict-gui"))
             return ConflictGui.Run(args);
 
+        if (args.Contains("--export-lua"))
+        {
+            var idx = Array.IndexOf(args, "--export-lua");
+            try
+            {
+                var repo = SvnGitTools.FindGitRoot(Environment.CurrentDirectory)
+                    ?? throw new InvalidOperationException("当前目录不在 Git 仓库内。");
+                var unityRoot = FindUnityRoot(repo)
+                    ?? throw new InvalidOperationException("找不到关联 Unity 项目根（需要 Assets 和 ProjectSettings）。");
+                var mode = idx + 1 < args.Length && !args[idx + 1].StartsWith("--", StringComparison.Ordinal)
+                    ? args[idx + 1].ToLowerInvariant()
+                    : "changed";
+                string[] files;
+                switch (mode)
+                {
+                    case "changed":
+                        files = SvnGitTools.GitDiffAndStagedFiles(repo).ToArray();
+                        break;
+                    case "history":
+                    {
+                        var countText = idx + 2 < args.Length && !args[idx + 2].StartsWith("--", StringComparison.Ordinal)
+                            ? args[idx + 2]
+                            : "3";
+                        if (!int.TryParse(countText, out var count) || count < 1)
+                            throw new ArgumentException("history 次数必须是正整数。");
+                        var author = SvnGitTools.GetGitUserInfo().Name;
+                        if (string.IsNullOrWhiteSpace(author))
+                            throw new InvalidOperationException("Git 未配置 user.name，无法按 NumDesTools 的“近期我的提交”模式筛选。");
+                        files = SvnGitTools.GetRecentAuthorCommitFiles(repo, author, count).ToArray();
+                        break;
+                    }
+                    case "commit":
+                        files = SvnGitTools.GetCommitFiles(repo, RequireValue(args, idx + 2, "commit SHA")).ToArray();
+                        break;
+                    case "all":
+                    {
+                        var excelsRoot = FindExcelsRoot(repo)
+                            ?? throw new InvalidOperationException("找不到 Excels 根目录（需要 Localizations/Tables/UIs）。");
+                        files = FullExportScanner.ScanAllExcels(excelsRoot).ToArray();
+                        break;
+                    }
+                    case "paths":
+                        files = ReadExportPathList(RequireValue(args, idx + 2, "文件清单")).ToArray();
+                        break;
+                    default:
+                        throw new ArgumentException("导出模式只能是 changed、history、commit、paths 或 all。");
+                }
+                files = files.Where(IsExportableExcel).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (files.Length == 0)
+                {
+                    Console.WriteLine("[OK] 没有需要导出的 Excel 文件。");
+                    return 0;
+                }
+                for (var fileIndex = 0; fileIndex < files.Length; fileIndex++)
+                {
+                    Console.WriteLine($"[CLI] 正在导出表 {fileIndex + 1}/{files.Length}: {files[fileIndex]}");
+                    try
+                    {
+                        RunOnSta(() => ExcelExporter.ExportAllFromCli(new[] { files[fileIndex] }, unityRoot));
+                        Console.WriteLine($"[CLI] 表导出完成: {files[fileIndex]}");
+                    }
+                    catch (Exception fileError)
+                    {
+                        Console.Error.WriteLine($"[CLI] 导表失败，文件 {files[fileIndex]}:");
+                        Console.Error.WriteLine(FormatException(fileError));
+                        throw;
+                    }
+                }
+                Console.WriteLine($"[OK] 已按 NumDesTools 导表逻辑处理 {files.Length} 个 Excel 文件（模式：{mode}）。");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ERROR] 导表失败：{FormatException(ex)}");
+                return 1;
+            }
+        }
+
         if (args.Contains("--conflict-manager"))
             return ConflictManager.Run(args);
+
+        static string RequireValue(string[] args, int index, string label)
+            => index < args.Length && !args[index].StartsWith("--", StringComparison.Ordinal)
+                ? args[index]
+                : throw new ArgumentException($"缺少 {label}。");
+
+        static string FormatException(Exception exception)
+        {
+            var builder = new StringBuilder();
+            var current = exception;
+            var level = 0;
+            while (current is not null)
+            {
+                builder.AppendLine($"[{level}] {current.GetType().FullName}: {current.Message}");
+                if (!string.IsNullOrWhiteSpace(current.StackTrace))
+                    builder.AppendLine(current.StackTrace);
+                current = current.InnerException;
+                level++;
+                if (level > 12)
+                    break;
+                if (current is not null)
+                    builder.AppendLine("--- InnerException ---");
+            }
+            return builder.ToString().TrimEnd();
+        }
+
+        static void RunOnSta(Action action)
+        {
+            Exception? captured = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    action();
+                }
+                catch (Exception exception)
+                {
+                    captured = exception;
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+            if (captured is not null)
+                ExceptionDispatchInfo.Capture(captured).Throw();
+        }
+
+
+        static IEnumerable<string> ReadExportPathList(string path)
+        {
+            if (!File.Exists(path))
+                throw new FileNotFoundException("导出文件清单不存在。", path);
+            return File.ReadAllLines(path, Encoding.UTF8)
+                .Select(p => p.Trim())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => Path.GetFullPath(p));
+        }
+
+        static string? FindUnityRoot(string repo)
+        {
+            var candidates = Directory.EnumerateDirectories(repo, "*", SearchOption.TopDirectoryOnly)
+                .Append(repo);
+            var parent = Directory.GetParent(repo)?.FullName;
+            if (parent is not null)
+                candidates = candidates.Concat(Directory.EnumerateDirectories(parent, "*", SearchOption.TopDirectoryOnly));
+            return candidates.FirstOrDefault(d =>
+                Directory.Exists(Path.Combine(d, "Assets"))
+                && Directory.Exists(Path.Combine(d, "ProjectSettings"))
+            );
+        }
+
+        static string? FindExcelsRoot(string repo)
+        {
+            var candidates = new[]
+            {
+                Path.Combine(repo, "Excels"),
+                Path.Combine(repo, "public", "Excels"),
+                Path.Combine(repo, "Public", "Excels"),
+            };
+            return candidates.FirstOrDefault(d => Directory.Exists(d) &&
+                new[] { "Localizations", "Tables", "UIs" }.Any(s => Directory.Exists(Path.Combine(d, s))));
+        }
+
+        static bool IsExportableExcel(string path)
+        {
+            var name = Path.GetFileName(path);
+            return (name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".xls", StringComparison.OrdinalIgnoreCase))
+                && !name.Contains('#') && !name.Contains('~') && !name.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase);
+        }
+
 
         if (args.Contains("--conflict-manager-tui"))
             return ConflictManagerTui.Run(args);

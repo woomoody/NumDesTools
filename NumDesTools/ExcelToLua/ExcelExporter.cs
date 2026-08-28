@@ -85,6 +85,8 @@ namespace NumDesTools.ExcelToLua
 
         // 本次导出新增的文件（之前不存在），导出完成后通知 Unity 生成 meta
         private static readonly List<string> _newFiles = [];
+        private static bool _suppressCliUi;
+        private static string _cliUnityRoot;
 
         public static void ExportAllExcel()
         {
@@ -152,13 +154,57 @@ namespace NumDesTools.ExcelToLua
 
             luaCheck.Dispose();
 
-            LogDisplay.RecordLine(
-                "[{0}] ,{1}",
-                DateTime.Now.ToString(CultureInfo.InvariantCulture),
-                "导表完成"
-            );
-            PluginLog.Verbose("导表完成!");
+            if (!_suppressCliUi)
+            {
+                LogDisplay.RecordLine(
+                    "[{0}] ,{1}",
+                    DateTime.Now.ToString(CultureInfo.InvariantCulture),
+                    "导表完成"
+                );
+                PluginLog.Verbose("导表完成!");
+            }
             NotifyUnityForNewFiles();
+        }
+
+        /// <summary>
+        /// CLI/lazygit 入口：复用完整 ExportAll（包括特殊表、多 Sheet、拆表和 JSON 分支），
+        /// 只把 Unity 根目录作为显式参数注入，避免命令行触发 Excel/FolderBrowserDialog。
+        /// </summary>
+        public static void ExportAllFromCli(string[] files, string unityRoot, int exportType = 0)
+        {
+            if (!UnityProjectResolver.IsUnityProject(unityRoot))
+                throw new DirectoryNotFoundException($"不是有效 Unity 项目根（缺少 Assets/ProjectSettings）：{unityRoot}");
+
+            _cliUnityRoot = Path.GetFullPath(unityRoot);
+            _suppressCliUi = true;
+            try
+            {
+                ExportAll(files, exportType);
+            }
+            finally
+            {
+                _suppressCliUi = false;
+                _cliUnityRoot = null;
+            }
+        }
+
+        /// <summary>
+        /// 无 Excel/Unity UI 的单表导出入口。核心仍走 ExcelReader + LuaCodeGenerator，
+        /// 用于 CLI/lazygit；不复制、不改写导表规则。
+        /// </summary>
+        public static string ExportSingleToLua(string inputPath, string outputDirectory)
+        {
+            if (!File.Exists(inputPath))
+                throw new FileNotFoundException("Excel 文件不存在。", inputPath);
+            var data = ExcelReader.Read(inputPath, 1, 1, singleSheetMode: true).FirstOrDefault();
+            if (data is null || data.fields.Count == 0)
+                throw new InvalidDataException("没有找到合法的配置 Sheet。");
+            var tableName = Path.GetFileNameWithoutExtension(inputPath);
+            var outputPath = Path.Combine(outputDirectory, $"{tableName}.lua.txt");
+            var lua = LuaCodeGenerator.ToLuaTable(data, $"Tables.{tableName}", null, false);
+            Directory.CreateDirectory(outputDirectory);
+            File.WriteAllText(outputPath, lua.Replace("\r\n", "\n"));
+            return outputPath;
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -168,6 +214,11 @@ namespace NumDesTools.ExcelToLua
 
         public static void NotifyUnityForNewFiles()
         {
+            if (_suppressCliUi)
+            {
+                _newFiles.Clear();
+                return;
+            }
             if (_newFiles.Count == 0)
                 return;
 
@@ -200,6 +251,11 @@ namespace NumDesTools.ExcelToLua
         // 会话中途切 BasePath（换配置/换项目）则强制重解析，防写飞。
         public static bool EnsureUnityRoot(string basePath = null)
         {
+            if (_suppressCliUi && UnityProjectResolver.IsUnityProject(_cliUnityRoot))
+            {
+                _currentUnityRoot = _cliUnityRoot;
+                return true;
+            }
             basePath ??= NumDesAddIn.BasePath;
             var normalized = UnityProjectResolver.Normalize(basePath);
             if (
@@ -789,6 +845,11 @@ __RELATE_LOCALIZATION_TABLE_DATA()"
                     PluginLog.Write(
                         $"配表导出文件无法正确编译，请检查配置。   : {name}\n{e.Message}"
                     ); //
+                    if (_suppressCliUi)
+                        throw new InvalidOperationException(
+                            $"配表导出文件无法正确编译，请检查配置。表: {name}",
+                            e
+                        );
                 }
                 if (createLua)
                     lua.Dispose();
