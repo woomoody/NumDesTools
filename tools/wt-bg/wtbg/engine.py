@@ -3,7 +3,7 @@
 Rotation model: a randomly shuffled queue of the active (non-excluded) images.
 Each cycle plays through the queue with no repeats; when it empties, a fresh
 random queue is built (daily new batch first, then the rest, each shuffled).
-Each image has a ``score`` (0-4, starts 3): skip -1, like (heart) +1 cap 4.
+Each image has a ``score`` (0-4, starts 2): skip -1, like (heart) +1 cap 4.
 score 0 = excluded (never shown, tags excluded from taste). Score also feeds
 the taste summary as tag weight (higher score = more weight in search/gen).
 """
@@ -20,13 +20,16 @@ class RotationEngine:
     and persist ``to_state()`` back to disk between runs.
     """
 
+    _DEFAULT_SCORE = 2
+    _MAX_SCORE = 4
+
     _DEFAULTS = {
         "last_shown": -1,
         "shown_count": 0,
         "excluded": False,
         "is_new": False,
         "pending": False,
-        "score": 3,
+        "score": _DEFAULT_SCORE,
         "tags": [],
     }
 
@@ -45,7 +48,9 @@ class RotationEngine:
                 # old like_count was 0/1-ish (+1), skip_count was 0..N (−1 each).
                 old_like = 1 if entry.get("like_count", 0) > 0 else 0
                 old_skip = entry.get("skip_count", 0)
-                entry["score"] = max(0, min(4, 3 + old_like - old_skip))
+                entry["score"] = max(
+                    0, min(self._MAX_SCORE, self._DEFAULT_SCORE + old_like - old_skip)
+                )
             if entry.get("excluded"):
                 entry["score"] = 0
             for k, v in self._DEFAULTS.items():
@@ -56,20 +61,31 @@ class RotationEngine:
 
     def pick_next(self) -> str | None:
         imgs = self._state["images"]
-        active = [i for i in self.image_ids if not imgs[i]["excluded"] and imgs[i]["score"] > 0 and not imgs[i].get("pending", False)]
+        active = [
+            i
+            for i in self.image_ids
+            if not imgs[i]["excluded"]
+            and imgs[i]["score"] > 0
+            and not imgs[i].get("pending", False)
+        ]
         if not active:
             return None
         active_set = set(active)
         queue = [i for i in self._state.get("queue", []) if i in active_set]
         if not queue:
-            # 4-tier shuffle by score: 新图 → 满分(4) → 中性(3) → 减分(1-2)
+            # 5-tier shuffle by score: 新图 → 满分(4) → 3 → 2 → 1
             tier_new = [i for i in active if imgs[i]["is_new"]]
-            tier_high = [i for i in active if not imgs[i]["is_new"] and imgs[i]["score"] >= 4]
-            tier_mid = [i for i in active if not imgs[i]["is_new"] and imgs[i]["score"] == 3]
-            tier_low = [i for i in active if not imgs[i]["is_new"] and imgs[i]["score"] < 3]
-            for t in (tier_new, tier_high, tier_mid, tier_low):
+            tiers = [
+                [
+                    i
+                    for i in active
+                    if not imgs[i]["is_new"] and imgs[i]["score"] == score
+                ]
+                for score in (self._MAX_SCORE, 3, 2, 1)
+            ]
+            for t in (tier_new, *tiers):
                 random.shuffle(t)
-            queue = tier_new + tier_high + tier_mid + tier_low
+            queue = tier_new + [i for tier in tiers for i in tier]
         self._state["queue"] = queue
         return queue[0]
 
@@ -104,7 +120,9 @@ class RotationEngine:
         deleted) — unlike record_skip's score-to-0 exclusion, this removes the
         id from image_ids/state/queue outright so it can't reappear."""
         self._state.get("images", {}).pop(image_id, None)
-        self._state["queue"] = [i for i in self._state.get("queue", []) if i != image_id]
+        self._state["queue"] = [
+            i for i in self._state.get("queue", []) if i != image_id
+        ]
         if image_id in self.image_ids:
             self.image_ids.remove(image_id)
 
@@ -112,9 +130,11 @@ class RotationEngine:
         """Heart = +1 score (cap 4). No effect once excluded (score 0)."""
         s = self._state["images"][image_id]
         if s["score"] > 0:
-            s["score"] = min(4, s["score"] + 1)
+            s["score"] = min(self._MAX_SCORE, s["score"] + 1)
 
-    def rename_image(self, old_id: str, new_id: str, tags: list[str] | None = None) -> None:
+    def rename_image(
+        self, old_id: str, new_id: str, tags: list[str] | None = None
+    ) -> None:
         if old_id == new_id:
             if tags is not None:
                 self._state["images"][old_id].setdefault("tags", [])
@@ -128,7 +148,9 @@ class RotationEngine:
             imgs[new_id]["tags"] = tags
         self.image_ids = [new_id if i == old_id else i for i in self.image_ids]
         # rename inside the queue too, so the pending order survives a rename
-        self._state["queue"] = [new_id if i == old_id else i for i in self._state.get("queue", [])]
+        self._state["queue"] = [
+            new_id if i == old_id else i for i in self._state.get("queue", [])
+        ]
 
     def set_tags(self, image_id: str, tags: list[str]) -> None:
         """Set feature tags on an image's state entry (no-op if not in state)."""
@@ -149,12 +171,10 @@ class RotationEngine:
         self._state["queue"] = queued + [i for i in queue if i not in set(queued)]
 
     def reset_weights(self) -> None:
-        """Wipe score bias + shown history + queue so a test session's switches
-        don't affect future ordering. Preserves daily-batch ``is_new`` priority
-        and library membership."""
+        """Reset active scores and history while preserving excluded entries."""
         for s in self._state["images"].values():
-            s["score"] = 3
-            s["excluded"] = False
+            if not s["excluded"]:
+                s["score"] = self._DEFAULT_SCORE
             s["pending"] = False
             s["shown_count"] = 0
             s["last_shown"] = -1

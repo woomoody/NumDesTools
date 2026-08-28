@@ -30,7 +30,7 @@ def test_shuffle_no_repeat_within_cycle():
     assert sorted(cycle2) == sorted(ids)
 
 
-def test_skip_advances_and_three_strikes_exclude():
+def test_skip_advances_and_two_strikes_exclude_at_zero():
     random.seed(0)
     ids = ["a", "b", "c", "d", "e", "f"]
     engine = RotationEngine(state={}, image_ids=ids)
@@ -38,10 +38,11 @@ def test_skip_advances_and_three_strikes_exclude():
     engine.record_shown(cur)
     nxt = engine.record_skip(cur)
     assert nxt != cur and nxt in ids
-    # two more skips → 3 strikes → excluded
-    engine.record_skip(cur)
+    assert engine.to_state()["images"][cur]["score"] == 1
+    # one more skip → score 0 → excluded
     engine.record_skip(cur)
     assert engine.to_state()["images"][cur]["excluded"] is True
+    assert engine.to_state()["images"][cur]["score"] == 0
     # never shows again; record stays (file not deleted)
     for _ in range(len(ids) * 3):
         n = engine.pick_next()
@@ -77,37 +78,71 @@ def test_liked_images_shown_before_neutral():
     assert set(firsts) == {"liked1", "liked2"}  # 红心 tier before 其他
 
 
+def test_default_score_is_two():
+    engine = RotationEngine(state={}, image_ids=["a", "b"])
+
+    assert engine.to_state()["images"]["a"]["score"] == 2
+    assert engine.to_state()["images"]["b"]["score"] == 2
+
+
+def test_repeated_likes_raise_score_to_four_only():
+    engine = RotationEngine(state={}, image_ids=["a"])
+
+    assert engine.to_state()["images"]["a"]["score"] == 2
+    engine.record_like("a")
+    assert engine.to_state()["images"]["a"]["score"] == 3
+    engine.record_like("a")
+    assert engine.to_state()["images"]["a"]["score"] == 4
+    engine.record_like("a")
+    assert engine.to_state()["images"]["a"]["score"] == 4
+
+
+def test_like_cannot_revive_score_zero_excluded_image():
+    engine = RotationEngine(state={}, image_ids=["a"])
+    engine.record_skip("a")
+    engine.record_skip("a")
+
+    engine.record_like("a")
+
+    image = engine.to_state()["images"]["a"]
+    assert image["score"] == 0
+    assert image["excluded"] is True
+
+
 def test_queue_tier_order_new_high_mid_low():
     random.seed(0)
-    ids = ["new1", "liked1", "other1", "skip1", "skipX"]
+    ids = ["new1", "liked1", "mid1", "neutral1", "skip1", "skipX"]
     engine = RotationEngine(state={"images": {}, "seq": 0, "queue": []}, image_ids=ids)
     img = engine._state["images"]
     img["new1"]["is_new"] = True
     img["liked1"]["score"] = 4  # 红心加满
-    img["skip1"]["score"] = 2   # 被 skip 1 次 (3→2)
+    img["mid1"]["score"] = 3
+    img["neutral1"]["score"] = 2
+    img["skip1"]["score"] = 1
     img["skipX"]["score"] = 0
     img["skipX"]["excluded"] = True  # 淘汰
     order = []
-    for _ in range(4):  # skipX excluded → 4 active
+    for _ in range(5):  # skipX excluded → 5 active
         n = engine.pick_next()
         engine.record_shown(n)
         order.append(n)
-    assert order == ["new1", "liked1", "other1", "skip1"]  # 新→满分→中性→减分
+    assert order == ["new1", "liked1", "mid1", "neutral1", "skip1"]  # 新→4→3→2→1
     assert "skipX" not in order  # score 0 excluded, never enters queue
 
 
-
-def test_reset_weights_clears_queue_keeps_new_batch():
+def test_reset_weights_clears_queue_resets_active_and_preserves_excluded():
     random.seed(0)
     engine = RotationEngine(state={}, image_ids=["a", "b", "c"])
     engine.record_skip("a")
     engine.record_skip("a")
-    engine.record_skip("a")  # a excluded
+    engine.record_skip("b")  # b remains active at score 1
     engine.inject_new_batch(["b"])
     engine.reset_weights()
     s = engine.to_state()["images"]
-    assert s["a"]["score"] == 3  # bias wiped, back to initial
-    assert s["a"]["excluded"] is False
+    assert s["a"]["score"] == 0
+    assert s["a"]["excluded"] is True
+    assert s["b"]["score"] == 2
+    assert s["b"]["excluded"] is False
     assert s["b"]["is_new"] is True  # daily-batch priority preserved
     assert engine.to_state().get("queue") == []  # queue cleared → fresh reshuffle
     assert engine.pick_next() == "b"  # is_new wins the next pick
@@ -145,17 +180,23 @@ def test_engine_backfills_new_fields_into_old_state_entries():
     engine = RotationEngine(state=state, image_ids=["a.png", "b.png"])
     engine.pick_next()  # no KeyError on missing score/tags/queue
     engine.record_like("a.png")
-    assert engine.to_state()["images"]["a.png"]["score"] == 4  # 3 + heart
-    assert engine.to_state()["images"]["b.png"]["score"] == 3  # new, default
+    assert engine.to_state()["images"]["a.png"]["score"] == 3  # 2 + heart
+    assert engine.to_state()["images"]["b.png"]["score"] == 2  # new, default
 
 
 def test_migrates_legacy_like_skip_to_score():
-    state = {"images": {"x.png": {"like_count": 1, "skip_count": 2, "excluded": False}}, "seq": 0}
+    state = {
+        "images": {"x.png": {"like_count": 1, "skip_count": 1, "excluded": False}},
+        "seq": 0,
+    }
     engine = RotationEngine(state=state, image_ids=["x.png"])
-    # score = 3 + 1 (liked) - 2 (skipped) = 2
+    # score = 2 + 1 (liked) - 1 (skipped) = 2
     assert engine.to_state()["images"]["x.png"]["score"] == 2
 
-    state2 = {"images": {"y.png": {"like_count": 0, "skip_count": 5, "excluded": True}}, "seq": 0}
+    state2 = {
+        "images": {"y.png": {"like_count": 0, "skip_count": 5, "excluded": True}},
+        "seq": 0,
+    }
     engine2 = RotationEngine(state=state2, image_ids=["y.png"])
     assert engine2.to_state()["images"]["y.png"]["score"] == 0  # excluded → 0
 
