@@ -3,6 +3,7 @@ filenames in the library dir. Skips already-downloaded (by pexels photo id).
 """
 
 from __future__ import annotations
+
 from pathlib import Path
 
 import requests
@@ -29,14 +30,22 @@ def search_pexels(
     dest_dir: str,
     api_key: str,
     negative_keywords: list[str] | None = None,
+    page: int | None = None,
+    skip_existing: bool = False,
 ) -> list[str]:
-    """Search Pexels for `query`, download up to `count` photos into dest_dir.
-    Returns the downloaded (or already-present) filenames. Skips existing."""
+    """Search a Pexels page and download up to ``count`` photos.
+
+    The default keeps the daily flow's existing idempotent behavior. One-time
+    backfill can set ``skip_existing`` to avoid reusing staged provider files.
+    """
     negative = negative_keywords or []
     search_query = " ".join([query, *(f"-{keyword}" for keyword in negative)])
+    params = {"query": search_query, "per_page": count}
+    if page is not None:
+        params["page"] = page
     resp = requests.get(
         PEXELS_API,
-        params={"query": search_query, "per_page": count},
+        params=params,
         headers={"Authorization": api_key},
         timeout=30,
     )
@@ -56,6 +65,8 @@ def search_pexels(
         fn = f"pexels-photo-{p['id']}.jpeg"
         dest = Path(dest_dir) / fn
         if dest.exists():
+            if skip_existing:
+                continue
             fns.append(fn)
             continue
         r = requests.get(url, timeout=60)

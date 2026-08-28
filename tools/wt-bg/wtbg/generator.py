@@ -20,7 +20,8 @@ from wtbg.keys import request_with_fallback
 
 DEFAULT_BASE = "https://litellm.solotopia.net/v1"
 DEFAULT_MODEL = "gpt-image-2"
-DEFAULT_SIZE = "1536x1024"  # landscape, fits WT
+DEFAULT_SIZE = "2304x1728"
+DEFAULT_LAZYCREAT_SIZE = "2K Landscape"
 LAZYCREAT_PROJECT = r"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\lazycreat"
 LAZYCREAT_TIMEOUT = 330
 LAZYCREAT_DOWNLOAD_FAILURE = 3
@@ -118,16 +119,18 @@ def generate_image(
     api_key: str | None = None,
     base_url: str = DEFAULT_BASE,
     model: str = DEFAULT_MODEL,
-    size: str = DEFAULT_SIZE,
+    size: str | None = None,
     lazycreat_model: str | None = None,
 ) -> str:
+    api_size = DEFAULT_SIZE if size is None else size
+    lazycreat_size = DEFAULT_LAZYCREAT_SIZE if size is None else size
     lazycreat_name = _generate_via_lazycreat(
-        prompt, Path(dest_dir), lazycreat_model, size
+        prompt, Path(dest_dir), lazycreat_model, lazycreat_size
     )
     if lazycreat_name is not None:
         return lazycreat_name
 
-    body = {"model": model, "prompt": prompt, "n": 1, "size": size}
+    body = {"model": model, "prompt": prompt, "n": 1, "size": api_size}
 
     def _call(k: str) -> requests.Response:
         return requests.post(

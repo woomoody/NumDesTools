@@ -16,6 +16,8 @@ class StateStore:
 
     def save(self, state: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        temp_path = self.path.with_suffix(self.path.suffix + ".tmp")
+        temp_path.write_text(
             json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        temp_path.replace(self.path)

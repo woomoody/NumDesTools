@@ -46,12 +46,7 @@ def test_generate_image_builds_lazycreat_request(monkeypatch, tmp_path):
     monkeypatch.setattr("wtbg.generator.requests.post", _reject_litellm)
 
     generate_image(
-        "a dark starfield",
-        str(tmp_path),
-        "sk-test",
-        "https://gw",
-        "gpt-image-2",
-        "640x480",
+        "a dark starfield", str(tmp_path), "sk-test", "https://gw", "gpt-image-2"
     )
 
     assert captured["command"] == [
@@ -73,7 +68,7 @@ def test_generate_image_builds_lazycreat_request(monkeypatch, tmp_path):
         "kind": "image",
         "prompt": "a dark starfield",
         "reference_images": [],
-        "parameters": {"size": "640x480"},
+        "parameters": {"size": "2K Landscape"},
         "count": 1,
         "output_dir": captured["request"]["output_dir"],
     }
@@ -102,6 +97,26 @@ def test_generate_image_passes_explicit_lazycreat_model(monkeypatch, tmp_path):
     )
 
     assert captured["request"]["model"] == "website-image-model"
+
+
+def test_generate_image_preserves_explicit_size_for_both_paths(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        request_path = Path(command[-1])
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+        captured["request"] = request
+        output = Path(request["output_dir"]) / "image"
+        output.mkdir(parents=True)
+        (output / "image-01.png").write_bytes(_PNG_BYTES)
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("wtbg.generator.requests.post", _reject_litellm)
+
+    generate_image("a dark starfield", str(tmp_path), size="640x480")
+
+    assert captured["request"]["parameters"] == {"size": "640x480"}
 
 
 def test_generate_image_copies_lazycreat_png_to_flat_destination(monkeypatch, tmp_path):
@@ -162,7 +177,7 @@ def test_generate_image_falls_back_to_litellm_on_lazycreat_failure(
         "model": "gpt-image-2",
         "prompt": "a dark starfield",
         "n": 1,
-        "size": "1536x1024",
+        "size": "2304x1728",
     }
     assert captured["headers"] == {"Authorization": "Bearer sk-test"}
     assert captured["timeout"] == 300

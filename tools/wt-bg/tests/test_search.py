@@ -94,3 +94,17 @@ def test_search_pexels_adds_negative_constraints_and_filters_results(
     assert "forest" in query
     assert "-bad" in query
     assert "-crowded" in query
+
+
+def test_search_pexels_propagates_requested_page(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        calls.append({"url": url, "params": params, "headers": headers})
+        return _SearchResp() if "api.pexels.com" in url else _DownloadResp()
+
+    monkeypatch.setattr("wtbg.search.requests.get", fake_get)
+
+    search_pexels("dark starfield", 1, str(tmp_path), "sk-pex", page=7)
+
+    assert calls[0]["params"]["page"] == 7
