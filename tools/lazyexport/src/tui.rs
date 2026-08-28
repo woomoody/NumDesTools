@@ -415,26 +415,12 @@ fn format_commit_row(commit: &CommitEntry, focused: bool, width: usize) -> Strin
     let prefix = if focused { "▶" } else { " " };
     let short = commit.label.split_whitespace().next().unwrap_or("");
     let subject = commit.label.strip_prefix(short).unwrap_or("").trim();
-    let compact = width < 58;
-    if compact {
-        let subject_width = width.saturating_sub(2 + 8 + 8 + 8 + 3);
-        format!(
-            "{prefix} {:<8} {:<8} {:<8} · {}",
-            truncate_text(short, 8),
-            truncate_text(&commit.date[5..].replace('-', "/"), 8),
-            truncate_text(&commit.author, 8),
-            truncate_text(subject, subject_width)
-        )
-    } else {
-        let subject_width = width.saturating_sub(2 + 8 + 17 + 12 + 3);
-        format!(
-            "{prefix} {:<8} {:<17} {:<12} · {}",
-            truncate_text(short, 8),
-            truncate_text(&commit.date, 17),
-            truncate_text(&commit.author, 12),
-            truncate_text(subject, subject_width)
-        )
-    }
+    let subject_width = width.saturating_sub(2 + 8 + 3);
+    format!(
+        "{prefix} {:<8} · {}",
+        truncate_text(short, 8),
+        truncate_text(subject, subject_width)
+    )
 }
 
 fn panel_block(title: String, focused: bool) -> Block<'static> {
@@ -463,7 +449,17 @@ fn execute(
     logs: &mut Vec<String>,
     log_offset: &mut usize,
 ) -> String {
-    let scanner=std::env::var_os("NUMDESTOOLS_SCANNER").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools-lua-to-xlsx\NumDesTools.Scanner\bin\Debug\net9.0-windows\NumDesTools.Scanner.exe"));
+    let scanner = std::env::var_os("NUMDESTOOLS_SCANNER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                r"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\NumDesTools.Scanner\bin\Debug\net9.0-windows\NumDesTools.Scanner.exe",
+            )
+        });
+    if !scanner.is_file() {
+        logs.push(format!("[ERROR] 找不到 Scanner：{}", scanner.display()));
+        return format!("[ERROR] 找不到 Scanner：{}", scanner.display());
+    }
     let list = std::env::temp_dir().join(format!("lazyexport-{}.txt", std::process::id()));
     if let Err(e) = std::fs::write(&list, selected.join("\n")) {
         logs.push(format!("[ERROR] 写入文件清单失败：{e}"));
@@ -491,11 +487,25 @@ fn execute(
             text
         }
         Ok(o) => {
-            logs.push("意外错误：Scanner 未返回成功状态".into());
-            let text = String::from_utf8_lossy(&o.stderr).trim().to_owned();
-            logs.push(format!("[ERROR] {text}"));
+            let stdout = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+            logs.push(format!("[ERROR] Scanner 退出码：{}", o.status));
+            logs.extend(stdout.lines().map(str::to_owned));
+            logs.extend(stderr.lines().map(str::to_owned));
+            if stdout.is_empty() && stderr.is_empty() {
+                logs.push("[ERROR] Scanner 未输出任何错误详情".into());
+            }
             *log_offset = logs.len().saturating_sub(8);
-            format!("[ERROR] {text}")
+            format!(
+                "[ERROR] Scanner 退出失败：{}",
+                if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "无错误详情".to_owned()
+                }
+            )
         }
         Err(e) => {
             logs.push(format!("[ERROR] 启动 Scanner 失败：{e}"));
@@ -631,7 +641,7 @@ fn draw(
     }
     let file_layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(3)])
+        .constraints([Constraint::Length(3), Constraint::Min(3)])
         .split(columns[2]);
     frame.render_widget(
         Paragraph::new(commit_info_hint(commits.get(submenu_index)))

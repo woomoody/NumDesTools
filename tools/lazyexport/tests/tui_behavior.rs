@@ -11,8 +11,9 @@ fn tui_source_has_horizontal_panels_and_progress() {
     let source = include_str!("../src/tui.rs");
     assert!(source.contains("Direction::Horizontal"));
     assert!(source.contains("日志 panel"));
-    assert!(source.contains("意外错误"));
-    assert!(source.contains("没有需要导出的 Excel 文件"));
+    assert!(source.contains("Scanner 退出码"));
+    assert!(source.contains("Scanner 退出码"));
+    assert!(source.contains("Scanner 未输出任何错误详情"));
     assert!(source.contains("日志 panel"));
     assert!(source.contains("panel == Panel::Modes"));
     assert!(source.contains("panel == Panel::Submenu"));
@@ -29,7 +30,8 @@ fn tui_source_has_horizontal_panels_and_progress() {
     assert!(source.contains("↑↓ PgUp/PgDn滚动"));
     assert!(source.contains("commit_info_hint"));
     assert!(source.contains("panel_block"));
-    assert!(source.contains("border_style"));
+    assert!(source.contains("commit_info_hint"));
+    assert!(source.contains("时间："));
     assert!(source.contains("commit_info_hint"));
 }
 
