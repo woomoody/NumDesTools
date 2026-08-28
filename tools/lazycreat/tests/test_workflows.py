@@ -40,6 +40,12 @@ class FakeLocator:
     async def count(self) -> int:
         if self.selector == "h3":
             return len(self.labels)
+        if self.selector == "text=图片尺寸":
+            return int(self.page.size_section_present)
+        if self.selector == "size-buttons":
+            return len(self.labels)
+        if self.selector == "text":
+            return len(self.labels)
         if self.selector == '[data-testid="image-generate"]':
             return int(self.page.generate_button_present)
         return 0
@@ -53,6 +59,21 @@ class FakeLocator:
             self.selector,
             [label for label in self.labels if has_text in label],
         )
+
+    def locator(self, selector: str) -> FakeLocator:
+        if selector == "xpath=..":
+            return FakeLocator(self.page, "size-buttons", self.page.size_labels)
+        return FakeLocator(self.page, selector, [])
+
+    def get_by_role(
+        self, role: str, *, name: str | None = None, exact: bool = False
+    ) -> FakeLocator:
+        labels = (
+            self.page.size_labels
+            if name is None
+            else ([name] if name in self.page.size_labels else [])
+        )
+        return FakeLocator(self.page, "size-buttons", labels, labels[-1] if labels else None)
 
     def nth(self, index: int) -> FakeLocator:
         return FakeLocator(self.page, self.selector, label=self.labels[index])
@@ -86,6 +107,14 @@ class FakeLocator:
 class FakePage:
     def __init__(self, model_labels: list[str]) -> None:
         self.model_labels = model_labels
+        self.size_labels = [
+            "正方形 (1024x1024)",
+            "横向 (1152x864)",
+            "2K 正方形 (2048x2048)",
+            "2K 横向 (2304x1728)",
+            "2K 纵向 (1728x2304)",
+        ]
+        self.size_section_present = True
         self.located_selectors: list[str] = []
         self.clicked_labels: list[str] = []
         self.filled_values: list[str] = []
@@ -96,17 +125,28 @@ class FakePage:
 
     def locator(self, selector: str) -> FakeLocator:
         self.located_selectors.append(selector)
+        if selector == "text=图片尺寸":
+            return FakeLocator(self, selector)
+        if selector == "size-buttons":
+            return FakeLocator(self, selector, self.size_labels)
         return FakeLocator(self, selector)
 
     def get_by_text(self, text: str, *, exact: bool) -> FakeLocator:
-        labels = [label for label in self.model_labels if label == text] if exact else []
+        labels = (
+            [text]
+            if exact and text == "\u56fe\u7247\u5c3a\u5bf8" and self.size_section_present
+            else []
+        )
         return FakeLocator(self, "text", labels, labels[-1] if labels else None)
 
     def get_by_label(self, name: str, *, exact: bool) -> FakeLocator:
         return FakeLocator(self, f"label:{name}", [])
 
-    def get_by_role(self, role: str, *, name: str, exact: bool) -> FakeLocator:
-        return FakeLocator(self, f"role:{role}:{name}", [])
+    def get_by_role(
+        self, role: str, *, name: str | None = None, exact: bool = False
+    ) -> FakeLocator:
+        labels = self.size_labels if name is None else ([name] if name in self.size_labels else [])
+        return FakeLocator(self, "size-buttons", labels, labels[-1] if labels else None)
 
 
 class FakeEnabledExpectation:
@@ -210,6 +250,51 @@ async def test_missing_model_leaves_website_model_selection_untouched(tmp_path: 
     assert "h3" not in page.located_selectors
     assert page.clicked_labels == []
     assert page.filled_values == ["a test prompt"]
+
+
+@pytest.mark.anyio
+async def test_logical_2k_landscape_clicks_current_size_button(tmp_path: Path) -> None:
+    page = FakePage(["Model Pro"])
+    request = make_request(tmp_path)
+    request = request.model_copy(update={"parameters": {"size": "2K Landscape"}})
+
+    await fill_request(page, request)
+
+    assert page.clicked_labels == ["2K 横向 (2304x1728)"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ("2048x2048", "2K 正方形 (2048x2048)"),
+        ("2304x1728", "2K 横向 (2304x1728)"),
+        ("1728x2304", "2K 纵向 (1728x2304)"),
+    ],
+)
+async def test_raw_size_maps_to_current_size_button(
+    tmp_path: Path, requested: str, expected: str
+) -> None:
+    page = FakePage(["Model Pro"])
+    request = make_request(tmp_path).model_copy(update={"parameters": {"size": requested}})
+
+    await fill_request(page, request)
+
+    assert page.clicked_labels == [expected]
+
+
+@pytest.mark.anyio
+async def test_unavailable_explicit_size_reports_available_size_labels(tmp_path: Path) -> None:
+    page = FakePage(["Model Pro"])
+    request = make_request(tmp_path).model_copy(update={"parameters": {"size": "4K Landscape"}})
+
+    with pytest.raises(LazycreatError) as error:
+        await fill_request(page, request)
+
+    message = str(error.value)
+    assert "4K Landscape" in message
+    assert "2K 横向 (2304x1728)" in message
+    assert page.clicked_labels == []
 
 
 @pytest.mark.anyio

@@ -17,6 +17,16 @@ from .errors import DownloadError, GenerationError, LazycreatError
 from .models import AssetKind, GenerateRequest
 from .output import make_run_dir
 
+_IMAGE_SIZE_LABELS = {
+    "2K": "2K 横向 (2304x1728)",
+    "2K Landscape": "2K 横向 (2304x1728)",
+    "2048x2048": "2K 正方形 (2048x2048)",
+    "2304x1728": "2K 横向 (2304x1728)",
+    "1728x2304": "2K 纵向 (1728x2304)",
+    "2K Square": "2K 正方形 (2048x2048)",
+    "2K Portrait": "2K 纵向 (1728x2304)",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class StatusResult:
@@ -69,6 +79,20 @@ async def fill_request(page: Page, request: GenerateRequest) -> None:
             raise LazycreatError(f"未找到请求的模型标签：{request.model}；可用标签：{available}")
         await page.locator("h3").nth(model_index).click()
     for name, value in request.parameters.items():
+        if request.kind is AssetKind.IMAGE and name == "size":
+            section = page.get_by_text("\u56fe\u7247\u5c3a\u5bf8", exact=True).first
+            if await section.count() == 0:
+                raise LazycreatError("未找到图片尺寸区域")
+            size = _IMAGE_SIZE_LABELS.get(str(value), str(value))
+            size_group = section.locator("xpath=..").get_by_role("button")
+            labels = [
+                label.strip() for label in await size_group.all_text_contents() if label.strip()
+            ]
+            if size not in labels:
+                available = ", ".join(labels) or "无"
+                raise LazycreatError(f"未找到请求的图片尺寸：{value}；可用尺寸：{available}")
+            await size_group.get_by_role("button", name=size, exact=True).click()
+            continue
         control = page.get_by_label(name, exact=True).first
         if await control.count():
             await control.fill(str(value))
