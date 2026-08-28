@@ -1,5 +1,5 @@
 {
-  "date": "2026-08-26",
+  "date": "2026-08-28",
   "models": [
     "claude-haiku-4-5-20251001",
     "claude-opus-4-7",
@@ -23,6 +23,9 @@
     "glm-5",
     "glm-5.1",
     "glm-5.2",
+    "glm-5.3-flash-completion",
+    "glm-5.3-flash-message",
+    "glm-5.3-flash-response",
     "gpt-5.3-codex",
     "gpt-5.4",
     "gpt-5.4-mini",
