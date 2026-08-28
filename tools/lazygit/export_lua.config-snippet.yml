@@ -1,6 +1,6 @@
 - key: "<ctrl+shift+l>"
   description: "NumDesTools 导表 TUI"
   context: global
-  command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools-lua-to-xlsx/tools/lazygit/export_lua.ps1"
+  command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/export_lua.ps1"
   output: terminal
   loadingText: "正在打开 NumDesTools 导表 TUI..."
