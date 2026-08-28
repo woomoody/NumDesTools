@@ -10,18 +10,31 @@ Subcommands:
 """
 
 from __future__ import annotations
+
 import argparse
 import json
 import os
+import shutil
 import sys
-from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+
+import requests
 
 # Allow running as a standalone script (python .../wtbg/cli.py) from any cwd,
 # so Task Scheduler / hotkey invocations don't need -m or a working dir.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from wtbg.backfill import (
+    MIN_DIMENSION,
+    LowResolutionImage,
+    scan_lowres_library,
+    validate_candidate,
+    write_manifest,
+    write_scan_report,
+)
 from wtbg.engine import RotationEngine
 from wtbg.generator import generate_image
 from wtbg.library import download_image, scan_library, url_to_filename
@@ -73,6 +86,11 @@ EXCLUDED_DIR = LIBRARY_DIR / "excluded"
 # removing legitimately distinct images). 6 ≈ "very similar"; the dedupe
 # command uses this, and search/gen reject images within this of existing.
 DEDUPE_THRESHOLD = 6
+BACKFILL_GENERATION_SIZE = "2048x2048"
+BACKFILL_REPORT_DIR = Path(
+    r"C:\Users\cent\Documents\NumDesOutput\codex-tasks\wt-bg-backfill"
+)
+BACKFILL_STAGING_DIR = BACKFILL_REPORT_DIR / "staging"
 
 # WT command-palette entries: Ctrl+Shift+P → "切换背景图" / "❤ 加红心".
 # newTab actions that run `skip`/`like` and exit 0; WT's default
@@ -110,7 +128,7 @@ MIN_INTERVAL_SEC = 14 * 60
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _elapsed_sec(last_iso: str | None, now: datetime | None = None) -> float | None:
@@ -122,8 +140,8 @@ def _elapsed_sec(last_iso: str | None, now: datetime | None = None) -> float | N
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return ((now or datetime.now(timezone.utc)) - dt).total_seconds()
+        dt = dt.replace(tzinfo=UTC)
+    return ((now or datetime.now(UTC)) - dt).total_seconds()
 
 
 def _engine() -> RotationEngine:
@@ -132,7 +150,10 @@ def _engine() -> RotationEngine:
     dirty = False
     for image_id in list(eng.image_ids):
         entry = eng.to_state().get("images", {}).get(image_id, {})
-        if entry.get("excluded") or entry.get("score", 3) <= 0:
+        if (
+            entry.get("excluded")
+            or entry.get("score", RotationEngine._DEFAULT_SCORE) <= 0
+        ):
             entry["excluded"] = True
             _move_if_excluded(eng, image_id)
             dirty = True
@@ -223,6 +244,8 @@ def _record_panel_skips(eng: RotationEngine, path: list[str]) -> None:
 
 def _git_commit_lib(msg: str) -> None:
     """Best-effort git add+commit of the library dir (images + state). No-op if not a repo."""
+    if os.environ.get("WT_BG_SKIP_LIB_COMMIT") == "1":
+        return
     import subprocess
 
     lib = str(LIBRARY_DIR)
@@ -447,14 +470,209 @@ def cmd_backfill_tags() -> int:
     return 0
 
 
-def cmd_daily(search_count: int = SEARCH_COUNT, gen_count: int = GEN_COUNT) -> int:
+def _backfill_prompt(record: LowResolutionImage) -> str:
+    """Derive a provider prompt from the target's recorded style tags."""
+    style = ", ".join(record.tags) or "dark atmospheric terminal wallpaper"
+    return f"{GEN_PROMPT}; preserve style cues: {style}; high resolution"
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillOutcome:
+    accepted: list[tuple[str, list[str]]]
+    rejected: list[str]
+    unresolved: list[str]
+    provider_failures: list[str]
+    providers: list[str]
+    accepted_dimensions: list[tuple[str, int, int]]
+
+
+def _admit_backfill_candidates(
+    candidates: list[Path],
+    taken: set[str],
+    existing_hashes: list[str],
+    rejected: list[str],
+) -> list[tuple[Path, tuple[int, int]]]:
+    """Return validated, non-duplicate staged candidates only."""
+    accepted: list[tuple[Path, tuple[int, int]]] = []
+    for candidate in candidates:
+        validation = validate_candidate(candidate)
+        if not validation.accepted:
+            rejected.append(f"{candidate.name}: {validation.reason}")
+            continue
+        try:
+            candidate_hash = phash(str(candidate))
+        except (OSError, ValueError):
+            rejected.append(f"{candidate.name}: unreadable for dedupe")
+            continue
+        if is_duplicate_of_library(candidate_hash, existing_hashes, DEDUPE_THRESHOLD):
+            rejected.append(f"{candidate.name}: near-duplicate")
+            continue
+        existing_hashes.append(candidate_hash)
+        accepted.append((candidate, (validation.width, validation.height)))
+    return accepted
+
+
+def _run_real_backfill(
+    records: list[LowResolutionImage],
+    state: dict,
+    quota: int = 10,
+    max_attempts: int | None = None,
+) -> BackfillOutcome:
+    """Generate bounded target-cycled candidates and append them as pending."""
+    BACKFILL_STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    taken = set(scan_library(str(LIBRARY_DIR)))
+    existing_hashes = _library_hashes()
+    accepted: list[tuple[str, list[str]]] = []
+    rejected: list[str] = []
+    unresolved: list[str] = []
+    provider_failures: list[str] = []
+    providers: list[str] = []
+    accepted_dimensions: list[tuple[str, int, int]] = []
+    attempts = max_attempts if max_attempts is not None else max(1, len(records))
+    unresolved_names = {record.filename for record in records}
+    for attempt in range(attempts):
+        if len(accepted) >= quota or not records:
+            break
+        record = records[attempt % len(records)]
+        candidates: list[Path] = []
+        query = " ".join(record.tags) or "dark atmospheric wallpaper"
+        if PEXELS_KEY:
+            try:
+                providers.append("pexels")
+                for filename in search_pexels(
+                    query,
+                    3,
+                    str(BACKFILL_STAGING_DIR),
+                    PEXELS_KEY,
+                    [],
+                    page=attempt + 1,
+                    skip_existing=True,
+                ):
+                    candidates.append(BACKFILL_STAGING_DIR / filename)
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                requests.exceptions.RequestException,
+            ) as error:
+                provider_failures.append(f"{record.filename}: pexels: {error}")
+        else:
+            provider_failures.append(f"{record.filename}: pexels: API key missing")
+        try:
+            providers.append("ai")
+            generated = generate_image(
+                _backfill_prompt(record),
+                str(BACKFILL_STAGING_DIR),
+                API_KEY,
+                size=BACKFILL_GENERATION_SIZE,
+            )
+            candidates.append(BACKFILL_STAGING_DIR / generated)
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            requests.exceptions.RequestException,
+        ) as error:
+            provider_failures.append(f"{record.filename}: ai: {error}")
+        admitted = _admit_backfill_candidates(
+            candidates, taken, existing_hashes, rejected
+        )
+        for candidate, (width, height) in admitted:
+            if len(accepted) >= quota:
+                break
+            new_name = _unique_name(candidate.stem, candidate.suffix, taken)
+            destination = LIBRARY_DIR / new_name
+            temporary = destination.with_suffix(destination.suffix + ".tmp")
+            shutil.copyfile(candidate, temporary)
+            os.replace(temporary, destination)
+            accepted.append((new_name, list(record.tags)))
+            accepted_dimensions.append((new_name, width, height))
+            unresolved_names.discard(record.filename)
+        if len(accepted) >= quota:
+            break
+    if len(accepted) < quota:
+        unresolved.extend(
+            record.filename for record in records if record.filename in unresolved_names
+        )
+    if accepted:
+        images = state.setdefault("images", {})
+        pending = state.setdefault("pending_new", [])
+        for filename, tags in accepted:
+            images[filename] = {
+                "is_new": True,
+                "pending": True,
+                "score": RotationEngine._DEFAULT_SCORE,
+                "last_shown": -1,
+                "shown_count": 0,
+                "excluded": False,
+                "tags": tags,
+            }
+            pending.append([filename, tags])
+        StateStore(STATE_PATH).save(state)
+    return BackfillOutcome(
+        accepted,
+        rejected,
+        unresolved,
+        provider_failures,
+        list(dict.fromkeys(providers)),
+        accepted_dimensions,
+    )
+
+
+def cmd_backfill_lowres(
+    scan_only: bool = False, real: bool = False, quota: int = 10
+) -> int:
+    """Scan low-resolution images and optionally stage future replacements."""
+    state = StateStore(STATE_PATH).load()
+    records = scan_lowres_library(LIBRARY_DIR, state)
+    report = write_scan_report(records, BACKFILL_REPORT_DIR, LIBRARY_DIR, STATE_PATH)
+    print(f"low-res images: {len(records)} (maximum dimension below {MIN_DIMENSION}px)")
+    for record in records:
+        metadata = ", ".join(record.tags) or "no tags"
+        print(
+            f"  {record.filename}: {record.width}x{record.height}; tags={metadata}; score={record.score}; pending={record.pending}"
+        )
+    print(f"scan report: {report}")
+    if scan_only or not real:
+        print("scan-only: library and state unchanged")
+        return 0
+    outcome = _run_real_backfill(records, state, quota, max(1, quota * 2))
+    manifest = {
+        "mode": "real",
+        "minimum_dimension": MIN_DIMENSION,
+        "staging_dir": str(BACKFILL_STAGING_DIR),
+        "targets": [record.filename for record in records],
+        "quota": quota,
+        "accepted": [filename for filename, _ in outcome.accepted],
+        "accepted_dimensions": [
+            {"filename": filename, "width": width, "height": height}
+            for filename, width, height in outcome.accepted_dimensions
+        ],
+        "rejected": outcome.rejected,
+        "unresolved": outcome.unresolved,
+        "provider_failures": outcome.provider_failures,
+        "providers": outcome.providers,
+    }
+    manifest_path = write_manifest(
+        manifest, BACKFILL_REPORT_DIR, "lowres-manifest.json"
+    )
+    print(
+        f"accepted {len(outcome.accepted)} replacement(s); "
+        f"unresolved {len(outcome.unresolved)}; staging manifest: {manifest_path}"
+    )
+    return int(len(outcome.accepted) < quota)
+
+
+def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> int:
     """Daily batch: (1) taste summary (tags → LLM → taste.json), (2) search
     `search_count` pexels images by derived keywords, (3) generate `gen_count`
     AI images by derived prompt, (4) rename-on-add (vision) + tag + inject."""
     LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
     eng = _engine()
     state = eng.to_state()
-    search_count, gen_count = daily_batch_counts(len(eng.image_ids))
+    capacity_search, capacity_gen = daily_batch_counts(len(eng.image_ids))
+    search_count = capacity_search if search_count is None else search_count
+    gen_count = capacity_gen if gen_count is None else gen_count
     if search_count == 0 and gen_count == 0:
         print(
             f"daily: library has {len(eng.image_ids)} active images (>50), skip search + generation"
@@ -569,7 +787,8 @@ def cmd_daily(search_count: int = SEARCH_COUNT, gen_count: int = GEN_COUNT) -> i
             entry["pending"] = True
             if tags:
                 entry["tags"] = tags
-        state["pending_new"] = [[n, tags] for n, tags in new_entries]
+        pending_new = state.setdefault("pending_new", [])
+        pending_new.extend([n, tags] for n, tags in new_entries)
         StateStore(STATE_PATH).save(state)
     _git_commit_lib(
         f"daily: +{len(new_entries)} ({searched} search + {gen_done} gen, pending 9am)"
@@ -581,18 +800,20 @@ def cmd_daily(search_count: int = SEARCH_COUNT, gen_count: int = GEN_COUNT) -> i
 
 
 def cmd_reset_weights() -> int:
-    """Wipe today's test switches so they don't bias future ordering.
-    Keeps the library + the daily-batch (is_new) priority."""
+    """Reset active scores and history without reviving excluded images."""
     eng = _engine()
     eng.reset_weights()
     _save(eng)
-    print("reset: skip_count/last_shown/shown_count cleared; is_new preserved")
+    print(
+        f"reset: active scores reset to {RotationEngine._DEFAULT_SCORE}; excluded preserved; "
+        "last_shown/shown_count cleared; is_new preserved"
+    )
     return 0
 
 
 def cmd_simulate() -> int:
     """Demo the preference logic on a throwaway state — no writes to state.json.
-    Shows round-robin, skip pushback, and 3-strike exclusion."""
+    Shows round-robin, skip pushback, and two-skip exclusion."""
     ids = scan_library(str(LIBRARY_DIR))
     if not ids:
         print("library empty", file=sys.stderr)
@@ -611,13 +832,13 @@ def cmd_simulate() -> int:
         print(f"  skip {target} -> next {nxt}")
         eng.record_shown(nxt)
     print(f"  {target} now? {eng.to_state()['images'][target]}")
-    print("-- 3-strike exclusion (skip an id 3x) --")
+    print("-- two-skip exclusion (skip an id 2x) --")
     victim = ids[0]
-    for _ in range(3):
+    for _ in range(2):
         eng.record_skip(victim)
     st = eng.to_state()["images"][victim]
     print(
-        f"  {victim}: skip_count={st['skip_count']} excluded={st['excluded']} (file NOT deleted)"
+        f"  {victim}: score={st['score']} excluded={st['excluded']} (file NOT deleted)"
     )
     return 0
 
@@ -916,6 +1137,22 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-palette")
     sub.add_parser("rename-by-content")
     sub.add_parser("backfill-tags")
+    sp = sub.add_parser(
+        "backfill-lowres", help="scan or stage replacements for images below 2000px"
+    )
+    sp.add_argument(
+        "--scan-only",
+        action="store_true",
+        help="read-only scan; never touches library or state",
+    )
+    sp.add_argument(
+        "--real",
+        action="store_true",
+        help="call providers and admit validated candidates",
+    )
+    sp.add_argument(
+        "--quota", type=int, default=10, help="required accepted replacements"
+    )
     sub.add_parser("taste")
     sp = sub.add_parser("dedupe")
     sp.add_argument(
@@ -963,6 +1200,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_taste()
     if args.cmd == "backfill-tags":
         return cmd_backfill_tags()
+    if args.cmd == "backfill-lowres":
+        return cmd_backfill_lowres(args.scan_only, args.real, args.quota)
     if args.cmd == "dedupe":
         return cmd_dedupe(dry_run=not args.apply, threshold=args.threshold)
     if args.cmd == "set-opacity":
@@ -972,13 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "set-titlebar":
         return cmd_set_titlebar(args.mode)
     if args.cmd == "daily":
-        eng = _engine()
-        search_count, gen_count = daily_batch_counts(len(eng.image_ids))
-        if args.search is not None:
-            search_count = args.search
-        if args.gen is not None:
-            gen_count = args.gen
-        return cmd_daily(search_count, gen_count)
+        return cmd_daily(args.search, args.gen)
     if args.cmd == "import-seed":
         return cmd_import(args.urls_file)
     return 2

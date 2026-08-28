@@ -1,7 +1,7 @@
 # wt-bg — Windows Terminal background rotator with preference learning
 
 Rotates the WT background through an image library on a timer, lets you skip the
-current one with a key, retires images you skip 3× (without deleting the file),
+current one with a key, retires images you skip twice (without deleting the file),
 and generates 10 fresh images nightly that show first the next day.
 
 ## Layout
@@ -14,7 +14,7 @@ and generates 10 fresh images nightly that show first the next day.
 - `wtbg/generator.py` — lazycreat-first gpt-image-2 generation with LiteLLM fallback.
 - `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `daily`.
 - `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `skip`.
-- `state.json` — runtime state (per-image skip_count/shown/last_shown/excluded/is_new).
+- `state.json` — runtime state (per-image score/shown/last_shown/excluded/is_new).
 - Library: `C:\Users\cent\Pictures\WT\lib\`.
 
 ## CLI
@@ -35,6 +35,11 @@ C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python
                            existing themes when deriving new directions)
   backfill-tags            fill missing image tags via vision; skips tagged images and
                            does not rename files or change scores
+  backfill-lowres --scan-only
+                           report every image whose maximum dimension is < 2000;
+                           read-only for the production library and state
+  backfill-lowres --real   explicitly run provider backfill; stages candidates outside
+                           lib, admits only validated/deduped images with a dimension >=2000
 ```
 
 ### Dedupe & diversity
@@ -62,8 +67,8 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 ## Behavior
 
 - Selection: unshown "new" (daily batch) first, then least-recently-shown.
-- Skip bumps the skipped image to the back of the line and +1 skip_count.
-- 3 skips → `excluded: true` (never picked again; file stays on disk).
+- Scores start at 2 (`♥♥`), manual likes add one up to 4, and skips subtract one.
+- Two skips reduce a score to 0 and set `excluded: true` (never picked again; file stays on disk).
 - Daily batch: `is_new: true` until first showing, then merges into normal rotation.
 
 ## Tunables

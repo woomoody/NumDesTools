@@ -21,13 +21,15 @@ import shutil
 import subprocess
 import sys
 
+from wtbg.engine import RotationEngine
+
 CHAFA = shutil.which("chafa")
 
 
 def _line(iid: str, current: str | None, meta: dict) -> str:
     mark = "*" if iid == current else " "
     entry = meta.get(iid, {})
-    score = "♥" * entry.get("score", 3)
+    score = "♥" * entry.get("score", RotationEngine._DEFAULT_SCORE)
     tags = ",".join(entry.get("tags", []))
     return f"{mark} {score:<4} {iid}" + (f"  [{tags}]" if tags else "")
 

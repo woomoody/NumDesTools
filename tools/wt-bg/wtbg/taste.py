@@ -13,6 +13,7 @@ from pathlib import Path
 
 import requests
 
+from wtbg.engine import RotationEngine
 from wtbg.keys import request_with_fallback
 
 DEFAULT_BASE = "https://litellm.solotopia.net/v1"
@@ -47,7 +48,7 @@ def summarize_taste(
             continue
         # ponytail: score IS the weight — tags repeated score times (0..4).
         # excluded/zero-score images contribute nothing (分少基本不考虑).
-        weight = s.get("score", 3)
+        weight = s.get("score", RotationEngine._DEFAULT_SCORE)
         if weight > 0:
             active_tags.extend(s.get("tags", []) * weight)
     negative_keywords = list(dict.fromkeys(excluded_tags))

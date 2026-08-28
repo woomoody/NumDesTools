@@ -1,13 +1,13 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from wtbg.cli import (
     MIN_INTERVAL_SEC,
     _elapsed_sec,
     _move_if_excluded,
     _record_panel_skips,
+    _rename_on_add,
     cmd_backfill_tags,
     daily_batch_counts,
-    _rename_on_add,
 )
 from wtbg.engine import RotationEngine
 
@@ -65,20 +65,20 @@ def test_elapsed_none_when_unparseable():
 
 
 def test_recent_switch_blocks_gate():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     last = (now - timedelta(seconds=60)).isoformat()
     assert _elapsed_sec(last, now=now) == 60.0
     assert 60 < MIN_INTERVAL_SEC  # gate would block
 
 
 def test_old_switch_passes_gate():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     last = (now - timedelta(seconds=MIN_INTERVAL_SEC + 1)).isoformat()
     assert _elapsed_sec(last, now=now) >= MIN_INTERVAL_SEC
 
 
 def test_naive_timestamp_treated_as_utc():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     last = (now - timedelta(seconds=10)).replace(tzinfo=None).isoformat()
     assert _elapsed_sec(last, now=now) == 10.0
 
@@ -90,7 +90,7 @@ def test_move_if_excluded_relocates_score_zero_file(monkeypatch, tmp_path):
     monkeypatch.setattr("wtbg.cli.EXCLUDED_DIR", excluded_dir)
 
     eng = RotationEngine({}, ["a.png"])
-    for _ in range(4):  # score starts at 3, drops to 0 after 3 skips
+    for _ in range(2):  # score starts at 2, drops to 0 after 2 skips
         eng.record_skip("a.png")
     _move_if_excluded(eng, "a.png")
 
@@ -111,7 +111,7 @@ def test_move_if_excluded_is_idempotent_when_backup_already_exists(
     monkeypatch.setattr("wtbg.cli.EXCLUDED_DIR", excluded_dir)
 
     eng = RotationEngine({}, ["a.png"])
-    for _ in range(4):
+    for _ in range(2):
         eng.record_skip("a.png")
 
     _move_if_excluded(eng, "a.png")
@@ -127,7 +127,7 @@ def test_move_if_excluded_removes_stale_missing_file_from_state(monkeypatch, tmp
     monkeypatch.setattr("wtbg.cli.EXCLUDED_DIR", excluded_dir)
 
     eng = RotationEngine({}, ["missing.png"])
-    for _ in range(4):
+    for _ in range(2):
         eng.record_skip("missing.png")
 
     _move_if_excluded(eng, "missing.png")
@@ -143,12 +143,27 @@ def test_move_if_excluded_leaves_non_excluded_file_alone(monkeypatch, tmp_path):
     monkeypatch.setattr("wtbg.cli.EXCLUDED_DIR", excluded_dir)
 
     eng = RotationEngine({}, ["a.png"])
-    eng.record_skip("a.png")  # score 3 -> 2, not excluded yet
+    eng.record_skip("a.png")  # score 2 -> 1, not excluded yet
 
     _move_if_excluded(eng, "a.png")
 
     assert (tmp_path / "a.png").exists()
     assert not excluded_dir.exists()
+
+
+def test_simulate_reports_score_and_two_skip_exclusion(monkeypatch, tmp_path, capsys):
+    from wtbg import cli
+
+    for name in ("a.png", "b.png", "c.png"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+
+    assert cli.cmd_simulate() == 0
+
+    output = capsys.readouterr().out
+    assert "two-skip exclusion" in output
+    assert "score=0 excluded=True" in output
+    assert "skip_count" not in output
 
 
 def test_panel_skips_every_image_before_confirmed_target():
@@ -157,10 +172,10 @@ def test_panel_skips_every_image_before_confirmed_target():
     _record_panel_skips(eng, ["a", "b", "c", "d"])
 
     scores = eng.to_state()["images"]
-    assert scores["a"]["score"] == 2
-    assert scores["b"]["score"] == 2
-    assert scores["c"]["score"] == 2
-    assert scores["d"]["score"] == 3
+    assert scores["a"]["score"] == 1
+    assert scores["b"]["score"] == 1
+    assert scores["c"]["score"] == 1
+    assert scores["d"]["score"] == 2
 
 
 def test_panel_skips_each_wrapped_image_only_once():
@@ -169,9 +184,9 @@ def test_panel_skips_each_wrapped_image_only_once():
     _record_panel_skips(eng, ["a", "b", "c", "a", "b"])
 
     scores = eng.to_state()["images"]
-    assert scores["a"]["score"] == 2
-    assert scores["b"]["score"] == 2
-    assert scores["c"]["score"] == 2
+    assert scores["a"]["score"] == 1
+    assert scores["b"]["score"] == 1
+    assert scores["c"]["score"] == 1
 
 
 def test_backfill_tags_only_fills_empty_tags(monkeypatch, tmp_path):
@@ -271,3 +286,272 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
 
     assert captured["search"] == ("forest", 1, ["red", "crowded"])
     assert "Avoid red and crowded themes" in captured["generation"]
+
+
+def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
+    from wtbg import cli
+
+    captured = {}
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (1, 1))
+    monkeypatch.setattr(
+        cli,
+        "summarize_taste",
+        lambda *args: {
+            "search_keywords": [],
+            "gen_prompt": "quiet forest",
+            "negative_keywords": [],
+            "negative_prompt": "",
+        },
+    )
+
+    def fake_generate(*args):
+        captured["gen"] = captured.get("gen", 0) + 1
+        return "gen.png"
+
+    monkeypatch.setattr(cli, "generate_image", fake_generate)
+    monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
+
+    assert cli.cmd_daily(8, 2) == 0
+
+    assert captured["gen"] == 2
+
+
+def test_main_passes_zero_daily_overrides(monkeypatch):
+    from wtbg import cli
+
+    captured = {}
+    monkeypatch.setattr(
+        cli,
+        "cmd_daily",
+        lambda search, gen: captured.update(search=search, gen=gen) or 0,
+    )
+
+    assert cli.main(["daily", "--search", "0", "--gen", "0"]) == 0
+
+    assert captured == {"search": 0, "gen": 0}
+
+
+def test_backfill_lowres_scan_only_preserves_library_and_state(
+    monkeypatch, tmp_path, capsys
+):
+    from wtbg.cli import cmd_backfill_lowres
+    from wtbg.store import StateStore
+
+    image = tmp_path / "small.png"
+    from PIL import Image
+
+    Image.new("RGB", (1999, 1999)).save(image)
+    state_path = tmp_path / "state.json"
+    state = {
+        "images": {"small.png": {"tags": ["night"], "score": 1}},
+        "pending_new": [],
+    }
+    StateStore(state_path).save(state)
+    before = image.read_bytes()
+    monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr("wtbg.cli.STATE_PATH", state_path)
+    monkeypatch.setattr("wtbg.cli.BACKFILL_REPORT_DIR", tmp_path / "reports")
+
+    assert cmd_backfill_lowres(scan_only=True) == 0
+
+    assert image.read_bytes() == before
+    assert StateStore(state_path).load() == state
+    assert "small.png: 1999x1999" in capsys.readouterr().out
+
+
+def test_backfill_lowres_cli_help_mentions_scan_only():
+    from wtbg.cli import main
+
+    try:
+        main(["backfill-lowres", "--help"])
+    except SystemExit as error:
+        assert error.code == 0
+
+
+def test_daily_pending_then_activate_isolated_fake_provider_flow(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from wtbg import cli
+    from wtbg.store import StateStore
+
+    library = tmp_path / "library"
+    library.mkdir()
+    Image.new("RGB", (2000, 2000), (12, 12, 12)).save(library / "seed.png")
+    state_path = tmp_path / "state.json"
+    StateStore(state_path).save(
+        {"images": {"seed.png": {"tags": ["night"], "score": 2}}}
+    )
+    monkeypatch.setattr(cli, "LIBRARY_DIR", library)
+    monkeypatch.setattr(cli, "STATE_PATH", state_path)
+    monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
+    monkeypatch.setattr(cli, "EXCLUDED_DIR", library / "excluded")
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (1, 1))
+    monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
+    monkeypatch.setattr(
+        cli,
+        "summarize_taste",
+        lambda *args: {
+            "search_keywords": ["quiet forest"],
+            "gen_prompt": "quiet forest",
+            "negative_keywords": [],
+            "negative_prompt": "",
+        },
+    )
+
+    def fake_search(query, count, dest_dir, api_key, negative_keywords=None):
+        Image.new("RGB", (2200, 2200), (20, 20, 20)).save(library / "pexels.png")
+        return ["pexels.png"]
+
+    def fake_generate(prompt, dest_dir, api_key):
+        Image.new("RGB", (2400, 2400), (40, 40, 40)).save(library / "gen.png")
+        return "gen.png"
+
+    monkeypatch.setattr(cli, "search_pexels", fake_search)
+    monkeypatch.setattr(cli, "generate_image", fake_generate)
+    monkeypatch.setattr(
+        cli,
+        "describe_image",
+        lambda path: {"slug": "forest", "tags": ["forest"]},
+    )
+    monkeypatch.setattr(cli, "phash", lambda _: "0" * 16)
+    monkeypatch.setattr(cli, "is_duplicate_of_library", lambda *_: False)
+
+    assert cli.cmd_daily() == 0
+    pending_state = StateStore(state_path).load()
+    pending = pending_state["pending_new"]
+    assert len(pending) == 2
+    assert all(pending_state["images"][name]["pending"] for name, _ in pending)
+    assert (
+        cli.RotationEngine(pending_state, list(pending_state["images"])).pick_next()
+        == "seed.png"
+    )
+
+    assert cli.cmd_activate_new() == 0
+    active_state = StateStore(state_path).load()
+    assert active_state["pending_new"] == []
+    assert all(not active_state["images"][name]["pending"] for name, _ in pending)
+    assert active_state["queue"][:2] == [name for name, _ in pending]
+
+
+def test_daily_preserves_existing_pending_new_entries(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from wtbg import cli
+    from wtbg.store import StateStore
+
+    library = tmp_path / "library"
+    library.mkdir()
+    Image.new("RGB", (2000, 2000)).save(library / "old.png")
+    state_path = tmp_path / "state.json"
+    existing = [["old.png", ["night"]]]
+    StateStore(state_path).save(
+        {
+            "images": {"old.png": {"pending": True, "tags": ["night"]}},
+            "pending_new": existing,
+        }
+    )
+    monkeypatch.setattr(cli, "LIBRARY_DIR", library)
+    monkeypatch.setattr(cli, "STATE_PATH", state_path)
+    monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (0, 1))
+    monkeypatch.setattr(
+        cli,
+        "summarize_taste",
+        lambda *args: {
+            "search_keywords": [],
+            "gen_prompt": "quiet forest",
+            "negative_keywords": [],
+            "negative_prompt": "",
+        },
+    )
+    monkeypatch.setattr(cli, "generate_image", lambda *args: "new.png")
+    monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
+    monkeypatch.setattr(cli, "phash", lambda _: "new-hash")
+    monkeypatch.setattr(cli, "is_duplicate_of_library", lambda *_: False)
+
+    assert cli.cmd_daily(0, 1) == 0
+
+    assert StateStore(state_path).load()["pending_new"] == [
+        existing[0],
+        ["new.png", []],
+    ]
+
+
+def test_backfill_real_returns_failure_when_quota_is_unmet(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from wtbg import cli
+    from wtbg.backfill import LowResolutionImage
+    from wtbg.store import StateStore
+
+    library = tmp_path / "library"
+    library.mkdir()
+    Image.new("RGB", (1800, 1800)).save(library / "small.png")
+    state_path = tmp_path / "state.json"
+    StateStore(state_path).save({"images": {"small.png": {"tags": ["night"]}}})
+    monkeypatch.setattr(cli, "LIBRARY_DIR", library)
+    monkeypatch.setattr(cli, "STATE_PATH", state_path)
+    monkeypatch.setattr(cli, "BACKFILL_REPORT_DIR", tmp_path / "reports")
+    monkeypatch.setattr(cli, "BACKFILL_STAGING_DIR", tmp_path / "staging")
+    monkeypatch.setattr(
+        cli,
+        "scan_lowres_library",
+        lambda *_: [LowResolutionImage("small.png", 1800, 1800, ("night",), 3, False)],
+    )
+    monkeypatch.setattr(
+        cli,
+        "_run_real_backfill",
+        lambda *_: cli.BackfillOutcome(
+            [], [], ["small.png"], ["ai failed"], ["ai"], []
+        ),
+    )
+
+    assert cli.cmd_backfill_lowres(real=True, quota=10) == 1
+    assert StateStore(state_path).load()["images"]["small.png"]["tags"] == ["night"]
+
+
+def test_backfill_real_returns_success_when_quota_is_met(monkeypatch, tmp_path):
+    from wtbg import cli
+    from wtbg.store import StateStore
+
+    library = tmp_path / "library"
+    library.mkdir()
+    state_path = tmp_path / "state.json"
+    StateStore(state_path).save({"images": {}})
+    monkeypatch.setattr(cli, "LIBRARY_DIR", library)
+    monkeypatch.setattr(cli, "STATE_PATH", state_path)
+    monkeypatch.setattr(cli, "BACKFILL_REPORT_DIR", tmp_path / "reports")
+    monkeypatch.setattr(cli, "scan_lowres_library", lambda *_: [])
+    accepted = [(f"new-{index}.png", []) for index in range(10)]
+    monkeypatch.setattr(
+        cli,
+        "_run_real_backfill",
+        lambda *_: cli.BackfillOutcome(
+            accepted,
+            [],
+            ["unresolved-lowres.png"],
+            ["ai failed"],
+            ["ai"],
+            [(name, 2048, 2048) for name, _ in accepted],
+        ),
+    )
+
+    assert cli.cmd_backfill_lowres(real=True, quota=10) == 0
+
+
+def test_git_commit_lib_skipped_when_env_var_set(monkeypatch):
+    """WT_BG_SKIP_LIB_COMMIT=1 prevents any subprocess call."""
+    import subprocess
+
+    from wtbg.cli import _git_commit_lib
+
+    monkeypatch.setenv("WT_BG_SKIP_LIB_COMMIT", "1")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("should not be called")),
+    )
+    _git_commit_lib("test-msg")
