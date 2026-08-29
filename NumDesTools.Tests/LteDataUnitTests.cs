@@ -97,4 +97,50 @@ public class LteDataUnitTests
         var res = LteCore.GetDic(strDic, dy2, "myDic", "itemKey", "2", "00");
         Assert.False(string.IsNullOrEmpty(res));
     }
+
+    // -------- DescribeCommandError --------
+    // 真实复现"文件被占用"场景：用FileStream独占锁住一个xlsx，再让EPPlus往同一路径SaveAs，
+    // 验证EPPlus真实抛出的异常链结构跟plugin.log里记录的一致，且DescribeCommandError能正确识别
+    [Fact]
+    public void DescribeCommandError_文件被占用_识别出友好提示()
+    {
+        OfficeOpenXml.ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        var path = Path.Combine(Path.GetTempPath(), $"lte_lock_test_{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            using (var pkg = new OfficeOpenXml.ExcelPackage())
+            {
+                pkg.Workbook.Worksheets.Add("Sheet1");
+                pkg.SaveAs(new FileInfo(path));
+            }
+
+            using var lockStream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.None
+            );
+
+            Exception? caught = null;
+            try
+            {
+                using var pkg2 = new OfficeOpenXml.ExcelPackage(new FileInfo(path));
+                pkg2.Workbook.Worksheets.Add("Sheet2");
+                pkg2.Save();
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+
+            Assert.NotNull(caught);
+            var message = LteData.DescribeCommandError(caught);
+            Assert.Contains("请先关闭该文件后重试", message);
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
 }

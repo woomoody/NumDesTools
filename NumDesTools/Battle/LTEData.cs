@@ -126,12 +126,27 @@ public class LteData
         {
             PluginLog.Write($"[LTEData] {commandName} CRASH: {ex}");
             MessageBox.Show(
-                $"操作失败，已记录日志。\n{ex.Message}",
+                DescribeCommandError(ex),
                 "错误",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error
             );
         }
+    }
+
+    // 文件被占用等常见异常藏在InnerException深处，ex.Message只会显示最外层"Error saving file"这种没用的话，
+    // 走一遍InnerException链把真正原因（如“正被其他程序占用”）提到最前面，用户才知道该怎么办
+    internal static string DescribeCommandError(Exception ex)
+    {
+        for (var cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (
+                cur is IOException { Message: var msg }
+                && msg.Contains("being used by another process")
+            )
+                return $"文件正被其他程序（可能是Excel自己）占用，请先关闭该文件后重试。\n{msg}";
+        }
+        return $"操作失败，已记录日志。\n{ex.Message}";
     }
 
     // 读取当前工作簿中指定 sheet 的 ListObject；找不到时弹提示并返回 null
