@@ -164,7 +164,8 @@ pub fn run() -> Res<()> {
         );
 
         // GPU 渲染器
-        let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32, h as u32)?;
+        let ss: u32 = 2; // 2x 超采样：DWM 缩回窗口尺寸时天然柔化（参考预览的柔和感来源）
+        let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32 * ss, h as u32 * ss)?;
         gpu.install_shaders(include_bytes!("vertex.hlsl"), include_bytes!("pixel.hlsl"))?;
 
         // 关键：把自己从捕获中排除 → DXGI 抓到的是"没有黑洞的桌面"（根治自反馈）
@@ -377,9 +378,9 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             mask_params: if f.visible {
                 // 掩码只盖阴影圆（1.5×阴影半径）：阴影区的实时帧=黑洞自己的黑圆，
                 // 必须用启动快照；阴影外的扭曲背景用实时帧 → 窗口边界内外同源，无边界感
-                [cfg.radius_px as f32 * 1.05, 1.0, 0.0, 0.0]
+                [cfg.radius_px as f32 * 1.05, 1.0, 2.0, 0.0]
             } else {
-                [0.0, 0.0, 0.0, 0.0]
+                [0.0, 0.0, 2.0, 0.0]
             },
         };
         f.gpu.draw_frame(&u);

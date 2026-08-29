@@ -3,7 +3,7 @@
   "fps": 30,
   "deflection_k": 5.0,
   "drift_amp": 120.0,
-  "disk_brightness": 1.4,
+  "disk_brightness": 1.6,
   "render_scale": 1,
   "center_y_ratio": 0.72
 }

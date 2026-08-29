@@ -19,7 +19,7 @@ cbuffer U : register(b0) {
     float  deflection_k; // 透镜强度旋钮：默认 5.0 ≈ LENS_DEPTH 13
     float  disk_brightness;
     float2 _pad;         // 窗口左上角（显示器像素）
-    float4 maskParams;   // x=窗口半径px y=visible掩码开关(1=启用) zw=保留
+    float4 maskParams;   // x=掩码半径px y=visible开关
 };
 
 Texture2D    maskTex    : register(t1);
@@ -33,17 +33,16 @@ static const float B_CRIT = 2.5980762; // 史瓦西临界碰撞参数（r_s 单�
 // ---- 盘几何与外观（r_s 单位）----
 static const float DISK_INNER = 1.8;
 static const float DISK_OUTER = 8.0;
-static const float DISK_INCL  = 1.52;   // 倾角：0=正对，1.57=侧视
-static const float DISK_ROLL  = 0.10;
-static const float DISK_OPACITY = 0.85;
+static const float DISK_INCL  = 1.35;   // 倾角：0=正对，1.57=侧视
+static const float DISK_ROLL  = 0.35;
+static const float DISK_OPACITY = 0.9;
 static const float DOPPLER_MIX  = 0.65;
 static const float DISK_BEAM    = 2.0;
 static const float DISK_CONTRAST = 0.5;
 static const float DISK_WIND    = 7.0;
-static const float DISK_SPEED   = 9.0;
+static const float DISK_SPEED   = 5.0;
 static const float DISK_TEMP    = 4500.0;
 static const float STAR_GAIN    = 0.0;
-static const float SHEAR_STRENGTH = 1.1; // 旋转剪切强度：内容旋入黑洞
 
 #define N_STEPS 48
 
@@ -102,15 +101,13 @@ float3 stars(float3 d) {
     return tint * spark * tw * ((h - 0.92) / 0.08);
 }
 
-// 采样桌面：visible 模式下窗口圆内改用启动快照（捕获帧里是黑洞自己，不能用）
+// 桌面采样：visible 模式下掩码圆内用启动快照（防自反馈），gamma 2.2 编码回显示域
 float3 sampleDesk(float2 samplePx) {
     float2 suv = mirrorUV(samplePx / resolution);
-    // capture 帧是显示器合成域（比 GDI sRGB 截屏亮，实测 gamma2.2 关系），
-    // 编码回 sRGB 显示域 → 窗口内外亮度一致（无缝）
     float3 live = pow(saturate(snapshot.Sample(samp, suv).rgb), 2.2);
     if (maskParams.y < 0.5) return live;
     float md = distance(samplePx, center);
-    float outside = smoothstep(maskParams.x, maskParams.x * 1.5, md);
+    float outside = smoothstep(maskParams.x, maskParams.x * 1.8, md);
     float3 snap = pow(saturate(maskTex.Sample(samp, suv).rgb), 2.2);
     return lerp(snap, live, outside);
 }
@@ -119,7 +116,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     // 采样空间 = 整个显示器（live_tex 是显示器全尺寸捕获帧）
     // 窗口内像素 → 显示器坐标：加窗口左上角偏移（_pad = win_x, win_y）
     // 单位体系（与参考项目一致）：屏幕高度 = 1.0，p/rh/plen/defl 全是屏幕高单位
-    float2 screenPx = pos.xy + _pad;
+    float2 screenPx = pos.xy / max(maskParams.z, 1.0) + _pad; // 超采样坐标还原
     float2 p = (screenPx - center) / resolution.y;
     float plen = length(p);
     float rh = max(radius, 1.0) / resolution.y;
@@ -140,25 +137,20 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float bmax = rout + 3.0;
     float Z0 = max(14.0, rout + 5.0);
 
-    // ============== 远场：就地弱扭曲（内容在原位附近弯曲，不搬运远处像素）==============
+    // ============== 远场：解析弱透镜近似（省算力，物理上是有限相机修正）==============
     if (b >= bmax) {
         float u = Z0 * rsqrt(Z0 * Z0 + b * b);
         float defl = (2.0 / (W * W)) / max(plen, 1e-4)
                    * (1.29 * u + 0.07) * max(LENS_DEPTH - 2.14 * u + 0.75, 0.0)
                    * window;
         float2 dir = p / max(plen, 1e-5);
-        // 弱场色差
-        float ab = 0.035 * smoothstep(1.0, 2.0, b / bmax);
-        float3 term;
-        [unroll]
-        for (int ch = 0; ch < 3; ch++) {
-            float k = 1.0 + (float(ch) - 1.0) * ab;
-            float2 sp = p - dir * defl * k;
-            float2 samplePx = center + sp * resolution.y;
-            term[ch] = sampleDesk(samplePx)[ch];
-        }
+        float2 sp = p - dir * defl;                      // 屏幕单位
+        float2 samplePx = center + sp * resolution.y;    // → 像素
+        float2 suv = mirrorUV(samplePx / resolution);
+        float3 term = sampleDesk(samplePx);
         float3 d = normalize(float3(-(pr / max(b, 1e-4)) * (2.0 / max(b, 1e-4)), -1.0));
-        return float4(term + stars(d) * STAR_GAIN * window, 1.0);
+        float3 col = term + stars(d) * STAR_GAIN * window;
+        return float4(col, 1.0);
     }
 
     // ============== 近场：数值积分测地线（史瓦西精确弯曲）==============
@@ -207,9 +199,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                 float kep = pow(rin / rc, 1.5);
                 float gloc = sqrt(max(1.0 - 1.5 / rc, 0.02));
                 float swirl = rc * DISK_WIND * 0.12 - time * kep * spd * gloc * sdir;
-                float streaks = vnoiseWrapY(float2(rc * 2.8, turns * 19.0 + swirl * 3.0), 19.0) * 0.65 +
-                                vnoiseWrapY(float2(rc * 1.0, turns * 9.0 + swirl * 1.5 + 7.0), 9.0) * 0.35;
+                float streaks = vnoiseWrapY(float2(rc * 0.9, turns * 6.5 + swirl * 1.0), 6.5) * 0.65 +
+                                vnoiseWrapY(float2(rc * 0.35, turns * 3.0 + swirl * 0.5 + 7.0), 3.0) * 0.35;
                 streaks = 0.35 + DISK_CONTRAST * streaks * streaks;
+                // 高频颗粒层：小幅度叠加，提供"气体颗粒感"（参考质感的关键）
+                float grain = vnoiseWrapY(float2(rc * 5.5, turns * 24.0 + swirl * 3.6), 24.0);
+                streaks *= 0.82 + 0.36 * grain;
 
                 float3 gasdir = normalize(cross(n, xc)) * sdir;
                 float beta = clamp(rsqrt(max(2.0 * (rc - 1.0), 0.2)), 0.0, 0.99);
@@ -233,9 +228,6 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
     float3 bg = float3(0, 0, 0);
     if (!captured) {
-        // 恢复参考项目核心：测地线出口光线重投影到"天空平面"（z=-LENS_DEPTH）
-        // → 弯曲最强的光线从屏幕远处取内容 → 黑洞周围呈现大范围旋涡扭曲，
-        //   盘丝与背景丝融为一体（radius=90 时采样半径≈窗口半径，不会全屏搬运）
         float3 d = normalize(v);
         bg += stars(d) * STAR_GAIN * window;
         if (d.z < -0.05) {
@@ -243,25 +235,11 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             float3 hp = x + d * tpl;
             float2 q = rot(hp.xy, -DISK_ROLL) / W;
             float2 sp = float2(q.x, -q.y);
-            // 位移随 window 衰减（窗口边缘无缝），方向不衰减（保持弯曲连续性）
-            float2 pLensed = p + (sp - p) * window;
-            float2 samplePx = center + pLensed * resolution.y;
-            // 色差：出口光线按通道轻微分离（参考图2 彩虹描边）
-            float ab = 0.05 * window;
-            float3 term;
-            [unroll]
-            for (int ch = 0; ch < 3; ch++) {
-                float k = 1.0 + (float(ch) - 1.0) * ab;
-                float2 pL = p + (sp - p) * window * k;
-                term[ch] = sampleDesk(center + pL * resolution.y)[ch];
-            }
-            // 白热提亮去饱和：弯曲内容在光子环附近被拉成光丝
-            float ringGlow = exp(-pow((plen - 2.3 * rh) / (0.85 * rh), 2.0))
-                           * window * smoothstep(winR, winR * 0.70, plen);
-            float luma = dot(term, float3(0.2126, 0.7152, 0.0722));
-            term = lerp(term, luma.xxx + float3(0.15, 0.12, 0.05), ringGlow * 0.8);
-            term += ringGlow * float3(0.55, 0.50, 0.38);
-            bg += term * smoothstep(0.05, 0.35, -d.z);
+            float2 pLensed = p + (sp - p) * window;       // 屏幕单位
+            float2 samplePx = center + pLensed * resolution.y;  // → 像素
+            float2 suv = mirrorUV(samplePx / resolution);
+            float toward = smoothstep(0.05, 0.35, -d.z);
+            bg += sampleDesk(samplePx) * toward;
         }
     }
 
