@@ -377,7 +377,7 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             mask_params: if f.visible {
                 // 掩码只盖阴影圆（1.5×阴影半径）：阴影区的实时帧=黑洞自己的黑圆，
                 // 必须用启动快照；阴影外的扭曲背景用实时帧 → 窗口边界内外同源，无边界感
-                [cfg.radius_px as f32 * 1.5, 1.0, 0.0, 0.0]
+                [cfg.radius_px as f32 * 1.05, 1.0, 0.0, 0.0]
             } else {
                 [0.0, 0.0, 0.0, 0.0]
             },

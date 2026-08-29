@@ -33,15 +33,15 @@ static const float B_CRIT = 2.5980762; // 史瓦西临界碰撞参数（r_s 单�
 // ---- 盘几何与外观（r_s 单位）----
 static const float DISK_INNER = 1.8;
 static const float DISK_OUTER = 8.0;
-static const float DISK_INCL  = 1.35;   // 倾角：0=正对，1.57=侧视
-static const float DISK_ROLL  = 0.35;
-static const float DISK_OPACITY = 0.9;
-static const float DOPPLER_MIX  = 0.6;
-static const float DISK_BEAM    = 2.5;
-static const float DISK_CONTRAST = 1.6;
+static const float DISK_INCL  = 1.52;   // 倾角：0=正对，1.57=侧视
+static const float DISK_ROLL  = 0.10;
+static const float DISK_OPACITY = 0.85;
+static const float DOPPLER_MIX  = 0.65;
+static const float DISK_BEAM    = 2.0;
+static const float DISK_CONTRAST = 0.5;
 static const float DISK_WIND    = 7.0;
 static const float DISK_SPEED   = 9.0;
-static const float DISK_TEMP    = 5500.0;
+static const float DISK_TEMP    = 4500.0;
 static const float STAR_GAIN    = 0.0;
 static const float SHEAR_STRENGTH = 1.1; // 旋转剪切强度：内容旋入黑洞
 
@@ -265,6 +265,6 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         }
     }
 
-    float3 col = bg * trans + (float3(1, 1, 1) - exp(-emitc * window * 2.2));
+    float3 col = bg * trans + (float3(1, 1, 1) - exp(-emitc * window * 1.2));
     return float4(col, 1.0);
 }
