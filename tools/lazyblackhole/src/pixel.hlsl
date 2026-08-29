@@ -140,20 +140,14 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float bmax = rout + 3.0;
     float Z0 = max(14.0, rout + 5.0);
 
-    // ============== 远场：解析弱透镜近似（省算力，物理上是有限相机修正）==============
+    // ============== 远场：就地弱扭曲（内容在原位附近弯曲，不搬运远处像素）==============
     if (b >= bmax) {
-        float u = Z0 * rsqrt(Z0 * Z0 + b * b);
-        float defl = (2.0 / (W * W)) / max(plen, 1e-4)
-                   * (1.29 * u + 0.07) * max(LENS_DEPTH - 2.14 * u + 0.75, 0.0)
-                   * window;
         float2 dir = p / max(plen, 1e-5);
-        float2 sp = p - dir * defl;                      // 屏幕单位
-        float2 samplePx = center + sp * resolution.y;    // → 像素
-        float2 suv = mirrorUV(samplePx / resolution);
+        // 偏折 ∝ rh²/plen（爱因斯坦弱场），封顶 0.6rh，随 window 径向衰减
+        float defl = min(0.35 * rh * rh / max(plen, 0.3 * rh), 0.6 * rh) * window;
+        float2 samplePx = screenPx - dir * defl * resolution.y;
         float3 term = sampleDesk(samplePx);
-        float3 d = normalize(float3(-(pr / max(b, 1e-4)) * (2.0 / max(b, 1e-4)), -1.0));
-        float3 col = term + stars(d) * STAR_GAIN * window;
-        return float4(col, 1.0);
+        return float4(term, 1.0);
     }
 
     // ============== 近场：数值积分测地线（史瓦西精确弯曲）==============
