@@ -18,8 +18,11 @@ cbuffer U : register(b0) {
     float2 center;       // 渲染中心（窗口像素）
     float  deflection_k; // 透镜强度旋钮：默认 5.0 ≈ LENS_DEPTH 13
     float  disk_brightness;
-    float2 _pad;
+    float2 _pad;         // 窗口左上角（显示器像素）
+    float4 maskParams;   // x=窗口半径px y=visible掩码开关(1=启用) zw=保留
 };
+
+Texture2D    maskTex    : register(t1);
 
 Texture2D    snapshot : register(t0);
 SamplerState samp      : register(s0);
@@ -39,7 +42,7 @@ static const float DISK_CONTRAST = 1.6;
 static const float DISK_WIND    = 7.0;
 static const float DISK_SPEED   = 5.0;
 static const float DISK_TEMP    = 5500.0;
-static const float STAR_GAIN    = 0.8;
+static const float STAR_GAIN    = 1.4;
 
 #define N_STEPS 48
 
@@ -98,6 +101,17 @@ float3 stars(float3 d) {
     return tint * spark * tw * ((h - 0.92) / 0.08);
 }
 
+// 采样桌面：visible 模式下窗口圆内改用启动快照（捕获帧里是黑洞自己，不能用）
+float3 sampleDesk(float2 samplePx) {
+    float2 suv = mirrorUV(samplePx / resolution);
+    float3 live = snapshot.Sample(samp, suv).rgb;
+    if (maskParams.y < 0.5) return live;
+    float md = distance(samplePx, center);
+    // 圆内(含渐变过渡)→快照，圆外→实时
+    float outside = smoothstep(maskParams.x, maskParams.x * 1.18, md);
+    return lerp(maskTex.Sample(samp, suv).rgb, live, outside);
+}
+
 float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     // 采样空间 = 整个显示器（live_tex 是显示器全尺寸捕获帧）
     // 窗口内像素 → 显示器坐标：加窗口左上角偏移（_pad = win_x, win_y）
@@ -136,7 +150,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         float2 sp = p - dir * defl;                      // 屏幕单位
         float2 samplePx = center + sp * resolution.y;    // → 像素
         float2 suv = mirrorUV(samplePx / resolution);
-        float3 term = snapshot.Sample(samp, suv).rgb;
+        float3 term = sampleDesk(samplePx);
         float3 d = normalize(float3(-(pr / max(b, 1e-4)) * (2.0 / max(b, 1e-4)), -1.0));
         float3 col = term + stars(d) * STAR_GAIN * window;
         return float4(col, 1.0);
@@ -225,7 +239,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             float2 samplePx = center + pLensed * resolution.y;  // → 像素
             float2 suv = mirrorUV(samplePx / resolution);
             float toward = smoothstep(0.05, 0.35, -d.z);
-            bg += snapshot.Sample(samp, suv).rgb * toward;
+            bg += sampleDesk(samplePx) * toward;
         }
     }
 

@@ -46,6 +46,7 @@ pub struct Uniforms {
     pub deflection_k: f32,
     pub disk_brightness: f32,
     pub _pad: [f32; 2],
+    pub mask_params: [f32; 4], // x=窗口半径px(0=禁用) y=visible开关 zw=备用
 }
 
 pub struct GpuRenderer {
@@ -55,6 +56,8 @@ pub struct GpuRenderer {
     pub rtv: ID3D11RenderTargetView,
     pub const_buf: ID3D11Buffer,
     pub snapshot_srv: Option<ID3D11ShaderResourceView>,
+    /// t1：启动快照（visible 模式掩码用）
+    pub mask_srv: Option<ID3D11ShaderResourceView>,
     pub sampler: ID3D11SamplerState,
     pub rasterizer_state: ID3D11RasterizerState,
     pub width: u32,
@@ -170,6 +173,7 @@ impl GpuRenderer {
             rtv,
             const_buf,
             snapshot_srv: None,
+            mask_srv: None,
             sampler,
             rasterizer_state,
             width,
@@ -310,6 +314,23 @@ impl GpuRenderer {
     }
 
     /// 设置 shader 采样的捕获源纹理（live_tex），并建 SRV
+    /// 设置 t1 = 启动快照（visible 模式自反馈掩码）
+    pub unsafe fn set_mask_source(
+        &mut self,
+        tex: Option<ID3D11Texture2D>,
+    ) -> std::result::Result<(), String> {
+        let Some(tex) = tex else {
+            self.mask_srv = None;
+            return Ok(());
+        };
+        let mut srv_out: Option<ID3D11ShaderResourceView> = None;
+        self.device
+            .CreateShaderResourceView(&tex, None, Some(&mut srv_out))
+            .map_err(|e| format!("CreateSRV(mask): {e}"))?;
+        self.mask_srv = srv_out;
+        Ok(())
+    }
+
     pub unsafe fn set_capture_source(
         &mut self,
         tex: Option<ID3D11Texture2D>,
@@ -324,6 +345,65 @@ impl GpuRenderer {
             .map_err(|e| format!("CreateSRV(live): {e}"))?;
         self.snapshot_srv = srv_out;
         Ok(())
+    }
+
+    /// 整幅读回 backbuffer 存 PPM（诊断：WDA 会挡一切外部截屏，
+    /// 这是唯一能看到窗口真实内容的通道；仅 --dump 时调用）
+    pub unsafe fn dump_frame_ppm(&self, path: &str) {
+        let bb: ID3D11Texture2D = match self.swapchain.GetBuffer(0) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        bb.GetDesc(&mut desc);
+        desc.Usage = windows::Win32::Graphics::Direct3D11::D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = windows::Win32::Graphics::Direct3D11::D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MipLevels = 1;
+        desc.SampleDesc = DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        };
+        let mut st_out: Option<ID3D11Texture2D> = None;
+        if self
+            .device
+            .CreateTexture2D(&desc, None, Some(&mut st_out))
+            .is_err()
+        {
+            return;
+        }
+        let Some(st) = st_out else { return };
+        let ctx = &self.context;
+        ctx.CopyResource(&st, &bb);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if ctx
+            .Map(
+                &st,
+                0,
+                windows::Win32::Graphics::Direct3D11::D3D11_MAP_READ,
+                0,
+                Some(&mut mapped),
+            )
+            .is_err()
+        {
+            return;
+        }
+        let w = desc.Width as usize;
+        let h = desc.Height as usize;
+        let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+        let row = mapped.RowPitch as usize;
+        let ptr = mapped.pData as *const u8;
+        for yy in 0..h {
+            for xx in 0..w {
+                let o = yy * row + xx * 4; // BGRA
+                let px = std::slice::from_raw_parts(ptr.add(o), 4);
+                out.push(px[2]);
+                out.push(px[1]);
+                out.push(px[0]);
+            }
+        }
+        ctx.Unmap(&st, 0);
+        let _ = std::fs::write(path, out);
     }
 
     /// 渲染一帧并 Present
@@ -370,6 +450,15 @@ impl GpuRenderer {
         ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
 
         ctx.Draw(3, 0);
+        // 诊断转储：Present 前读（blt 模式 Present 后 back 内容不可靠）
+        if std::env::args().any(|a| a == "--dump") {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n == 300 {
+                // 稳定 5 秒后 dump 一次
+                self.dump_frame_ppm("lbh_dump.ppm");
+            }
+        }
         let _ = self
             .swapchain
             .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)); // vsync

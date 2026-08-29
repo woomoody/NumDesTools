@@ -51,6 +51,8 @@ struct Frame {
     mon_h: i32,
     /// 捕获重建冷却
     retry_at: std::time::Instant,
+    /// visible 模式（掩码防自反馈，替代 WDA）
+    visible: bool,
 }
 
 pub fn run() -> Res<()> {
@@ -66,6 +68,8 @@ pub fn run() -> Res<()> {
         }
     }
     cfg.monitor = Some(monitor_index);
+    // --visible：WDA 排除关闭 + 启动快照掩码防自反馈 → 黑洞对远程桌面/截屏可见
+    let visible = args.iter().any(|a| a == "--visible");
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -133,6 +137,13 @@ pub fn run() -> Res<()> {
         let rgn = CreateEllipticRgn(0, 0, w as i32, h as i32);
         SetWindowRgn(hwnd, rgn, true);
 
+        // visible 模式：窗口显示**前**拍干净桌面快照（掩码用，防自反馈）
+        let vis_snapshot: Vec<u8> = if visible {
+            take_initial_snapshot(mon_x, mon_y, mon_w, mon_h)
+        } else {
+            Vec::new()
+        };
+
         // ESC 全局热键（穿透窗口收不到键盘）
         const HOTKEY_ESC: i32 = 1;
         RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32) // VK_ESCAPE
@@ -154,7 +165,10 @@ pub fn run() -> Res<()> {
         gpu.install_shaders(include_bytes!("vertex.hlsl"), include_bytes!("pixel.hlsl"))?;
 
         // 关键：把自己从捕获中排除 → DXGI 抓到的是"没有黑洞的桌面"（根治自反馈）
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // --visible 模式：不排除（远程/截屏可见），改用快照圆掩码防自反馈
+        if !visible {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
 
         // 实时捕获：Desktop Duplication（GPU 直通）
         // 需要 GPU 纹理：捕获帧 CopyResource 进 live_tex，shader 直接采样
@@ -175,6 +189,18 @@ pub fn run() -> Res<()> {
         // 同时把静态快照上传为初始 live_tex 内容（等价效果）
         gpu.set_capture_source(live_tex.clone());
 
+        // visible 模式：掩码纹理 t1
+        let mask_tex = if visible {
+            let t = gpu
+                .create_texture(mon_w as u32, mon_h as u32)
+                .expect("创建掩码纹理失败");
+            gpu.upload_texture(&t, &vis_snapshot, mon_w as u32, mon_h as u32);
+            gpu.set_mask_source(Some(t.clone())).ok();
+            Some(t)
+        } else {
+            None
+        };
+
         let frame = Frame {
             gpu,
             live_tex,
@@ -189,6 +215,7 @@ pub fn run() -> Res<()> {
             mon_w: mon_w as i32,
             mon_h: mon_h as i32,
             retry_at: std::time::Instant::now(),
+            visible,
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
@@ -332,6 +359,11 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             deflection_k: cfg.deflection_k,
             disk_brightness: cfg.disk_brightness,
             _pad: [f.win_x as f32, f.win_y as f32], // 复用为窗口偏移
+            mask_params: if f.visible {
+                [f.w as f32 * 0.5, 1.0, 0.0, 0.0] // 窗口内切圆半径 + 开关
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            },
         };
         f.gpu.draw_frame(&u);
         Ok(())
