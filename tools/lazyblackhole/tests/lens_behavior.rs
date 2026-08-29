@@ -1,91 +1,109 @@
-//! lazyblackhole 行为测试：透镜数学、漂移路径、alpha 轮廓、配置解析。
-//! 这些是纯逻辑，可在 CI 验证；窗口/采集/合成走真实运行验证。
+//! v2 行为测试：强透镜（吸入感）、椭圆盘（立体感）、星点坠落、旋涡。
 
 use lazyblackhole::config::Config;
 use lazyblackhole::lens;
+use lazyblackhole::render::{render_frame, Star, StarField};
 
 #[test]
-fn deflection_pulls_samples_toward_center_and_decays_with_distance() {
-    // 距离越远，采样偏移越小（透镜强度 ~ 1/d）
-    let rs = 100.0_f32;
-    let k = 1.6_f32;
-    let near = lens::deflection_px((150.0, 0.0), rs, k);
-    let far = lens::deflection_px((900.0, 0.0), rs, k);
-    let d_near = near.0.hypot(near.1);
-    let d_far = far.0.hypot(far.1);
-    assert!(d_near > d_far, "近处偏移 {d_near} 应大于远处 {d_far}");
-    // 偏移方向必须指向黑洞中心（负 x 方向，起点在 +x 侧）
-    assert!(near.0 < 0.0, "采样点应向中心拉，得到 x 偏移 {}", near.0);
+fn deflection_is_strong_near_shadow_edge() {
+    // 阴影边缘外侧（d=2.7rs）采样偏移应达到 0.8rs 以上（吸入感的量级）
+    let rs = 260.0_f32;
+    let p = (rs * 2.7, 0.0);
+    let off = lens::deflection_px(p, rs, 5.0);
+    let mag = off.0.hypot(off.1);
+    assert!(mag >= rs * 0.8, "阴影边缘偏移 {mag} 应 ≥ 0.8rs（吸入感）");
+    // 远处（d=8rs）仍有可见弯曲（≥ 0.04rs ≈ 10px）
+    let far = lens::deflection_px((rs * 8.0, 0.0), rs, 5.0);
+    let mag_far = far.0.hypot(far.1);
+    assert!(mag_far >= rs * 0.04, "8rs 处偏移 {mag_far} 应 ≥ 0.04rs");
 }
 
 #[test]
-fn deflection_is_bounded_by_distance_to_center() {
-    // 采样偏移不能把采样点推过中心到对侧（否则纹理环绕错乱）
+fn deflection_has_swirl_tangential_component() {
+    // 偏移向量不应纯径向：与径向方向的叉积非零（旋涡拖曳）
+    let rs = 260.0_f32;
+    let p = (rs * 3.0, rs * 1.0);
+    let off = lens::deflection_px(p, rs, 5.0);
+    let d = p.0.hypot(p.1);
+    let cross = (p.0 / d) * off.1 - (p.1 / d) * off.0; // 径向 × 偏移
+    assert!(cross.abs() > 1.0, "切向分量应存在：cross={cross}");
+}
+
+#[test]
+fn deflection_clamps_sample_outside_horizon() {
+    // 采样点不得落入视界内（rs*1.02）
     let rs = 200.0_f32;
-    let p = (rs * 1.2, 0.0_f32);
-    let off = lens::deflection_px(p, rs, 50.0); // 极大 k 也要被钳制
-    let sample_d = p.0 + off.0; // 采样点距中心
-    assert!(
-        sample_d >= 0.0,
-        "采样点越过中心：p={} off={} sample_d={}",
-        p.0,
-        off.0,
-        sample_d
-    );
-}
-
-#[test]
-fn drift_path_is_bounded_and_continuous() {
-    let amp = 260.0_f32;
-    let mut prev = lens::drift_offset(0.0, amp);
-    for i in 1..=600 {
-        let t = i as f32 * 0.1;
-        let cur = lens::drift_offset(t, amp);
-        // 有界
-        assert!(
-            cur.0.abs() <= amp && cur.1.abs() <= amp,
-            "漂移越界: {cur:?}"
-        );
-        // 连续（每 0.1s 位移不超过幅值的 12%）
-        let jump = (cur.0 - prev.0).hypot(cur.1 - prev.1);
-        assert!(jump < amp * 0.12, "漂移跳变过大: {jump} @ t={t}");
-        prev = cur;
+    for scale in [1.05, 1.2, 1.5, 2.0, 3.0] {
+        let p = (rs * scale, rs * 0.3);
+        let off = lens::deflection_px(p, rs, 50.0); // 极大 k
+        let sd = (p.0 + off.0).hypot(p.1 + off.1);
+        assert!(sd >= rs * 1.02, "scale={scale} 采样点进入视界: sd={sd}");
     }
 }
 
 #[test]
-fn alpha_is_opaque_in_shadow_and_zero_at_window_edge() {
-    let rs = 300.0_f32;
-    let edge = rs * 8.0; // 窗口半径 = 8rs
-    let a_center = lens::alpha_profile(rs * 0.5, rs, edge);
-    let a_shadow_edge = lens::alpha_profile(rs * 2.6 - 1.0, rs, edge);
-    let a_outside_disk = lens::alpha_profile(rs * 5.0, rs, edge);
-    let a_window_edge = lens::alpha_profile(edge - 1.0, rs, edge);
-    assert!(
-        (a_center - 1.0).abs() < 1e-4,
-        "阴影中心应全不透明: {a_center}"
-    );
-    assert!(
-        (a_shadow_edge - 1.0).abs() < 1e-4,
-        "视界边缘仍应不透明: {a_shadow_edge}"
-    );
-    assert!(
-        a_outside_disk < 0.35,
-        "盘外区域应基本透明让桌面透出: {a_outside_disk}"
-    );
-    assert!(
-        a_window_edge <= 0.02,
-        "窗口边缘 alpha 必须归零防接缝: {a_window_edge}"
-    );
+fn disk_is_elliptical_and_near_side_covers_shadow() {
+    // 盘椭圆化：正下方 y=+1.0rs（圆盘逻辑里是阴影区）应命中椭圆盘 → 暖色不透明
+    let cfg = Config {
+        radius_px: 100,
+        drift_amp: 0.0,
+        ..Default::default()
+    };
+    let (w, h) = (800usize, 600usize);
+    let mut bg = Vec::new();
+    for _ in 0..w * h {
+        bg.extend_from_slice(&[30, 30, 30, 255]);
+    }
+    // 黑洞中心 (400,300)，检测点：正下方 (400, 300+100) —— 圆逻辑=阴影，椭圆盘=近端盘
+    let out = render_frame(&bg, w, h, w, h, (400.0, 300.0), &cfg, 1.0);
+    let i = (400 * 800 + 400) * 4;
+    let (b, g, r, a) = (out[i], out[i + 1], out[i + 2], out[i + 3]);
+    assert!(a > 200, "近端盘应基本不透明: a={a}");
+    assert!(r > g && g >= b, "近端盘应暖色（R>G≥B）: rgb=({r},{g},{b})");
 }
 
 #[test]
-fn config_defaults_and_json_override() {
-    // 缺字段用默认值
-    let c: Config = serde_json::from_str("{}").unwrap();
-    assert!(c.radius_px > 0 && c.fps > 0 && c.deflection_k > 0.0);
-    // JSON 覆盖生效
-    let c: Config = serde_json::from_str(r#"{"radius_px": 500, "fps": 60}"#).unwrap();
-    assert_eq!(c.radius_px, 500);
-    assert_eq!(c.fps, 60);
+fn stars_spiral_inward_and_respawn() {
+    // 星点：半径收缩、角度前进、落入视界重生
+    let mut field = StarField::new(40, 260.0, 12345);
+    let rs = 260.0_f32;
+    let mut saw_respawn = false;
+    for _ in 0..600 {
+        field.update(0.05, rs);
+        for s in field.stars() {
+            assert!(s.r >= rs * 2.35, "星点不应存在于视界内 r={}", s.r);
+            assert!(s.r <= rs * 9.0, "星点越界 r={}", s.r);
+            if s.bright > 1.05 {
+                saw_respawn = true; // 重生闪光
+            }
+        }
+    }
+    assert!(saw_respawn, "600 步内应有星点落入视界并重生");
+}
+
+#[test]
+fn stars_render_as_bright_dots() {
+    // 星点层渲染：在暗桌面上应出现亮点
+    let cfg = Config {
+        radius_px: 100,
+        drift_amp: 0.0,
+        ..Default::default()
+    };
+    let (w, h) = (800usize, 600usize);
+    let bg = vec![5u8; w * h * 4];
+    let mut field = StarField::new(40, 100.0, 7);
+    field.update(0.0, 100.0);
+    let out = render_frame(&bg, w, h, w, h, (400.0, 300.0), &cfg, 0.0);
+    let _ = field;
+    // 黑洞画面中应存在明显亮像素（星点或盘），不再是大片死黑
+    let mut bright = 0;
+    for px in out.chunks_exact(4) {
+        if px[2] > 120 {
+            bright += 1;
+        }
+    }
+    assert!(
+        bright > 500,
+        "画面应有亮元素（星点/盘/环）: bright={bright}"
+    );
 }

@@ -8,7 +8,11 @@
 //! - 已知取舍：拍屏会拍到上一帧的黑洞（自反馈），v1 接受半帧滞后的自照。
 
 use windows::{
-    core::*, Win32::Foundation::*, Win32::Graphics::Gdi::*, Win32::System::LibraryLoader::*,
+    core::*,
+    Win32::Foundation::*,
+    Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MONITORINFO, MONITORINFOEXW, *},
+    Win32::System::LibraryLoader::*,
+    Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
     Win32::UI::WindowsAndMessaging::*,
 };
 
@@ -33,11 +37,24 @@ struct Frame {
     ulw: Dib,
     screen_w: usize,
     screen_h: usize,
+    mon_x: i32,
+    mon_y: i32,
     hwnd: HWND,
 }
 
 pub fn run() -> Res<()> {
-    let cfg = Config::load();
+    let mut cfg = Config::load();
+    // --screen N：选择显示器（0=主屏，1=第一个副屏……）
+    let args: Vec<String> = std::env::args().collect();
+    let mut monitor_index = 0usize;
+    for (i, a) in args.iter().enumerate() {
+        if a == "--screen" {
+            if let Some(v) = args.get(i + 1) {
+                monitor_index = v.parse().unwrap_or(0);
+            }
+        }
+    }
+    cfg.monitor = Some(monitor_index);
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let class_name = w!("LazyBlackholeWnd");
@@ -53,8 +70,25 @@ pub fn run() -> Res<()> {
             return Err(format!("RegisterClassW 失败: {:?}", Error::from_win32()));
         }
 
-        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(1) as usize;
-        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(1) as usize;
+        // 枚举显示器，选中第 monitor_index 个
+        let mut monitors: Vec<RECT> = Vec::new();
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(monitor_enum_proc),
+            LPARAM(&mut monitors as *mut _ as isize),
+        );
+        if monitors.is_empty() {
+            return Err("未找到任何显示器".into());
+        }
+        let mon_rect = monitors
+            .get(cfg.monitor.unwrap_or(0))
+            .copied()
+            .unwrap_or(monitors[0]);
+        let mon_x = mon_rect.left;
+        let mon_y = mon_rect.top;
+        let screen_w = (mon_rect.right - mon_rect.left).max(1) as usize;
+        let screen_h = (mon_rect.bottom - mon_rect.top).max(1) as usize;
 
         let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
         let hwnd = CreateWindowExW(
@@ -62,8 +96,8 @@ pub fn run() -> Res<()> {
             class_name,
             w!("lazyblackhole"),
             WS_POPUP,
-            0,
-            0,
+            mon_x,
+            mon_y,
             screen_w as i32,
             screen_h as i32,
             None,
@@ -86,11 +120,11 @@ pub fn run() -> Res<()> {
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            mon_x,
+            mon_y,
+            screen_w as i32,
+            screen_h as i32,
+            SWP_NOACTIVATE,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
 
@@ -102,6 +136,8 @@ pub fn run() -> Res<()> {
             ulw,
             screen_w,
             screen_h,
+            mon_x,
+            mon_y,
             hwnd,
         };
 
@@ -110,14 +146,49 @@ pub fn run() -> Res<()> {
         let mut msg = MSG::default();
         let mut last_commit = std::time::Instant::now();
 
+        // ESC 全局热键（穿透窗口收不到键盘，用 RegisterHotKey）
+        const HOTKEY_ESC: i32 = 1;
+        if RegisterHotKey(
+            hwnd,
+            HOTKEY_ESC,
+            HOT_KEY_MODIFIERS(0),
+            0x1Bu32, // VK_ESCAPE,
+        )
+        .is_err()
+        {
+            return Err("注册 ESC 热键失败（可能被其他程序占用）".into());
+        }
+        let mut quit_requested = false;
+
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
-                    cleanup(&mut frame);
-                    return Ok(());
+                match msg.message {
+                    WM_QUIT => {
+                        cleanup(&mut frame);
+                        return Ok(());
+                    }
+                    WM_HOTKEY if msg.wParam.0 == HOTKEY_ESC as usize => {
+                        // 弹窗确认：是 → 退出；否 → 继续
+                        let answer = MessageBoxW(
+                            hwnd,
+                            w!("确定要退出黑洞桌面吗？"),
+                            w!("lazyblackhole"),
+                            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
+                        );
+                        if answer == IDYES {
+                            quit_requested = true;
+                        }
+                    }
+                    _ => {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
                 }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            }
+            if quit_requested {
+                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC);
+                cleanup(&mut frame);
+                return Ok(());
             }
 
             if last_commit.elapsed() >= frame_dur {
@@ -157,8 +228,8 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
             f.screen_w as i32,
             f.screen_h as i32,
             f.screen_dc,
-            0,
-            0,
+            f.mon_x,
+            f.mon_y,
             SRCCOPY,
         )
         .map_err(|e| format!("BitBlt: {e}"))?;
@@ -176,7 +247,7 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
 
         // 4. 只渲染黑洞周边区域
         let rs = cfg.radius_px as f32;
-        let win_r = rs * 8.0;
+        let win_r = rs * 5.0; // 5rs 足够：4.4rs 外 alpha<0.02
         let bx0 = (center.0 - win_r).max(0.0) as usize;
         let by0 = (center.1 - win_r).max(0.0) as usize;
         let bx1 = ((center.0 + win_r) as usize).min(f.screen_w);
@@ -187,16 +258,36 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
             return Ok(());
         }
 
+        // 半分辨率渲染（render_scale=2）：计算量 ÷4，写回时 2x 放大
+        let scale = cfg.render_scale.max(1) as usize;
+        let rw = bw.div_ceil(scale);
+        let rh = bh.div_ceil(scale);
         let pixels = render::render_frame(
             &cap_pixels,
             f.screen_w,
             f.screen_h,
-            bw,
-            bh,
-            (center.0 - bx0 as f32, center.1 - by0 as f32),
+            rw,
+            rh,
+            (
+                (center.0 - bx0 as f32) / scale as f32,
+                (center.1 - by0 as f32) / scale as f32,
+            ),
             cfg,
             t,
         );
+        // 放大回原尺寸
+        let mut scaled = vec![0u8; bw * bh * 4];
+        for y in 0..bh {
+            let sy = y / scale;
+            let sy_c = (sy * scale + scale / 2).min(rh - 1);
+            for x in 0..bw {
+                let sx_c = ((x / scale) * scale + scale / 2).min(rw - 1);
+                let src_i = (sy_c * rw + sx_c) * 4;
+                let dst_i = (y * bw + x) * 4;
+                scaled[dst_i..dst_i + 4].copy_from_slice(&pixels[src_i..src_i + 4]);
+            }
+        }
+        let pixels = scaled;
 
         // 5. 写 ULW 位图：整屏清零（alpha=0 → 透明），再局部覆盖
         let ulw_len = f.screen_w * f.screen_h * 4;
@@ -219,7 +310,10 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
             cx: f.screen_w as i32,
             cy: f.screen_h as i32,
         };
-        let pt_dst = POINT { x: 0, y: 0 };
+        let pt_dst = POINT {
+            x: f.mon_x,
+            y: f.mon_y,
+        };
         UpdateLayeredWindow(
             f.hwnd,
             None,
@@ -278,4 +372,24 @@ unsafe extern "system" fn wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe extern "system" fn monitor_enum_proc(
+    _hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<RECT>);
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(
+        _hmonitor,
+        &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+    )
+    .as_bool()
+    {
+        list.push(info.monitorInfo.rcMonitor);
+    }
+    true.into()
 }

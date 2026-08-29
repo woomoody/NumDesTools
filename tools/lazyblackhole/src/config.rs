@@ -5,6 +5,9 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// 显示器索引（0=主屏；可被 --screen 覆盖）
+    #[serde(skip)]
+    pub monitor: Option<usize>,
     /// 视界半径（物理像素）
     pub radius_px: u32,
     /// 目标帧率
@@ -22,6 +25,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            monitor: None,
             radius_px: 260,
             fps: 30,
             deflection_k: 1.6,
