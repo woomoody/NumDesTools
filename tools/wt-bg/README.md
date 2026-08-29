@@ -11,7 +11,7 @@ and generates 10 fresh images nightly that show first the next day.
 - `wtbg/wt_settings.py` — edits `profiles.defaults.backgroundImage` in WT
   settings.json (atomic write; new filename → WT hot-reloads, sidesteps cache).
 - `wtbg/library.py` — scan library dir, download by URL.
-- `wtbg/generator.py` — lazycreat-first gpt-image-2 generation with LiteLLM fallback.
+- `wtbg/generator.py` — gpt-image-2 generation via the LiteLLM gateway.
 - `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `daily`.
 - `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `skip`.
 - `state.json` — runtime state (per-image score/shown/last_shown/excluded/is_new).
@@ -79,7 +79,6 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 - Gateway key: `LITELLM_KEY` or existing `LITELLM_API_KEY` env var; optional comma-separated fallback keys use
   `WT_BG_FALLBACK_KEYS`.
 - Pexels key: `PEXELS_API_KEY` env var.
-- Set `LAZYCREAT_WTBG=0` to skip lazycreat and use LiteLLM directly.
 - Library dir / state path: constants at the top of `wtbg/cli.py`.
 
 ## Tests
