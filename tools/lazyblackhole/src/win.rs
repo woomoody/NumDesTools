@@ -1,16 +1,25 @@
-//! win — Windows 平台：屏幕采集（GDI BitBlt）+ 分层窗口合成（UpdateLayeredWindow）。
+//! win — Windows 平台（ScreenMelter 架构）：
+//! 普通 WS_POPUP+TOPMOST 窗口 + SetWindowRgn 圆形裁剪 + 窗口 DC 直绘。
 //!
-//! v1 取舍：
-//! - 采集：GDI `BitBlt` 拷屏（屏保 30fps 够用，DXGI Duplication 后续可换）。
-//! - 合成：`UpdateLayeredWindow` + premultiplied alpha（per-pixel，非色键）。
-//! - 窗口：WS_EX_LAYERED|TRANSPARENT|TOPMOST|TOOLWINDOW，全屏大小；
-//!   位图除黑洞区外全透明 → 视觉上只有黑洞；整窗鼠标穿透。
-//! - 已知取舍：拍屏会拍到上一帧的黑洞（自反馈），v1 接受半帧滞后的自照。
+//! 为什么不用 WS_EX_LAYERED + UpdateLayeredWindow：
+//! 实测 ULW 返回 Ok、位图内容正确（dump 验证），但屏幕上窗口不显示
+//! （黄色整屏测试 0 黄像素），多层 alpha 合成路径在本机不可靠。
+//! ScreenMelter（C++ 已验证可跑）用普通窗口 + 窗口 DC 直绘，照此实现。
+//!
+//! 布局：
+//! - 窗口 = 以黑洞为中心的正方形（边长 2R，R = 4.8rs，clamp 到屏幕）
+//! - SetWindowRgn 内切椭圆 → 窗口只显示圆形区域，圆外完全不存在
+//!   （桌面正常可见、正常交互；视觉无缝无方形边）
+//! - WM_CREATE 后（show 前）BitBlt 拍屏快照 → bg_frame（根治自反馈：
+//!   BitBlt 拍自己会透镜自我吞噬变全黑）
+//! - 每帧：bg_frame → 透镜渲染 → 内存 DC → BitBlt 到窗口 DC
+//! - 窗口每帧 SetWindowPos 跟随漂移移动；快照内容随窗口走
+//! - ESC 全局热键弹窗确认退出；右键点击窗口也退出
 
 use windows::{
     core::*,
     Win32::Foundation::*,
-    Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MONITORINFO, MONITORINFOEXW, *},
+    Win32::Graphics::Gdi::*,
     Win32::System::LibraryLoader::*,
     Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
     Win32::UI::WindowsAndMessaging::*,
@@ -30,23 +39,18 @@ struct Dib {
 }
 
 struct Frame {
-    screen_dc: HDC,
-    mem_dc: HDC,
-    ulw_dc: HDC,
-    capture: Dib,
-    ulw: Dib,
-    screen_w: usize,
-    screen_h: usize,
-    mon_x: i32,
-    mon_y: i32,
+    mem_dc: HDC,  // 内存 DC：渲染目标（选入 mem_dib）
+    win_dc: HDC,  // 窗口 DC 的兼容 DC：BitBlt 到屏幕
+    bg_dib: Dib,  // 启动时拍屏快照
+    mem_dib: Dib, // 渲染输出
+    w: usize,
+    h: usize,
     hwnd: HWND,
-    /// 启动时（窗口提交前）的干净桌面帧，用于抑制自反馈
-    bg_frame: Vec<u8>,
 }
 
 pub fn run() -> Res<()> {
     let mut cfg = Config::load();
-    // --screen N：选择显示器（0=主屏，1=第一个副屏……）
+    // --screen N：显示器索引（0=主屏，1=第一副屏……）
     let args: Vec<String> = std::env::args().collect();
     let mut monitor_index = 0usize;
     for (i, a) in args.iter().enumerate() {
@@ -57,6 +61,7 @@ pub fn run() -> Res<()> {
         }
     }
     cfg.monitor = Some(monitor_index);
+
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let class_name = w!("LazyBlackholeWnd");
@@ -72,7 +77,7 @@ pub fn run() -> Res<()> {
             return Err(format!("RegisterClassW 失败: {:?}", Error::from_win32()));
         }
 
-        // 枚举显示器，选中第 monitor_index 个
+        // 枚举显示器
         let mut monitors: Vec<RECT> = Vec::new();
         let _ = EnumDisplayMonitors(
             None,
@@ -83,25 +88,33 @@ pub fn run() -> Res<()> {
         if monitors.is_empty() {
             return Err("未找到任何显示器".into());
         }
-        let mon_rect = monitors
+        let mon = monitors
             .get(cfg.monitor.unwrap_or(0))
             .copied()
             .unwrap_or(monitors[0]);
-        let mon_x = mon_rect.left;
-        let mon_y = mon_rect.top;
-        let screen_w = (mon_rect.right - mon_rect.left).max(1) as usize;
-        let screen_h = (mon_rect.bottom - mon_rect.top).max(1) as usize;
+        let mon_x = mon.left;
+        let mon_y = mon.top;
+        let mon_w = (mon.right - mon.left).max(1) as usize;
+        let mon_h = (mon.bottom - mon.top).max(1) as usize;
 
-        let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        // 窗口边长：2 * 4.8rs，clamp 到屏幕
+        let rs = cfg.radius_px as f32;
+        let win_r = (rs * 4.8) as usize;
+        let w = win_r.min(mon_w);
+        let h = win_r.min(mon_h);
+        // 窗口初始位置：屏幕中心
+        let init_x = mon_x + ((mon_w - w) / 2) as i32;
+        let init_y = mon_y + ((mon_h - h) / 2) as i32;
+
         let hwnd = CreateWindowExW(
-            ex_style,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
             class_name,
             w!("lazyblackhole"),
             WS_POPUP,
-            mon_x,
-            mon_y,
-            screen_w as i32,
-            screen_h as i32,
+            init_x,
+            init_y,
+            w as i32,
+            h as i32,
             None,
             None,
             hinstance,
@@ -114,70 +127,86 @@ pub fn run() -> Res<()> {
             return Err("GetDC(screen) 失败".into());
         }
         let mem_dc = CreateCompatibleDC(screen_dc);
-        let ulw_dc = CreateCompatibleDC(screen_dc);
+        let win_dc = CreateCompatibleDC(screen_dc);
 
-        let capture = make_dib(&mem_dc, screen_w, screen_h)?;
-        let ulw = make_dib(&ulw_dc, screen_w, screen_h)?;
+        // 窗口区域的 DIB
+        let mut mem_dib = make_dib(&mem_dc, w, h)?;
+        let _win_dummy = mem_dib.old; // mem_dib 常驻 mem_dc
 
-        // 窗口提交前拍一张干净桌面（抑制自反馈用）
-        BitBlt(
-            mem_dc,
-            0,
-            0,
-            screen_w as i32,
-            screen_h as i32,
-            screen_dc,
-            mon_x,
-            mon_y,
-            SRCCOPY,
-        );
-        let cap_len = screen_w * screen_h * 4;
-        let bg_frame = std::slice::from_raw_parts(capture.bits, cap_len).to_vec();
+        // 窗口尚未 show → 拍干净桌面。
+        // 副屏可能有负坐标（在主屏上方），对默认 screen DC 直接负坐标 BitBlt
+        // 会拍到未定义内容（实测下半变白）。改为拍整个虚拟屏一次再裁剪。
+        let bg_dib = {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+            let v_dc = CreateCompatibleDC(screen_dc);
+            let v_dib = make_dib(&v_dc, vw as usize, vh as usize)?;
+            BitBlt(v_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY);
+            // 从虚拟屏位图裁出本显示器区域
+            let sx = (mon_x - vx) as usize;
+            let sy = (mon_y - vy) as usize;
+            let vrow = vw as usize * 4;
+            let vlen = vw as usize * vh as usize * 4;
+            let vpx = std::slice::from_raw_parts(v_dib.bits, vlen);
+            let mut pixels = vec![0u8; w * h * 4];
+            let rows = h.min(vh as usize - sy);
+            let cols = w.min(vw as usize - sx);
+            for row in 0..rows {
+                let src = (sy + row) * vrow + sx * 4;
+                let dst = row * w * 4;
+                let len = cols * 4;
+                pixels[dst..dst + len].copy_from_slice(&vpx[src..src + len]);
+            }
+            SelectObject(v_dc, v_dib.old);
+            let v_bmp: HGDIOBJ = v_dib.bmp.into();
+            let _ = DeleteObject(v_bmp);
+            let _ = DeleteDC(v_dc);
+            Dib {
+                bmp: HBITMAP(std::ptr::null_mut()),
+                bits: Box::leak(pixels.into_boxed_slice()).as_mut_ptr(),
+                old: HGDIOBJ(std::ptr::null_mut()),
+            }
+        };
 
+        // 圆形区域：内切椭圆（相对窗口客户区）
+        let rgn = CreateEllipticRgn(0, 0, w as i32, h as i32);
+        SetWindowRgn(hwnd, rgn, true);
+
+        // ESC 全局热键（穿透窗口收不到键盘）
+        const HOTKEY_ESC: i32 = 1;
+        RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32) // VK_ESCAPE
+            .map_err(|_| "注册 ESC 热键失败（可能被其他程序占用）".to_string())?;
+
+        let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            mon_x,
-            mon_y,
-            screen_w as i32,
-            screen_h as i32,
-            SWP_NOACTIVATE,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
-        let _ = ShowWindow(hwnd, SW_SHOW);
 
-        let mut frame = Frame {
-            screen_dc,
+        let frame = Frame {
             mem_dc,
-            ulw_dc,
-            capture,
-            ulw,
-            screen_w,
-            screen_h,
-            mon_x,
-            mon_y,
+            win_dc,
+            bg_dib,
+            mem_dib,
+            w,
+            h,
             hwnd,
-            bg_frame,
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
         let start = std::time::Instant::now();
         let mut msg = MSG::default();
         let mut last_commit = std::time::Instant::now();
+        let mut quit = false;
 
-        // ESC 全局热键（穿透窗口收不到键盘，用 RegisterHotKey）
-        const HOTKEY_ESC: i32 = 1;
-        if RegisterHotKey(
-            hwnd,
-            HOTKEY_ESC,
-            HOT_KEY_MODIFIERS(0),
-            0x1Bu32, // VK_ESCAPE,
-        )
-        .is_err()
-        {
-            return Err("注册 ESC 热键失败（可能被其他程序占用）".into());
-        }
-        let mut quit_requested = false;
-
+        let mut frame = frame;
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 match msg.message {
@@ -186,7 +215,6 @@ pub fn run() -> Res<()> {
                         return Ok(());
                     }
                     WM_HOTKEY if msg.wParam.0 == HOTKEY_ESC as usize => {
-                        // 弹窗确认：是 → 退出；否 → 继续
                         let answer = MessageBoxW(
                             hwnd,
                             w!("确定要退出黑洞桌面吗？"),
@@ -194,8 +222,12 @@ pub fn run() -> Res<()> {
                             MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
                         );
                         if answer == IDYES {
-                            quit_requested = true;
+                            quit = true;
                         }
+                    }
+                    // 右键点击窗口 → 退出
+                    WM_RBUTTONUP => {
+                        quit = true;
                     }
                     _ => {
                         let _ = TranslateMessage(&msg);
@@ -203,7 +235,7 @@ pub fn run() -> Res<()> {
                     }
                 }
             }
-            if quit_requested {
+            if quit {
                 let _ = UnregisterHotKey(hwnd, HOTKEY_ESC);
                 cleanup(&mut frame);
                 return Ok(());
@@ -211,7 +243,7 @@ pub fn run() -> Res<()> {
 
             if last_commit.elapsed() >= frame_dur {
                 let t = start.elapsed().as_secs_f32();
-                if let Err(e) = render_one(&mut frame, &cfg, t) {
+                if let Err(e) = render_one(&mut frame, &cfg, t, mon_x, mon_y) {
                     eprintln!("[lazyblackhole] 帧失败: {e}");
                 }
                 last_commit = std::time::Instant::now();
@@ -224,122 +256,65 @@ pub fn run() -> Res<()> {
 
 unsafe fn cleanup(f: &mut Frame) {
     let _ = ShowWindow(f.hwnd, SW_HIDE);
-    SelectObject(f.mem_dc, f.capture.old);
-    SelectObject(f.ulw_dc, f.ulw.old);
-    let cap_bmp: HGDIOBJ = f.capture.bmp.into();
-    let ulw_bmp: HGDIOBJ = f.ulw.bmp.into();
-    let _ = DeleteObject(cap_bmp);
-    let _ = DeleteObject(ulw_bmp);
+    SelectObject(f.mem_dc, f.mem_dib.old);
+    let mem_bmp: HGDIOBJ = f.mem_dib.bmp.into();
+    let _ = DeleteObject(mem_bmp);
     let _ = DeleteDC(f.mem_dc);
-    let _ = DeleteDC(f.ulw_dc);
-    ReleaseDC(None, f.screen_dc);
+    let _ = DeleteDC(f.win_dc);
+    ReleaseDC(None, HDC(std::ptr::null_mut()));
+    // bg_frame 堆内存
+    let _ = Vec::from_raw_parts(f.bg_dib.bits, f.w * f.h * 4, f.w * f.h * 4);
 }
 
-/// 单帧：拍屏 → 读回 → 渲染 → 写 ULW 位图 → ULW 提交
-fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
+/// 单帧：快照+透镜渲染 → 内存 DC → BitBlt 到窗口；窗口跟随漂移
+fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Res<()> {
     unsafe {
-        // 方案 G：全程使用启动时的干净桌面帧（bg_frame），不实时拍屏。
-        // 取舍：窗口区域内桌面内容冻结在启动时刻（屏保语义可接受），
-        // 换来：彻底消除自反馈（BitBlt 拍到自己上帧 → 透镜自我吞噬变全黑），
-        // 且省掉每帧 BitBlt（CPU 更低）。
-        let cap_pixels = f.bg_frame.clone();
+        // 渲染：bg_frame（堆内存）→ render_frame → mem_dib
+        let cap_len = f.w * f.h * 4;
+        let bg_pixels = std::slice::from_raw_parts(f.bg_dib.bits, cap_len).to_vec();
 
-        // 黑洞中心 = 屏幕中心 + 漂移
+        let cx = f.w as f32 * 0.5;
+        let cy = f.h as f32 * 0.5;
+        let pixels = render::render_frame(&bg_pixels, f.w, f.h, f.w, f.h, (cx, cy), cfg, t);
+
+        // 写入 mem_dib
+        let out_len = f.w * f.h * 4;
+        let out = std::slice::from_raw_parts_mut(f.mem_dib.bits, out_len);
+        out.copy_from_slice(&pixels);
+
+        // 窗口跟随漂移移动
         let drift = lens::drift_offset(t, cfg.drift_amp);
-        let cy_ratio = cfg.center_y_ratio.clamp(0.0, 1.0);
-        let center = (
-            f.screen_w as f32 * 0.5 + drift.0,
-            f.screen_h as f32 * cy_ratio + drift.1,
-        );
-
-        // 4. 只渲染黑洞周边区域
-        let rs = cfg.radius_px as f32;
-        let win_r = rs * 5.0; // 5rs 足够：4.4rs 外 alpha<0.02
-        let bx0 = (center.0 - win_r).max(0.0) as usize;
-        let by0 = (center.1 - win_r).max(0.0) as usize;
-        let bx1 = ((center.0 + win_r) as usize).min(f.screen_w);
-        let by1 = ((center.1 + win_r) as usize).min(f.screen_h);
-        let bw = bx1.saturating_sub(bx0);
-        let bh = by1.saturating_sub(by0);
-        if bw == 0 || bh == 0 {
-            return Ok(());
-        }
-
-        // 半分辨率渲染（render_scale=2）：计算量 ÷4，写回时 2x 放大
-        let scale = cfg.render_scale.max(1) as usize;
-        let rw = bw.div_ceil(scale);
-        let rh = bh.div_ceil(scale);
-        // 半分辨率渲染：几何参数（rs/win）同比例缩小，输出放大后尺寸正确
-        let mut scaled_cfg = cfg.clone();
-        scaled_cfg.radius_px = (cfg.radius_px / scale as u32).max(8);
-        let pixels = render::render_frame(
-            &cap_pixels,
-            f.screen_w,
-            f.screen_h,
-            rw,
-            rh,
-            (
-                (center.0 - bx0 as f32) / scale as f32,
-                (center.1 - by0 as f32) / scale as f32,
-            ),
-            &scaled_cfg,
-            t,
-        );
-        // 放大回原尺寸
-        let mut scaled = vec![0u8; bw * bh * 4];
-        for y in 0..bh {
-            let sy_c = (y / scale).min(rh - 1);
-            for x in 0..bw {
-                let sx_c = (x / scale).min(rw - 1);
-                let src_i = (sy_c * rw + sx_c) * 4;
-                let dst_i = (y * bw + x) * 4;
-                scaled[dst_i..dst_i + 4].copy_from_slice(&pixels[src_i..src_i + 4]);
-            }
-        }
-        let pixels = scaled;
-
-        // 5. 写 ULW 位图：整屏清零（alpha=0 → 透明），再局部覆盖
-        let ulw_len = f.screen_w * f.screen_h * 4;
-        let ulw_slice = std::slice::from_raw_parts_mut(f.ulw.bits, ulw_len);
-        ulw_slice.fill(0);
-        for row in 0..bh {
-            let dst = ((by0 + row) * f.screen_w + bx0) * 4;
-            let src = row * bw * 4;
-            ulw_slice[dst..dst + bw * 4].copy_from_slice(&pixels[src..src + bw * 4]);
-        }
-
-        // 6. ULW 提交
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-            ..Default::default()
-        };
-        let size = SIZE {
-            cx: f.screen_w as i32,
-            cy: f.screen_h as i32,
-        };
-        let pt_dst = POINT {
-            x: f.mon_x,
-            y: f.mon_y,
-        };
-        UpdateLayeredWindow(
+        let nx = (f.w as f32 * 0.5 + drift.0) as i32 - (f.w as i32) / 2 + mon_x;
+        let ny = (f.h as f32 * 0.5 + drift.1) as i32 - (f.h as i32) / 2 + mon_y;
+        let _ = SetWindowPos(
             f.hwnd,
-            None,
-            None,
-            Some(&size),
-            f.ulw_dc,
-            Some(&pt_dst),
-            COLORREF(0),
-            Some(&blend),
-            ULW_ALPHA,
-        )
-        .map_err(|e| format!("UpdateLayeredWindow: {e}"))?;
+            HWND_TOPMOST,
+            nx,
+            ny,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+
+        // BitBlt 到窗口
+        let win_dc_real = GetDC(f.hwnd);
+        BitBlt(
+            win_dc_real,
+            0,
+            0,
+            f.w as i32,
+            f.h as i32,
+            f.mem_dc,
+            0,
+            0,
+            SRCCOPY,
+        );
+        ReleaseDC(f.hwnd, win_dc_real);
         Ok(())
     }
 }
 
-/// 创建 32bpp top-down DIB section，选入 DC，返回句柄+内存指针
+/// 创建 32bpp top-down DIB section，选入 DC
 unsafe fn make_dib(dc: &HDC, w: usize, h: usize) -> Res<Dib> {
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -368,6 +343,17 @@ unsafe fn make_dib(dc: &HDC, w: usize, h: usize) -> Res<Dib> {
     })
 }
 
+unsafe extern "system" fn monitor_enum_proc(
+    _hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<RECT>);
+    list.push(*_rect);
+    true.into()
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -381,24 +367,4 @@ unsafe extern "system" fn wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-unsafe extern "system" fn monitor_enum_proc(
-    _hmonitor: HMONITOR,
-    _hdc: HDC,
-    _rect: *mut RECT,
-    lparam: LPARAM,
-) -> BOOL {
-    let list = &mut *(lparam.0 as *mut Vec<RECT>);
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    if GetMonitorInfoW(
-        _hmonitor,
-        &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
-    )
-    .as_bool()
-    {
-        list.push(info.monitorInfo.rcMonitor);
-    }
-    true.into()
 }

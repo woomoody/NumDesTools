@@ -187,7 +187,7 @@ fn shade(
         }
     }
     if star_glow > 0.0 {
-        let glow = star_glow.min(2.0);
+        let glow = star_glow.min(1.3);
         // 亮白星点
         let rgb = (glow * 1.1, glow * 1.05, glow * 0.95);
         return (rgb, 1.0);
@@ -279,15 +279,15 @@ fn disk_color(
     let radial = 1.0 - r_norm * 0.5;
 
     // 多普勒：左侧接近增亮
-    let doppler = if px < 0.0 { 1.4 } else { 0.65 };
+    let doppler = if px < 0.0 { 1.18 } else { 0.78 };
 
     // 温度色
     let (cr, cg, cb) = if r_norm < 0.3 {
-        (1.35, 1.15, 0.95)
+        (1.15, 0.95, 0.75)
     } else if r_norm < 0.65 {
-        (1.1, 0.65, 0.25)
+        (1.0, 0.58, 0.22)
     } else {
-        (0.6, 0.2, 0.07)
+        (0.55, 0.18, 0.06)
     };
 
     let b = n.max(0.0) * radial * doppler * cfg.disk_brightness;

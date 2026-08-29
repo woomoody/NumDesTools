@@ -3,6 +3,8 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let _ = std::fs::write("lbh_args.log", format!("{args:?}"));
     if let Err(e) = lazyblackhole::win::run() {
         // GUI 子系统看不到 stderr，弹 MessageBox 兜底
         #[cfg(windows)]
