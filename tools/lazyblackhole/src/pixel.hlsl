@@ -42,7 +42,7 @@ static const float DISK_CONTRAST = 1.6;
 static const float DISK_WIND    = 7.0;
 static const float DISK_SPEED   = 9.0;
 static const float DISK_TEMP    = 5500.0;
-static const float STAR_GAIN    = 1.6;
+static const float STAR_GAIN    = 0.0;
 
 #define N_STEPS 48
 
@@ -135,7 +135,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float b = length(pr);
 
     // 远处透镜效果做窗口衰减，避免全屏都在抖动
-    float window = exp(-pow(plen / (7.0 * rh), 2.0));
+    float window = exp(-pow(plen / (5.5 * rh), 2.0)); // 扭曲集中在黑洞周围，径向过渡
 
     float bmax = rout + 3.0;
     float Z0 = max(14.0, rout + 5.0);
@@ -240,7 +240,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             float2 suv = mirrorUV(samplePx / resolution);
             float toward = smoothstep(0.05, 0.35, -d.z);
             // 爱因斯坦环增亮：被拉弯的桌面内容在光子环附近提亮（"吸入发光"观感）
-            float ringBoost = 1.0 + 1.3 * exp(-pow((plen - 2.6 * rh) / (0.55 * rh), 2.0));
+            float ringBoost = 1.0 + 1.1 * exp(-pow((plen - 2.6 * rh) / (0.7 * rh), 2.0));
             bg += sampleDesk(samplePx) * toward * ringBoost;
         }
     }
