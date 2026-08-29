@@ -1,9 +1,9 @@
 {
-  "radius_px": 200,
+  "radius_px": 230,
   "fps": 30,
-  "deflection_k": 12.0,
-  "drift_amp": 30.0,
-  "disk_brightness": 2.0,
+  "deflection_k": 18.0,
+  "drift_amp": 120.0,
+  "disk_brightness": 2.2,
   "render_scale": 1,
   "center_y_ratio": 0.72
 }

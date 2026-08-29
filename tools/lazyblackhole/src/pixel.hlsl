@@ -40,9 +40,9 @@ static const float DOPPLER_MIX  = 0.6;
 static const float DISK_BEAM    = 2.5;
 static const float DISK_CONTRAST = 1.6;
 static const float DISK_WIND    = 7.0;
-static const float DISK_SPEED   = 5.0;
+static const float DISK_SPEED   = 9.0;
 static const float DISK_TEMP    = 5500.0;
-static const float STAR_GAIN    = 1.4;
+static const float STAR_GAIN    = 1.6;
 
 #define N_STEPS 48
 
@@ -239,7 +239,9 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             float2 samplePx = center + pLensed * resolution.y;  // → 像素
             float2 suv = mirrorUV(samplePx / resolution);
             float toward = smoothstep(0.05, 0.35, -d.z);
-            bg += sampleDesk(samplePx) * toward;
+            // 爱因斯坦环增亮：被拉弯的桌面内容在光子环附近提亮（"吸入发光"观感）
+            float ringBoost = 1.0 + 1.3 * exp(-pow((plen - 2.6 * rh) / (0.55 * rh), 2.0));
+            bg += sampleDesk(samplePx) * toward * ringBoost;
         }
     }
 
