@@ -346,10 +346,14 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         f.prev_dragging = dragging;
         let drift_t = if dragging { f.frozen_t } else { t };
         let drift = lens::drift_offset(drift_t, cfg.drift_amp);
-        let cx = f.mon_w as f32 * 0.5 + drift.0;
-        let cy = f.mon_h as f32 * cfg.center_y_ratio.clamp(0.0, 1.0) + drift.1;
+        let uox = USER_OFF_X.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        let uoy = USER_OFF_Y.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        let cx = f.mon_w as f32 * 0.5 + drift.0 + uox;
+        let cy = f.mon_h as f32 * cfg.center_y_ratio.clamp(0.0, 1.0) + drift.1 + uoy;
         let nx = mon_x + cx as i32 - (f.w as i32) / 2;
         let ny = mon_y + cy as i32 - (f.h as i32) / 2;
+        LAST_AUTO_CX.store(nx + (f.w as i32) / 2, std::sync::atomic::Ordering::Relaxed);
+        LAST_AUTO_CY.store(ny + (f.h as i32) / 2, std::sync::atomic::Ordering::Relaxed);
         let _ = SetWindowPos(
             f.hwnd,
             HWND_TOPMOST,
@@ -432,6 +436,12 @@ unsafe extern "system" fn monitor_enum_proc(
 
 /// 拖动状态：拖动中冻结自动漂移（0=未拖动，1=拖动中）
 static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 用户拖动累积偏移（显示器像素，wnd_proc 拖动结束时结算）
+static USER_OFF_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// 最近一帧自动计算的窗口中心（显示器坐标），供拖动结算差值
+static LAST_AUTO_CX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static LAST_AUTO_CY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
@@ -469,6 +479,16 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_EXITSIZEMOVE => {
             DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
+            // 结算用户拖动偏移 = 实际窗口中心 - 自动应然中心
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
+                let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
+                let ccx = (r.left + r.right) / 2;
+                let ccy = (r.top + r.bottom) / 2;
+                USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
+                USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
