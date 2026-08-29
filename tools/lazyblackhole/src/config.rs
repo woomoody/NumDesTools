@@ -20,6 +20,8 @@ pub struct Config {
     pub disk_brightness: f32,
     /// 采样降质：1=全分辨率，2=半分辨率（大半径时省 CPU）
     pub render_scale: u32,
+    /// 黑洞中心垂直位置比例（0=顶，0.5=居中，1=底）
+    pub center_y_ratio: f32,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             drift_amp: 220.0,
             disk_brightness: 1.0,
             render_scale: 1,
+            center_y_ratio: 0.5,
         }
     }
 }
@@ -44,10 +47,27 @@ impl Config {
             .and_then(|p| p.parent().map(|d| d.join("lazyblackhole.json")));
         if let Some(path) = path {
             if let Ok(text) = std::fs::read_to_string(&path) {
-                match serde_json::from_str(&text) {
-                    Ok(c) => return c,
-                    Err(e) => eprintln!("[lazyblackhole] 配置解析失败，使用默认值: {e}"),
+                match serde_json::from_str::<Self>(&text) {
+                    Ok(c) => {
+                        let _ = std::fs::write(
+                            path.with_file_name("lbh.log"),
+                            format!("config loaded: {c:?}"),
+                        );
+                        return c;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::write(
+                            path.with_file_name("lbh.log"),
+                            format!("config parse FAILED: {e}"),
+                        );
+                        eprintln!("[lazyblackhole] 配置解析失败，使用默认值: {e}");
+                    }
                 }
+            } else {
+                let _ = std::fs::write(
+                    path.with_file_name("lbh.log"),
+                    format!("config file not readable: {}", path.display()),
+                );
             }
         }
         Self::default()

@@ -40,6 +40,8 @@ struct Frame {
     mon_x: i32,
     mon_y: i32,
     hwnd: HWND,
+    /// 启动时（窗口提交前）的干净桌面帧，用于抑制自反馈
+    bg_frame: Vec<u8>,
 }
 
 pub fn run() -> Res<()> {
@@ -117,6 +119,21 @@ pub fn run() -> Res<()> {
         let capture = make_dib(&mem_dc, screen_w, screen_h)?;
         let ulw = make_dib(&ulw_dc, screen_w, screen_h)?;
 
+        // 窗口提交前拍一张干净桌面（抑制自反馈用）
+        BitBlt(
+            mem_dc,
+            0,
+            0,
+            screen_w as i32,
+            screen_h as i32,
+            screen_dc,
+            mon_x,
+            mon_y,
+            SRCCOPY,
+        );
+        let cap_len = screen_w * screen_h * 4;
+        let bg_frame = std::slice::from_raw_parts(capture.bits, cap_len).to_vec();
+
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -139,6 +156,7 @@ pub fn run() -> Res<()> {
             mon_x,
             mon_y,
             hwnd,
+            bg_frame,
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
@@ -220,29 +238,18 @@ unsafe fn cleanup(f: &mut Frame) {
 /// 单帧：拍屏 → 读回 → 渲染 → 写 ULW 位图 → ULW 提交
 fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
     unsafe {
-        // 1. 拍屏
-        BitBlt(
-            f.mem_dc,
-            0,
-            0,
-            f.screen_w as i32,
-            f.screen_h as i32,
-            f.screen_dc,
-            f.mon_x,
-            f.mon_y,
-            SRCCOPY,
-        )
-        .map_err(|e| format!("BitBlt: {e}"))?;
+        // 方案 G：全程使用启动时的干净桌面帧（bg_frame），不实时拍屏。
+        // 取舍：窗口区域内桌面内容冻结在启动时刻（屏保语义可接受），
+        // 换来：彻底消除自反馈（BitBlt 拍到自己上帧 → 透镜自我吞噬变全黑），
+        // 且省掉每帧 BitBlt（CPU 更低）。
+        let cap_pixels = f.bg_frame.clone();
 
-        // 2. 拷一份采集像素（避免与渲染借用冲突）
-        let cap_len = f.screen_w * f.screen_h * 4;
-        let cap_pixels = std::slice::from_raw_parts(f.capture.bits, cap_len).to_vec();
-
-        // 3. 黑洞中心 = 屏幕中心 + 漂移
+        // 黑洞中心 = 屏幕中心 + 漂移
         let drift = lens::drift_offset(t, cfg.drift_amp);
+        let cy_ratio = cfg.center_y_ratio.clamp(0.0, 1.0);
         let center = (
             f.screen_w as f32 * 0.5 + drift.0,
-            f.screen_h as f32 * 0.5 + drift.1,
+            f.screen_h as f32 * cy_ratio + drift.1,
         );
 
         // 4. 只渲染黑洞周边区域
@@ -262,6 +269,9 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
         let scale = cfg.render_scale.max(1) as usize;
         let rw = bw.div_ceil(scale);
         let rh = bh.div_ceil(scale);
+        // 半分辨率渲染：几何参数（rs/win）同比例缩小，输出放大后尺寸正确
+        let mut scaled_cfg = cfg.clone();
+        scaled_cfg.radius_px = (cfg.radius_px / scale as u32).max(8);
         let pixels = render::render_frame(
             &cap_pixels,
             f.screen_w,
@@ -272,16 +282,15 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32) -> Res<()> {
                 (center.0 - bx0 as f32) / scale as f32,
                 (center.1 - by0 as f32) / scale as f32,
             ),
-            cfg,
+            &scaled_cfg,
             t,
         );
         // 放大回原尺寸
         let mut scaled = vec![0u8; bw * bh * 4];
         for y in 0..bh {
-            let sy = y / scale;
-            let sy_c = (sy * scale + scale / 2).min(rh - 1);
+            let sy_c = (y / scale).min(rh - 1);
             for x in 0..bw {
-                let sx_c = ((x / scale) * scale + scale / 2).min(rw - 1);
+                let sx_c = (x / scale).min(rw - 1);
                 let src_i = (sy_c * rw + sx_c) * 4;
                 let dst_i = (y * bw + x) * 4;
                 scaled[dst_i..dst_i + 4].copy_from_slice(&pixels[src_i..src_i + 4]);
