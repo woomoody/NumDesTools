@@ -1,0 +1,9 @@
+{
+  "radius_px": 160,
+  "fps": 30,
+  "deflection_k": 12.0,
+  "drift_amp": 40.0,
+  "disk_brightness": 0.8,
+  "render_scale": 1,
+  "center_y_ratio": 0.72
+}

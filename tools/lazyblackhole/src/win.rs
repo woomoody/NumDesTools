@@ -1,51 +1,56 @@
-//! win — Windows 平台（ScreenMelter 架构）：
-//! 普通 WS_POPUP+TOPMOST 窗口 + SetWindowRgn 圆形裁剪 + 窗口 DC 直绘。
+//! win — Windows 平台层：
+//! 普通 WS_POPUP+TOPMOST 窗口 + SetWindowRgn 圆形裁剪 + D3D11 测地线渲染。
 //!
-//! 为什么不用 WS_EX_LAYERED + UpdateLayeredWindow：
-//! 实测 ULW 返回 Ok、位图内容正确（dump 验证），但屏幕上窗口不显示
-//! （黄色整屏测试 0 黄像素），多层 alpha 合成路径在本机不可靠。
-//! ScreenMelter（C++ 已验证可跑）用普通窗口 + 窗口 DC 直绘，照此实现。
+//! 实时捕获架构（对齐 XboxNahida/ghostty-blackhole-main 的效果）：
+//! - DXGI Desktop Duplication 实时抓取本显示器合成帧（GPU 纹理直通，无 CPU 拷贝）
+//! - SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)：黑洞窗口自身不进捕获画面
+//!   → shader 弯曲的是"没有黑洞的活桌面"，根治自反馈吞噬
+//! - 捕获失败/ACCESS_LOST 自动回退启动快照（保证黑洞永远有画面）
 //!
 //! 布局：
 //! - 窗口 = 以黑洞为中心的正方形（边长 2R，R = 4.8rs，clamp 到屏幕）
-//! - SetWindowRgn 内切椭圆 → 窗口只显示圆形区域，圆外完全不存在
-//!   （桌面正常可见、正常交互；视觉无缝无方形边）
-//! - WM_CREATE 后（show 前）BitBlt 拍屏快照 → bg_frame（根治自反馈：
-//!   BitBlt 拍自己会透镜自我吞噬变全黑）
-//! - 每帧：bg_frame → 透镜渲染 → 内存 DC → BitBlt 到窗口 DC
-//! - 窗口每帧 SetWindowPos 跟随漂移移动；快照内容随窗口走
-//! - ESC 全局热键弹窗确认退出；右键点击窗口也退出
+//! - SetWindowRgn 内切椭圆 → 窗口只显示圆形区域，圆外桌面正常交互
+//! - shader 采样整个显示器纹理，坐标 = 窗口像素 + 窗口在屏幕上的偏移
+//! - ESC 全局热键弹窗确认退出；右键点击窗口直接退出
 
 use windows::{
     core::*,
     Win32::Foundation::*,
-    Win32::Graphics::Gdi::*,
+    Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleDC, CreateDIBSection, CreateEllipticRgn, DeleteDC, DeleteObject,
+        EnumDisplayMonitors, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, SRCCOPY,
+    },
     Win32::System::LibraryLoader::*,
     Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
-    Win32::UI::WindowsAndMessaging::*,
+    Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, *},
 };
 
+use crate::capture::DxgiCapture;
 use crate::config::Config;
 use crate::lens;
-use crate::render;
 
 type Res<T> = std::result::Result<T, String>;
 
-/// DIB section：句柄 + CPU 可直接读写的内存指针
-struct Dib {
-    bmp: HBITMAP,
-    bits: *mut u8,
-    old: HGDIOBJ,
-}
-
 struct Frame {
-    mem_dc: HDC,  // 内存 DC：渲染目标（选入 mem_dib）
-    win_dc: HDC,  // 窗口 DC 的兼容 DC：BitBlt 到屏幕
-    bg_dib: Dib,  // 启动时拍屏快照
-    mem_dib: Dib, // 渲染输出
+    gpu: crate::gpu::GpuRenderer,
+    /// 实时捕获的桌面纹理（输出到 shader t0）；None = 回退静态快照
+    live_tex: Option<ID3D11Texture2D>,
+    capture: Option<DxgiCapture>,
+    /// DXGI 捕获的输出尺寸（= 显示器全尺寸）
+    cap_w: u32,
+    cap_h: u32,
     w: usize,
     h: usize,
     hwnd: HWND,
+    /// 窗口当前左上角在显示器坐标系的位置（shader 全屏采样用）
+    win_x: i32,
+    win_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    /// 捕获重建冷却
+    retry_at: std::time::Instant,
 }
 
 pub fn run() -> Res<()> {
@@ -64,6 +69,7 @@ pub fn run() -> Res<()> {
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+
         let class_name = w!("LazyBlackholeWnd");
 
         let wc = WNDCLASSW {
@@ -102,12 +108,13 @@ pub fn run() -> Res<()> {
         let win_r = (rs * 4.8) as usize;
         let w = win_r.min(mon_w);
         let h = win_r.min(mon_h);
-        // 窗口初始位置：屏幕中心
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
         let init_y = mon_y + ((mon_h - h) / 2) as i32;
 
+        // 注意：不要加 WS_EX_TRANSPARENT —— 实测它会破坏 DWM 对 DX swapchain
+        // 内容的合成（窗口显示为纯黑 backbuffer），鼠标穿透改由 RGN 圆外区域保证
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
             w!("lazyblackhole"),
             WS_POPUP,
@@ -121,54 +128,6 @@ pub fn run() -> Res<()> {
             None,
         )
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
-
-        let screen_dc = GetDC(None);
-        if screen_dc.is_invalid() {
-            return Err("GetDC(screen) 失败".into());
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        let win_dc = CreateCompatibleDC(screen_dc);
-
-        // 窗口区域的 DIB
-        let mut mem_dib = make_dib(&mem_dc, w, h)?;
-        let _win_dummy = mem_dib.old; // mem_dib 常驻 mem_dc
-
-        // 窗口尚未 show → 拍干净桌面。
-        // 副屏可能有负坐标（在主屏上方），对默认 screen DC 直接负坐标 BitBlt
-        // 会拍到未定义内容（实测下半变白）。改为拍整个虚拟屏一次再裁剪。
-        let bg_dib = {
-            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
-            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
-            let v_dc = CreateCompatibleDC(screen_dc);
-            let v_dib = make_dib(&v_dc, vw as usize, vh as usize)?;
-            BitBlt(v_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY);
-            // 从虚拟屏位图裁出本显示器区域
-            let sx = (mon_x - vx) as usize;
-            let sy = (mon_y - vy) as usize;
-            let vrow = vw as usize * 4;
-            let vlen = vw as usize * vh as usize * 4;
-            let vpx = std::slice::from_raw_parts(v_dib.bits, vlen);
-            let mut pixels = vec![0u8; w * h * 4];
-            let rows = h.min(vh as usize - sy);
-            let cols = w.min(vw as usize - sx);
-            for row in 0..rows {
-                let src = (sy + row) * vrow + sx * 4;
-                let dst = row * w * 4;
-                let len = cols * 4;
-                pixels[dst..dst + len].copy_from_slice(&vpx[src..src + len]);
-            }
-            SelectObject(v_dc, v_dib.old);
-            let v_bmp: HGDIOBJ = v_dib.bmp.into();
-            let _ = DeleteObject(v_bmp);
-            let _ = DeleteDC(v_dc);
-            Dib {
-                bmp: HBITMAP(std::ptr::null_mut()),
-                bits: Box::leak(pixels.into_boxed_slice()).as_mut_ptr(),
-                old: HGDIOBJ(std::ptr::null_mut()),
-            }
-        };
 
         // 圆形区域：内切椭圆（相对窗口客户区）
         let rgn = CreateEllipticRgn(0, 0, w as i32, h as i32);
@@ -190,14 +149,46 @@ pub fn run() -> Res<()> {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
 
+        // GPU 渲染器
+        let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32, h as u32)?;
+        gpu.install_shaders(include_bytes!("vertex.hlsl"), include_bytes!("pixel.hlsl"))?;
+
+        // 关键：把自己从捕获中排除 → DXGI 抓到的是"没有黑洞的桌面"（根治自反馈）
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
+        // 实时捕获：Desktop Duplication（GPU 直通）
+        // 需要 GPU 纹理：捕获帧 CopyResource 进 live_tex，shader 直接采样
+        let mut capture =
+            DxgiCapture::new(&gpu.device, monitor_index, mon_w as u32, mon_h as u32).ok();
+
+        // 捕获目标纹理 = 显示器全尺寸（shader 用全屏 UV 采样）
+        let live_tex = capture.as_ref().map(|_| {
+            gpu.create_texture(mon_w as u32, mon_h as u32)
+                .expect("创建捕获纹理失败")
+        });
+
+        // 先填一张初始快照（捕获第一帧到来之前不至于全黑）
+        if let Some(tex) = &live_tex {
+            let snapshot = take_initial_snapshot(mon_x, mon_y, mon_w, mon_h);
+            gpu.upload_texture(tex, &snapshot, mon_w as u32, mon_h as u32);
+        }
+        // 同时把静态快照上传为初始 live_tex 内容（等价效果）
+        gpu.set_capture_source(live_tex.clone());
+
         let frame = Frame {
-            mem_dc,
-            win_dc,
-            bg_dib,
-            mem_dib,
+            gpu,
+            live_tex,
+            capture,
+            cap_w: mon_w as u32,
+            cap_h: mon_h as u32,
             w,
             h,
             hwnd,
+            win_x: init_x,
+            win_y: init_y,
+            mon_w: mon_w as i32,
+            mon_h: mon_h as i32,
+            retry_at: std::time::Instant::now(),
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
@@ -256,36 +247,71 @@ pub fn run() -> Res<()> {
 
 unsafe fn cleanup(f: &mut Frame) {
     let _ = ShowWindow(f.hwnd, SW_HIDE);
-    SelectObject(f.mem_dc, f.mem_dib.old);
-    let mem_bmp: HGDIOBJ = f.mem_dib.bmp.into();
-    let _ = DeleteObject(mem_bmp);
-    let _ = DeleteDC(f.mem_dc);
-    let _ = DeleteDC(f.win_dc);
-    ReleaseDC(None, HDC(std::ptr::null_mut()));
-    // bg_frame 堆内存
-    let _ = Vec::from_raw_parts(f.bg_dib.bits, f.w * f.h * 4, f.w * f.h * 4);
 }
 
-/// 单帧：快照+透镜渲染 → 内存 DC → BitBlt 到窗口；窗口跟随漂移
+/// 启动时 GDI 快照（捕获初始化失败/首帧前的兜底画面）
+unsafe fn take_initial_snapshot(mon_x: i32, mon_y: i32, mon_w: usize, mon_h: usize) -> Vec<u8> {
+    let screen_dc = GetDC(None);
+    let v_dc = CreateCompatibleDC(screen_dc);
+    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+    let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+    let v_dib = match make_dib(&v_dc, vw as usize, vh as usize) {
+        Ok(d) => d,
+        Err(_) => {
+            let _ = DeleteDC(v_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            return vec![0u8; mon_w * mon_h * 4];
+        }
+    };
+    BitBlt(v_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY);
+    let sx = ((mon_x - vx) as usize).min(vw as usize - 1);
+    let sy = ((mon_y - vy) as usize).min(vh as usize - 1);
+    let vrow = vw as usize * 4;
+    let vlen = vw as usize * vh as usize * 4;
+    let vpx = std::slice::from_raw_parts(v_dib.bits, vlen);
+    let mut pixels = vec![0u8; mon_w * mon_h * 4];
+    let rows = mon_h.min(vh as usize - sy);
+    let cols = mon_w.min(vw as usize - sx);
+    for row in 0..rows {
+        let src = (sy + row) * vrow + sx * 4;
+        let dst = row * mon_w * 4;
+        let len = cols * 4;
+        pixels[dst..dst + len].copy_from_slice(&vpx[src..src + len]);
+    }
+    SelectObject(v_dc, v_dib.old);
+    let v_bmp: HGDIOBJ = v_dib.bmp.into();
+    let _ = DeleteObject(v_bmp);
+    let _ = DeleteDC(v_dc);
+    let _ = ReleaseDC(None, screen_dc);
+    pixels
+}
+
+/// 单帧：捕获新帧 → 更新 uniform（含窗口屏幕偏移）→ GPU draw → Present
 fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Res<()> {
     unsafe {
-        // 渲染：bg_frame（堆内存）→ render_frame → mem_dib
-        let cap_len = f.w * f.h * 4;
-        let bg_pixels = std::slice::from_raw_parts(f.bg_dib.bits, cap_len).to_vec();
+        // 实时捕获新帧（GPU→GPU）
+        if let (Some(cap), Some(tex)) = (&mut f.capture, &f.live_tex) {
+            if cap.lost && f.retry_at.elapsed().as_secs_f32() > 1.0 {
+                // ACCESS_LOST：模式切换/分辨率变化，重建一次
+                if let Ok(nc) =
+                    DxgiCapture::new(&f.gpu.device, cfg.monitor.unwrap_or(0), f.cap_w, f.cap_h)
+                {
+                    *cap = nc;
+                }
+                f.retry_at = std::time::Instant::now();
+            }
+            let ctx = &f.gpu.context;
+            let _got = cap.acquire(ctx, tex);
+        }
 
-        let cx = f.w as f32 * 0.5;
-        let cy = f.h as f32 * 0.5;
-        let pixels = render::render_frame(&bg_pixels, f.w, f.h, f.w, f.h, (cx, cy), cfg, t);
-
-        // 写入 mem_dib
-        let out_len = f.w * f.h * 4;
-        let out = std::slice::from_raw_parts_mut(f.mem_dib.bits, out_len);
-        out.copy_from_slice(&pixels);
-
-        // 窗口跟随漂移移动
+        // 窗口跟随漂移移动（锁定窗口左上角位置到 shader）
         let drift = lens::drift_offset(t, cfg.drift_amp);
-        let nx = (f.w as f32 * 0.5 + drift.0) as i32 - (f.w as i32) / 2 + mon_x;
-        let ny = (f.h as f32 * 0.5 + drift.1) as i32 - (f.h as i32) / 2 + mon_y;
+        let cx = f.mon_w as f32 * 0.5 + drift.0;
+        let cy = f.mon_h as f32 * cfg.center_y_ratio.clamp(0.0, 1.0) + drift.1;
+        let nx = mon_x + cx as i32 - (f.w as i32) / 2;
+        let ny = mon_y + cy as i32 - (f.h as i32) / 2;
         let _ = SetWindowPos(
             f.hwnd,
             HWND_TOPMOST,
@@ -295,21 +321,19 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             0,
             SWP_NOSIZE | SWP_NOACTIVATE,
         );
+        f.win_x = nx - mon_x; // 窗口相对显示器原点的偏移（shader 全屏坐标用）
+        f.win_y = ny - mon_y;
 
-        // BitBlt 到窗口
-        let win_dc_real = GetDC(f.hwnd);
-        BitBlt(
-            win_dc_real,
-            0,
-            0,
-            f.w as i32,
-            f.h as i32,
-            f.mem_dc,
-            0,
-            0,
-            SRCCOPY,
-        );
-        ReleaseDC(f.hwnd, win_dc_real);
+        let u = crate::gpu::Uniforms {
+            resolution: [f.cap_w as f32, f.cap_h as f32], // 采样空间 = 显示器全尺寸
+            time: t,
+            radius_px: cfg.radius_px as f32,
+            center: [cx, cy], // 黑洞中心（相对显示器原点；cx/cy 本就是显示器内坐标）
+            deflection_k: cfg.deflection_k,
+            disk_brightness: cfg.disk_brightness,
+            _pad: [f.win_x as f32, f.win_y as f32], // 复用为窗口偏移
+        };
+        f.gpu.draw_frame(&u);
         Ok(())
     }
 }
@@ -343,6 +367,13 @@ unsafe fn make_dib(dc: &HDC, w: usize, h: usize) -> Res<Dib> {
     })
 }
 
+struct Dib {
+    #[allow(dead_code)]
+    bmp: HBITMAP,
+    bits: *mut u8,
+    old: HGDIOBJ,
+}
+
 unsafe extern "system" fn monitor_enum_proc(
     _hmonitor: HMONITOR,
     _hdc: HDC,
@@ -368,3 +399,7 @@ unsafe extern "system" fn wnd_proc(
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
+
+// IDXGIResource 引用保留：capture.rs 里 cast 用
+#[allow(unused_imports)]
+use windows::Win32::Graphics::Dxgi::IDXGIResource as _IDXGIResourceAlias;
