@@ -104,12 +104,14 @@ float3 stars(float3 d) {
 // 采样桌面：visible 模式下窗口圆内改用启动快照（捕获帧里是黑洞自己，不能用）
 float3 sampleDesk(float2 samplePx) {
     float2 suv = mirrorUV(samplePx / resolution);
-    float3 live = snapshot.Sample(samp, suv).rgb;
+    // capture 帧是显示器合成域（比 GDI sRGB 截屏亮，实测 gamma2.2 关系），
+    // 编码回 sRGB 显示域 → 窗口内外亮度一致（无缝）
+    float3 live = pow(saturate(snapshot.Sample(samp, suv).rgb), 2.2);
     if (maskParams.y < 0.5) return live;
     float md = distance(samplePx, center);
-    // 圆内(含渐变过渡)→快照，圆外→实时
-    float outside = smoothstep(maskParams.x, maskParams.x * 1.18, md);
-    return lerp(maskTex.Sample(samp, suv).rgb, live, outside);
+    float outside = smoothstep(maskParams.x, maskParams.x * 1.5, md);
+    float3 snap = pow(saturate(maskTex.Sample(samp, suv).rgb), 2.2);
+    return lerp(snap, live, outside);
 }
 
 float4 main(float4 pos : SV_POSITION) : SV_TARGET {
@@ -124,18 +126,15 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float rin = max(DISK_INNER, 1.6);
     float rout = max(DISK_OUTER, rin + 0.5);
 
-    // 采样距离限制：最多看到离黑洞 7.5rs 的内容（再远透镜衰减≈0，直接原样）
-    // RGN 已把窗口裁成内切圆（半径=窗口半宽≈4.8rs），这里 winR 匹配该几何
+    // 扭曲强度：中心=1，随距离衰减，到窗口边缘精确=0（与圆外桌面无缝融入）
     float winR = rh * 4.75;
+    float window = pow(saturate(1.0 - plen / winR), 1.6);
     if (plen >= winR) discard;
 
     // 世界坐标映射：1 屏幕高度 = W 个 r_s
     float W = B_CRIT / rh;
     float2 pr = rot(float2(p.x, -p.y), DISK_ROLL) * W;
     float b = length(pr);
-
-    // 远处透镜效果做窗口衰减，避免全屏都在抖动
-    float window = exp(-pow(plen / (5.5 * rh), 2.0)); // 扭曲集中在黑洞周围，径向过渡
 
     float bmax = rout + 3.0;
     float Z0 = max(14.0, rout + 5.0);
@@ -147,6 +146,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         float defl = min(0.35 * rh * rh / max(plen, 0.3 * rh), 0.6 * rh) * window;
         float2 samplePx = screenPx - dir * defl * resolution.y;
         float3 term = sampleDesk(samplePx);
+        // 与近场同款白热提亮（保证近/远场切换处输出连续，无边界感）
+        float ringGlow = exp(-pow((plen - 2.3 * rh) / (0.85 * rh), 2.0))
+                       * window * smoothstep(winR, winR * 0.70, plen);
+        float luma = dot(term, float3(0.2126, 0.7152, 0.0722));
+        term = lerp(term, luma.xxx + float3(0.15, 0.12, 0.05), ringGlow * 0.8);
+        term += ringGlow * float3(0.55, 0.50, 0.38);
         return float4(term, 1.0);
     }
 
@@ -222,23 +227,33 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
     float3 bg = float3(0, 0, 0);
     if (!captured) {
-        float3 d = normalize(v);
-        bg += stars(d) * STAR_GAIN * window;
-        if (d.z < -0.05) {
-            float tpl = (-LENS_DEPTH - x.z) / d.z;
-            float3 hp = x + d * tpl;
-            float2 q = rot(hp.xy, -DISK_ROLL) / W;
-            float2 sp = float2(q.x, -q.y);
-            float2 pLensed = p + (sp - p) * window;       // 屏幕单位
-            float2 samplePx = center + pLensed * resolution.y;  // → 像素
-            float2 suv = mirrorUV(samplePx / resolution);
-            float toward = smoothstep(0.05, 0.35, -d.z);
-            // 爱因斯坦环增亮：被拉弯的桌面内容在光子环附近提亮（"吸入发光"观感）
-            float ringBoost = 1.0 + 1.1 * exp(-pow((plen - 2.6 * rh) / (0.7 * rh), 2.0));
-            bg += sampleDesk(samplePx) * toward * ringBoost;
+        // 就地扭曲 + 多重嵌套镜像（参考效果：内容弯成多层同心弧）
+        // 位移∝rh²/plen 封顶，径向衰减到窗口边=0 → 无缝融入桌面
+        float2 dirp = p / max(plen, 1e-5);
+        float defl0 = min(0.55 * rh * rh / max(plen, 0.3 * rh), 1.4 * rh) * window;
+        float ab = 0.06 * window; // 色差：蓝弯得多红弯得少
+        float3 term;
+        [unroll]
+        for (int ch = 0; ch < 3; ch++) {
+            float k = 1.0 + (float(ch) - 1.0) * ab;
+            float defl = defl0 * k;
+            float2 spx1 = screenPx - dirp * defl * resolution.y;
+            float2 spx2 = screenPx - dirp * defl * 1.9 * resolution.y;
+            float3 c1 = sampleDesk(spx1);
+            float3 c2 = sampleDesk(spx2);
+            float w2 = saturate(1.0 - plen / (2.2 * rh)) * 0.5;
+            term[ch] = lerp(c1[ch], c2[ch], w2);
         }
+        // 白热提亮：贴近光子环的内容提亮去饱和（"内容被拉成光"），窗口边归零
+        float ringGlow = exp(-pow((plen - 2.3 * rh) / (0.85 * rh), 2.0))
+                       * window * smoothstep(winR, winR * 0.70, plen);
+        float luma = dot(term, float3(0.2126, 0.7152, 0.0722));
+        term = lerp(term, luma.xxx + float3(0.15, 0.12, 0.05), ringGlow * 0.8);
+        term += ringGlow * float3(0.55, 0.50, 0.38);
+        bg = term;
     }
 
-    float3 col = bg * trans + (float3(1, 1, 1) - exp(-emitc * 2.2));
+    // 盘光随窗口边缘归零（与背景一致）→ 窗口边界无亮度跳变
+    float3 col = bg * trans + (float3(1, 1, 1) - exp(-emitc * window * 2.2));
     return float4(col, 1.0);
 }

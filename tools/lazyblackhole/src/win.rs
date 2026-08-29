@@ -53,6 +53,9 @@ struct Frame {
     retry_at: std::time::Instant,
     /// visible 模式（掩码防自反馈，替代 WDA）
     visible: bool,
+    /// 拖动冻结：进入拖动时的 t（drift 冻结在该时刻的偏移）
+    frozen_t: f32,
+    prev_dragging: bool,
 }
 
 pub fn run() -> Res<()> {
@@ -144,10 +147,10 @@ pub fn run() -> Res<()> {
             Vec::new()
         };
 
-        // ESC 全局热键（穿透窗口收不到键盘）
+        // ESC 全局热键（穿透窗口收不到键盘）；失败不致命——右键窗口仍可退出
         const HOTKEY_ESC: i32 = 1;
-        RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32) // VK_ESCAPE
-            .map_err(|_| "注册 ESC 热键失败（可能被其他程序占用）".to_string())?;
+        let hotkey_ok = RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32).is_ok();
+        let _ = hotkey_ok;
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
@@ -216,6 +219,8 @@ pub fn run() -> Res<()> {
             mon_h: mon_h as i32,
             retry_at: std::time::Instant::now(),
             visible,
+            frozen_t: 0.0,
+            prev_dragging: false,
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
@@ -333,8 +338,14 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             let _got = cap.acquire(ctx, tex);
         }
 
-        // 窗口跟随漂移移动（锁定窗口左上角位置到 shader）
-        let drift = lens::drift_offset(t, cfg.drift_amp);
+        // 窗口跟随漂移移动（锁定窗口左上角位置到 shader）；拖动中冻结漂移
+        let dragging = DRAGGING.load(std::sync::atomic::Ordering::Relaxed);
+        if dragging && !f.prev_dragging {
+            f.frozen_t = t; // 进入拖动：记住当前时刻
+        }
+        f.prev_dragging = dragging;
+        let drift_t = if dragging { f.frozen_t } else { t };
+        let drift = lens::drift_offset(drift_t, cfg.drift_amp);
         let cx = f.mon_w as f32 * 0.5 + drift.0;
         let cy = f.mon_h as f32 * cfg.center_y_ratio.clamp(0.0, 1.0) + drift.1;
         let nx = mon_x + cx as i32 - (f.w as i32) / 2;
@@ -360,7 +371,9 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             disk_brightness: cfg.disk_brightness,
             _pad: [f.win_x as f32, f.win_y as f32], // 复用为窗口偏移
             mask_params: if f.visible {
-                [f.w as f32 * 0.5, 1.0, 0.0, 0.0] // 窗口内切圆半径 + 开关
+                // 掩码只盖阴影圆（1.5×阴影半径）：阴影区的实时帧=黑洞自己的黑圆，
+                // 必须用启动快照；阴影外的扭曲背景用实时帧 → 窗口边界内外同源，无边界感
+                [cfg.radius_px as f32 * 1.5, 1.0, 0.0, 0.0]
             } else {
                 [0.0, 0.0, 0.0, 0.0]
             },
@@ -417,6 +430,9 @@ unsafe extern "system" fn monitor_enum_proc(
     true.into()
 }
 
+/// 拖动状态：拖动中冻结自动漂移（0=未拖动，1=拖动中）
+static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -426,6 +442,33 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_DESTROY => {
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        // 圆内可拖动（HTCAPTION=按住标题栏拖），圆外穿透到桌面
+        WM_NCHITTEST => {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                let mx = (lparam.0 & 0xFFFF) as u16 as i32; // 屏幕坐标 x
+                let my = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
+                let cx2 = (r.left + r.right) / 2;
+                let cy2 = (r.top + r.bottom) / 2;
+                let rad = (r.right - r.left) / 2;
+                let dx = mx - cx2;
+                let dy = my - cy2;
+                if dx * dx + dy * dy <= rad * rad {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                return LRESULT(HTNOWHERE as isize);
+            }
+            LRESULT(HTNOWHERE as isize)
+        }
+        // 拖动开始/结束：冻结/恢复自动漂移
+        WM_ENTERSIZEMOVE => {
+            DRAGGING.store(true, std::sync::atomic::Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
