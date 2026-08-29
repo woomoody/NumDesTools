@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -26,6 +27,9 @@ _IMAGE_SIZE_LABELS = {
     "2K Square": "2K 正方形 (2048x2048)",
     "2K Portrait": "2K 纵向 (1728x2304)",
 }
+# 尺寸按钮的标签都以 "(宽x高)" 结尾，页面其他按钮（数量/格式/图例等）不含该形态。
+# 页面存在隐藏的重复区块，get_by_role 默认排除隐藏元素，因此页面级查找只会命中可见按钮。
+_SIZE_LABEL_PATTERN = re.compile(r"\(\d+x\d+\)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,18 +84,13 @@ async def fill_request(page: Page, request: GenerateRequest) -> None:
         await page.locator("h3").nth(model_index).click()
     for name, value in request.parameters.items():
         if request.kind is AssetKind.IMAGE and name == "size":
-            section = page.get_by_text("\u56fe\u7247\u5c3a\u5bf8", exact=True).first
-            if await section.count() == 0:
-                raise LazycreatError("未找到图片尺寸区域")
             size = _IMAGE_SIZE_LABELS.get(str(value), str(value))
-            size_group = section.locator("xpath=..").get_by_role("button")
-            labels = [
-                label.strip() for label in await size_group.all_text_contents() if label.strip()
-            ]
-            if size not in labels:
-                available = ", ".join(labels) or "无"
+            option = page.get_by_role("button", name=size, exact=True).first
+            if await option.count() == 0:
+                candidates = page.get_by_role("button").filter(has_text=_SIZE_LABEL_PATTERN)
+                available = ", ".join(await candidates.all_text_contents()) or "无"
                 raise LazycreatError(f"未找到请求的图片尺寸：{value}；可用尺寸：{available}")
-            await size_group.get_by_role("button", name=size, exact=True).click()
+            await option.click()
             continue
         control = page.get_by_label(name, exact=True).first
         if await control.count():

@@ -40,11 +40,7 @@ class FakeLocator:
     async def count(self) -> int:
         if self.selector == "h3":
             return len(self.labels)
-        if self.selector == "text=图片尺寸":
-            return int(self.page.size_section_present)
         if self.selector == "size-buttons":
-            return len(self.labels)
-        if self.selector == "text":
             return len(self.labels)
         if self.selector == '[data-testid="image-generate"]':
             return int(self.page.generate_button_present)
@@ -53,16 +49,14 @@ class FakeLocator:
     async def all_text_contents(self) -> list[str]:
         return self.labels
 
-    def filter(self, *, has_text: str) -> FakeLocator:
-        return FakeLocator(
-            self.page,
-            self.selector,
-            [label for label in self.labels if has_text in label],
-        )
+    def filter(self, *, has_text: str | object) -> FakeLocator:
+        if hasattr(has_text, "search"):
+            matched = [label for label in self.labels if has_text.search(label)]
+        else:
+            matched = [label for label in self.labels if has_text in label]
+        return FakeLocator(self.page, self.selector, matched)
 
     def locator(self, selector: str) -> FakeLocator:
-        if selector == "xpath=..":
-            return FakeLocator(self.page, "size-buttons", self.page.size_labels)
         return FakeLocator(self.page, selector, [])
 
     def get_by_role(
@@ -114,7 +108,6 @@ class FakePage:
             "2K 横向 (2304x1728)",
             "2K 纵向 (1728x2304)",
         ]
-        self.size_section_present = True
         self.located_selectors: list[str] = []
         self.clicked_labels: list[str] = []
         self.filled_values: list[str] = []
@@ -125,19 +118,7 @@ class FakePage:
 
     def locator(self, selector: str) -> FakeLocator:
         self.located_selectors.append(selector)
-        if selector == "text=图片尺寸":
-            return FakeLocator(self, selector)
-        if selector == "size-buttons":
-            return FakeLocator(self, selector, self.size_labels)
         return FakeLocator(self, selector)
-
-    def get_by_text(self, text: str, *, exact: bool) -> FakeLocator:
-        labels = (
-            [text]
-            if exact and text == "\u56fe\u7247\u5c3a\u5bf8" and self.size_section_present
-            else []
-        )
-        return FakeLocator(self, "text", labels, labels[-1] if labels else None)
 
     def get_by_label(self, name: str, *, exact: bool) -> FakeLocator:
         return FakeLocator(self, f"label:{name}", [])
