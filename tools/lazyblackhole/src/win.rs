@@ -110,9 +110,10 @@ pub fn run() -> Res<()> {
         let mon_w = (mon.right - mon.left).max(1) as usize;
         let mon_h = (mon.bottom - mon.top).max(1) as usize;
 
-        // 窗口边长：覆盖弯曲衰减窗（7rh）的 1.6 倍，clamp 到屏幕
+        // 窗口边长：覆盖弯曲衰减窗（7rh）的 2.5 倍——RGN 圆边处弯曲已衰减到
+        // exp(-(2.5)^2)≈0.2%，与窗外原样桌面无可感知跳变（参考是全屏窗无边）
         let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        let win_r = ((rh * 7.0 * 1.6) as usize).max(120);
+        let win_r = ((rh * 7.0 * 2.5) as usize).max(120);
         let w = win_r.min(mon_w);
         let h = win_r.min(mon_h);
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
