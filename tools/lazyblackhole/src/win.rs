@@ -238,6 +238,12 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
 
+        // 系统托盘图标：黑洞窗口本身不接收鼠标事件（整窗穿透），
+        // 所有交互（右键菜单/暂停/预设/退出）挂在托盘图标上
+        if !wallpaper {
+            create_tray_icon(hwnd);
+        }
+
         // GPU 渲染器
         let ss: u32 = 1; // 1:1 渲染
         let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32, h as u32)?; // 1:1 渲染（边缘无缝的关键）
@@ -432,6 +438,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
 }
 
 unsafe fn cleanup(f: &mut Frame) {
+    remove_tray_icon(f.hwnd);
     let _ = ShowWindow(f.hwnd, SW_HIDE);
 }
 
@@ -549,6 +556,38 @@ impl Frame {
             Ok(())
         }
     }
+}
+
+/// 托盘图标消息 ID（WM_APP 之上，避开系统消息范围）
+const WM_TRAYICON: u32 = 0x8000 + 1; // WM_APP + 1
+const TRAY_ICON_ID: u32 = 1;
+
+/// 创建系统托盘图标（右键弹出上下文菜单，承载全部黑洞交互）
+unsafe fn create_tray_icon(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIM_ADD, NIF_ICON, NIF_MESSAGE, NIF_TIP};
+    use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
+    let mut nid = NOTIFYICONDATAW::default();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYICON;
+    nid.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+    let tip = "lazyblackhole — 右键设置";
+    let tip_w: Vec<u16> = tip.encode_utf16().chain(std::iter::once(0)).collect();
+    let n = tip_w.len().min(nid.szTip.len());
+    nid.szTip[..n].copy_from_slice(&tip_w[..n]);
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+/// 移除系统托盘图标（退出清理）
+unsafe fn remove_tray_icon(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIM_DELETE};
+    let mut nid = NOTIFYICONDATAW::default();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
 /// 壁纸挂载：Progman 发 0x052C 展开 WorkerW → 找到"含 SHELLDLL_DefView 的
@@ -766,112 +805,6 @@ static HOOK_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIs
 static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static OUR_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// 判点是否在我们的黑洞窗口内（用屏幕物理坐标）
-#[allow(dead_code)]
-fn point_in_blackhole(pt: &POINT) -> bool {
-    unsafe {
-        let hwnd = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
-        if hwnd == 0 { return false; }
-        let mut r = RECT::default();
-        if GetWindowRect(HWND(hwnd as *mut _), &mut r).is_err() { return false; }
-        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
-    }
-}
-
-/// 找黑洞窗口下方的可见窗口（临时加 WS_EX_TRANSPARENT 后 WindowFromPoint）
-#[allow(dead_code)]
-unsafe fn window_below_blackhole() -> Option<HWND> {
-    let hwnd = HWND(MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
-    if hwnd.is_invalid() { return None; }
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WindowFromPoint};
-    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as isize);
-    let mut pt = POINT::default();
-    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-    let below = WindowFromPoint(pt);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
-    let below = below.0 as isize;
-    if below == 0 || below == MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) { None } else { Some(HWND(below as *mut _)) }
-}
-
-#[allow(dead_code)]
-unsafe extern "system" fn mouse_hook_proc(
-    n_code: i32, wparam: WPARAM, lparam: LPARAM,
-) -> LRESULT {
-    if n_code >= 0 {
-        let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        let pt = POINT { x: ms.pt.x, y: ms.pt.y };
-        if point_in_blackhole(&pt) {
-            let msg = (wparam.0 & 0xFFFF) as u32;
-            match msg {
-                // 右键：让黑洞菜单正常工作（不拦截）
-                WM_RBUTTONDOWN | WM_RBUTTONUP => {}
-                // 其余（左键/移动/滚轮）：吞掉 + 转发下层
-                _ => {
-                    if let Some(below) = window_below_blackhole() {
-                        // 把屏幕坐标转换为下层窗口客户区坐标后转发
-                        let mut p = pt;
-                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(below, &mut p);
-                        let lp = ((p.y as i32 & 0xFFFF) << 16) | (p.x as i32 & 0xFFFF);
-                        let wp = match msg {
-                            WM_MOUSEWHEEL => wparam.0, // 滚轮 delta 在高字，保留
-                            _ => 0,
-                        };
-                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                            below, msg, WPARAM(wp), LPARAM(lp as isize),
-                        );
-                    }
-                    return LRESULT(1); // 吞掉，不传给系统/我们窗口
-                }
-            }
-        }
-    }
-    windows::Win32::UI::WindowsAndMessaging::CallNextHookEx(None, n_code, wparam, lparam)
-}
-
-#[allow(dead_code)]
-fn ulw_present(f: &mut Frame) -> Res<()> {
-    // GL 配方呈现：readback 位图 → SetDIBitsToDevice 画到 layered 窗口。
-    // （窗口已带 LAYERED+SLWA(255)+TRANSPARENT：DWM 按 alpha=255 合成显示，
-    //   WS_EX_TRANSPARENT 让鼠标整窗穿透）
-    use windows::Win32::Graphics::Gdi::{
-        GetDC, ReleaseDC, SetDIBitsToDevice, DIB_RGB_COLORS,
-    };
-    unsafe {
-        let (data, pitch) = f.gpu.readback_frame()?;
-        let w = f.gpu.width as i32;
-        let h = f.gpu.height as i32;
-        let hdc = GetDC(f.hwnd);
-        let bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // pitch 对齐行拷贝到紧凑 buffer
-        let mut tight = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h as usize {
-            let src = y * pitch as usize;
-            let dst = y * (w as usize) * 4;
-            tight[dst..dst + (w as usize) * 4]
-                .copy_from_slice(&data[src..src + (w as usize) * 4]);
-        }
-        SetDIBitsToDevice(
-            hdc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32,
-            tight.as_ptr() as *const _,
-            &bi, DIB_RGB_COLORS,
-        );
-        ReleaseDC(f.hwnd, hdc);
-        Ok(())
-    }
-}
-
-/// 创建 32bpp top-down DIB section，选入 DC
 unsafe fn make_dib(dc: &HDC, w: usize, h: usize) -> Res<Dib> {
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -959,61 +892,13 @@ unsafe extern "system" fn wnd_proc(
             PostQuitMessage(0);
             LRESULT(0)
         }
-        // 圆内可拖动（HTCAPTION=按住标题栏拖），圆外穿透到桌面
-        WM_NCRBUTTONUP if wparam.0 as u32 == 2 /* HTCAPTION */ => {
-            // 非客户区（HTCAPTION 拖动条）右键：DefWindowProc 默认弹系统菜单，
-            // 不会转发 WM_CONTEXTMENU —— 手动转发（lparam 已带屏幕坐标）
+        WM_TRAYICON if lparam.0 as u32 == WM_RBUTTONUP => {
+            // 托盘图标右键 → 上下文菜单（黑洞窗口本身不接收任何鼠标事件，
+            // 菜单交互完全靠托盘图标承载，参考项目同款架构）
             unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    PostMessageW as PMW, WM_CONTEXTMENU as WM_CTXMENU,
-                };
-                let _ = PMW(hwnd, WM_CTXMENU, WPARAM(hwnd.0 as usize), lparam);
-            }
-            LRESULT(0)
-        }
-        WM_CONTEXTMENU => {
-            // 右键黑洞 → 上下文菜单（暂停/预设/大小/退出）
-            eprintln!("[lazyblackhole] WM_CONTEXTMENU lparam=0x{:x}", lparam.0);
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
-                    TPM_RETURNCMD, TPM_RIGHTBUTTON, MF_STRING, MF_CHECKED, MF_POPUP,
-                    SetForegroundWindow, PostMessageW,
-                };
-                let menu = CreatePopupMenu().unwrap();
-                let paused = MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
-                let mut flags = MF_STRING;
-                if paused { flags |= MF_CHECKED; }
-                AppendMenuW(menu, flags, ID_MENU_PAUSE as usize, w!("暂停 / 继续漂移"));
-                // 预设子菜单
-                let sub = CreatePopupMenu().unwrap();
-                let cur = MENU_STATE_PRESET.load(std::sync::atomic::Ordering::Relaxed);
-                for (i, (name, _)) in crate::config::PRESETS.iter().enumerate() {
-                    let mut f = MF_STRING;
-                    if i == cur { f |= MF_CHECKED; }
-                    let hs = windows::core::HSTRING::from(*name);
-                    AppendMenuW(sub, f, (ID_MENU_PRESET_BASE + i as i32) as usize,
-                                PCWSTR(hs.as_ptr()));
-                }
-                AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("预设"));
-                AppendMenuW(menu, MF_STRING, 2usize, w!("参数设置…（滑条调节）"));
-                AppendMenuW(menu, MF_STRING, ID_MENU_QUIT as usize, w!("退出黑洞"));
-                // NOACTIVATE 窗口弹菜单前需置前台，否则菜单点击外部不消失
-                let _ = SetForegroundWindow(hwnd);
-                // WM_CONTEXTMENU 的 lparam = 屏幕坐标（y 可为负：多屏）
-                let mx = (lparam.0 & 0xFFFF) as i16 as i32;
-                let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let cmd = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                    mx, my, 0, hwnd, None,
-                ).0;
-                PostMessageW(hwnd, 0x0000, WPARAM(0), LPARAM(0)); // WM_NULL 收尾
-                let _ = DestroyMenu(menu);
-                eprintln!("[lazyblackhole] TrackPopupMenu cmd={cmd}");
-                if cmd != 0 {
-                    MENU_CMD.store(cmd as i32, std::sync::atomic::Ordering::Relaxed);
-                }
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                show_context_menu(hwnd, pt.x, pt.y);
             }
             LRESULT(0)
         }
@@ -1088,6 +973,46 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// 上下文菜单（暂停/预设/参数设置/退出）——由托盘图标右键触发
+unsafe fn show_context_menu(hwnd: HWND, x: i32, y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, MF_STRING, MF_CHECKED, MF_POPUP,
+        SetForegroundWindow, PostMessageW,
+    };
+    let menu = CreatePopupMenu().unwrap();
+    let paused = MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut flags = MF_STRING;
+    if paused { flags |= MF_CHECKED; }
+    AppendMenuW(menu, flags, ID_MENU_PAUSE as usize, w!("暂停 / 继续漂移"));
+    // 预设子菜单
+    let sub = CreatePopupMenu().unwrap();
+    let cur = MENU_STATE_PRESET.load(std::sync::atomic::Ordering::Relaxed);
+    for (i, (name, _)) in crate::config::PRESETS.iter().enumerate() {
+        let mut f = MF_STRING;
+        if i == cur { f |= MF_CHECKED; }
+        let hs = windows::core::HSTRING::from(*name);
+        AppendMenuW(sub, f, (ID_MENU_PRESET_BASE + i as i32) as usize,
+                    PCWSTR(hs.as_ptr()));
+    }
+    AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("预设"));
+    AppendMenuW(menu, MF_STRING, 2usize, w!("参数设置…（滑条调节）"));
+    AppendMenuW(menu, MF_STRING, ID_MENU_QUIT as usize, w!("退出黑洞"));
+    // NOACTIVATE 窗口弹菜单前需置前台，否则菜单点击外部不消失
+    let _ = SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        x, y, 0, hwnd, None,
+    ).0;
+    PostMessageW(hwnd, 0x0000, WPARAM(0), LPARAM(0)); // WM_NULL 收尾
+    let _ = DestroyMenu(menu);
+    eprintln!("[lazyblackhole] TrackPopupMenu cmd={cmd}");
+    if cmd != 0 {
+        MENU_CMD.store(cmd as i32, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
