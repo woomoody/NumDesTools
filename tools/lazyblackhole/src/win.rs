@@ -86,6 +86,9 @@ pub fn run() -> Res<()> {
     // 位于所有窗口/图标之下：机制上无"窗口边"（内容在壁纸之上直接合成），
     // 但会被普通窗口盖住。退出走 Ctrl+Alt+B。
     let wallpaper = args.iter().any(|a| a == "--wallpaper");
+    // --clickthrough：窗口完全鼠标穿透（WS_EX_LAYERED+TRANSPARENT），
+    // 交互走托盘图标
+    let clickthrough = args.iter().any(|a| a == "--clickthrough");
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -166,6 +169,26 @@ pub fn run() -> Res<()> {
         // 不用 RGN：方形窗口四边处弯曲已衰减到 0.2%（内容=原样桌面），
         // 窗口边不可见；RGN 圆边的 DWM AA 混合在动态桌面上会产生 1 帧延迟感
         // （这才是"整圆细线"的来源），矩形边无此问题
+
+        if clickthrough {
+            // 分层窗口（WS_EX_LAYERED+TRANSPARENT）与 D3D swapchain 不兼容
+            // （实测内容不显示）。改用 SetWindowRgn：把窗口裁剪成"黑洞视觉
+            // 核心圆"（半径 4.5rh，盘外缘），圆外不属于窗口 → 系统级真穿透
+            // （跨进程有效），圆内可拖动/右键。DWM 描边已用
+            // DWMWA_BORDER_COLOR=NONE 关闭，rgn 边不可见。
+            use windows::Win32::Graphics::Gdi::{
+                CreateEllipticRgn, SetWindowRgn, HRGN,
+            };
+            let rgn_r = (rh * 4.5) as i32;
+            let rgn = CreateEllipticRgn(
+                (w as i32) / 2 - rgn_r,
+                (h as i32) / 2 - rgn_r,
+                (w as i32) / 2 + rgn_r,
+                (h as i32) / 2 + rgn_r,
+            );
+            let _ = SetWindowRgn(hwnd, HRGN(rgn.0), true);
+            eprintln!("[lazyblackhole] clickthrough 模式：rgn 半径 {rgn_r}px（圆内交互/圆外穿透）");
+        }
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
         // 就是黑洞外围那条 5px 亮灰"分界线"）

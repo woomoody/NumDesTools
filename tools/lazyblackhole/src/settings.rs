@@ -346,7 +346,7 @@ unsafe extern "system" fn settings_proc(
                             c.custom_wind = None;
                             c.custom_speed = None;
                             c.custom_star = None;
-                            c.hole_radius = 0.02;
+                            c.hole_radius = 0.04;
                             c.win_scale = 1.0;
                             c.fps = 120;
                             c.drift_speed = 1.0;

@@ -73,7 +73,7 @@ pub struct Config {
     pub monitor: Option<usize>,
     /// 预设名（16 选 1，或 "Gargantua" 等）
     pub preset: String,
-    /// HOLE_RADIUS：阴影半径 = 此值 × 屏幕高度（参考默认 0.02）
+    /// HOLE_RADIUS：阴影半径 = 此值 × 屏幕高度（默认 0.04，用户偏好大黑洞）
     pub hole_radius: f32,
     /// 目标帧率
     pub fps: u32,
@@ -119,7 +119,7 @@ impl Default for Config {
         Self {
             monitor: None,
             preset: "Gargantua".into(),
-            hole_radius: 0.02,
+            hole_radius: 0.04,
             fps: 120,
             drift_speed: 1.0,
             work_area: 0.0,
