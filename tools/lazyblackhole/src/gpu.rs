@@ -79,6 +79,8 @@ pub struct GpuRenderer {
     pub bloom_height: u32,
     pub width: u32,
     pub height: u32,
+    /// ULW 读回用 staging 纹理（惰性创建）
+    pub staging: Option<ID3D11Texture2D>,
 }
 
 impl GpuRenderer {
@@ -298,7 +300,46 @@ impl GpuRenderer {
             rasterizer_state,
             width,
             height,
+            staging: None,
         })
+    }
+
+    /// ULW 路径：把当前 backbuffer 读回 CPU（BGRA，premultiplied alpha 无需
+    /// 处理——shader 输出 alpha 恒 1）。返回 (像素 buffer, row pitch)。
+    pub unsafe fn readback_frame(&mut self) -> std::result::Result<(Vec<u8>, u32), String> {
+        use windows::Win32::Graphics::Direct3D11::{
+            ID3D11Texture2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+        };
+        // 惰性创建 staging
+        if self.staging.is_none() {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            let backbuf: ID3D11Texture2D = self.swapchain.GetBuffer(0)
+                .map_err(|e| format!("GetBuffer: {e}"))?;
+            backbuf.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MipLevels = 1;
+            desc.SampleDesc.Count = 1;
+            let mut tex: Option<ID3D11Texture2D> = None;
+            self.device.CreateTexture2D(&desc, None, Some(&mut tex))
+                .map_err(|e| format!("CreateTexture2D staging: {e}"))?;
+            self.staging = tex;
+        }
+        let staging = self.staging.as_ref().unwrap();
+        let backbuf: ID3D11Texture2D = self.swapchain.GetBuffer(0)
+            .map_err(|e| format!("GetBuffer: {e}"))?;
+        self.context.CopyResource(staging, &backbuf);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| format!("Map: {e}"))?;
+        let pitch = mapped.RowPitch;
+        let total = (pitch * self.height) as usize;
+        let mut data = vec![0u8; total];
+        std::ptr::copy_nonoverlapping(mapped.pData as *const u8, data.as_mut_ptr(), total);
+        self.context.Unmap(staging, 0);
+        Ok((data, pitch))
     }
 
     /// 编译并安装 shader（VS+PS）

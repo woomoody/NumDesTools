@@ -173,25 +173,19 @@ pub fn run() -> Res<()> {
         // （这才是"整圆细线"的来源），矩形边无此问题
 
         if clickthrough {
-            // 分层窗口（WS_EX_LAYERED+TRANSPARENT）与 D3D swapchain 不兼容
-            // （实测内容不显示）。改用 SetWindowRgn：把窗口裁剪成"黑洞视觉
-            // 核心圆"（半径 4.5rh，盘外缘），圆外不属于窗口 → 系统级真穿透
-            // （跨进程有效），圆内可拖动/右键。DWM 描边已用
-            // DWMWA_BORDER_COLOR=NONE 关闭，rgn 边不可见。
-            use windows::Win32::Graphics::Gdi::{
-                CreateEllipticRgn, SetWindowRgn, HRGN,
-            };
-            // 用户拍板：纯黑阴影内可交互（右键/拖），阴影外（盘/弯曲区）穿透
-            // 阴影视觉半径 ≈ 1.4rh（光子环 1.5rh 起在圆外穿透）
-            let rgn_r = (rh * 1.4) as i32;
-            let rgn = CreateEllipticRgn(
-                (w as i32) / 2 - rgn_r,
-                (h as i32) / 2 - rgn_r,
-                (w as i32) / 2 + rgn_r,
-                (h as i32) / 2 + rgn_r,
-            );
-            let _ = SetWindowRgn(hwnd, HRGN(rgn.0), true);
-            eprintln!("[lazyblackhole] clickthrough 模式：rgn 半径 {rgn_r}px（圆内交互/圆外穿透）");
+            // 穿透模式最终方案：窗口正常 D3D 渲染（效果完整），
+            // WH_MOUSE_LL 全局钩子把窗口区域的鼠标事件"吞掉并转发"给
+            // 下层窗口 → 实现真正的穿透（ULW/layered 的 alpha 同时决定
+            // 显示和命中，无法两全——实测死结）。右键保留给黑洞菜单。
+            eprintln!("[lazyblackhole] clickthrough 模式：钩子穿透");
+            let hhook = SetWindowsHookExW(
+                WH_MOUSE_LL,
+                Some(mouse_hook_proc),
+                windows::Win32::Foundation::HINSTANCE(hinstance.0),
+                0,
+            )
+                .unwrap_or_default();
+            HOOK_HANDLE.store(hhook.0 as isize, std::sync::atomic::Ordering::Relaxed);
         }
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
@@ -237,6 +231,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize,
             std::sync::atomic::Ordering::Relaxed,
         );
+        MAIN_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
             hwnd,
@@ -749,6 +744,149 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             },
         };
         f.gpu.draw_frame(&u);
+        // ULW 路线废弃（layered alpha 同时控制显示与命中——无法两全），
+        // 穿透由 WH_MOUSE_LL 钩子转发实现
+        Ok(())
+    }
+}
+
+/// ULW 呈现：把渲染结果作为分层窗口位图上屏（窗口 WS_EX_LAYERED|
+/// TRANSPARENT → 内容完整显示且整窗鼠标穿透）。
+// ---- 低级鼠标钩子穿透 ----
+static HOOK_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static OUR_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 判点是否在我们的黑洞窗口内（用屏幕物理坐标）
+fn point_in_blackhole(pt: &POINT) -> bool {
+    unsafe {
+        let hwnd = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        if hwnd == 0 { return false; }
+        let mut r = RECT::default();
+        if GetWindowRect(HWND(hwnd as *mut _), &mut r).is_err() { return false; }
+        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+    }
+}
+
+/// 找黑洞窗口下方的可见窗口（临时加 WS_EX_TRANSPARENT 后 WindowFromPoint）
+unsafe fn window_below_blackhole() -> Option<HWND> {
+    let hwnd = HWND(MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+    if hwnd.is_invalid() { return None; }
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WindowFromPoint};
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as isize);
+    let mut pt = POINT::default();
+    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+    let below = WindowFromPoint(pt);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+    let below = below.0 as isize;
+    if below == 0 || below == MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) { None } else { Some(HWND(below as *mut _)) }
+}
+
+unsafe extern "system" fn mouse_hook_proc(
+    n_code: i32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 {
+        let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let pt = POINT { x: ms.pt.x, y: ms.pt.y };
+        if point_in_blackhole(&pt) {
+            let msg = (wparam.0 & 0xFFFF) as u32;
+            match msg {
+                // 右键：让黑洞菜单正常工作（不拦截）
+                WM_RBUTTONDOWN | WM_RBUTTONUP => {}
+                // 其余（左键/移动/滚轮）：吞掉 + 转发下层
+                _ => {
+                    if let Some(below) = window_below_blackhole() {
+                        // 把屏幕坐标转换为下层窗口客户区坐标后转发
+                        let mut p = pt;
+                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(below, &mut p);
+                        let lp = ((p.y as i32 & 0xFFFF) << 16) | (p.x as i32 & 0xFFFF);
+                        let wp = match msg {
+                            WM_MOUSEWHEEL => wparam.0, // 滚轮 delta 在高字，保留
+                            _ => 0,
+                        };
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            below, msg, WPARAM(wp), LPARAM(lp as isize),
+                        );
+                    }
+                    return LRESULT(1); // 吞掉，不传给系统/我们窗口
+                }
+            }
+        }
+    }
+    windows::Win32::UI::WindowsAndMessaging::CallNextHookEx(None, n_code, wparam, lparam)
+}
+
+#[allow(dead_code)]
+fn ulw_present(f: &mut Frame) -> Res<()> {
+    use windows::Win32::Graphics::Gdi::{
+        GetDC, ReleaseDC, CreateCompatibleDC, DeleteDC, CreateCompatibleBitmap,
+        SelectObject, DeleteObject, BLENDFUNCTION, AC_SRC_OVER, HDC,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+    unsafe {
+        let (data, pitch) = f.gpu.readback_frame()?;
+        let w = f.gpu.width as i32;
+        let h = f.gpu.height as i32;
+        let hdc_screen = GetDC(None);
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        // 位图（BGRA premultiplied；shader alpha=1 → 直接可用）
+        let hbmp = CreateCompatibleBitmap(hdc_screen, w, h);
+        let old = SelectObject(hdc_mem, hbmp);
+        // 行序拷贝（注意 pitch 可能 > w*4）
+        let mut dst = data.clone();
+        // DIB 需要 top-down：直接按行拷（GetDIBits/SetDIBits 用 bottom-up 但
+        // UpdateLayeredWindow 的 pblend+ppoint 走位图原方向；稳妥：SetDIBitsToDevice
+        // 反而复杂——直接逐行 copy 处理 pitch）
+        for y in 0..h as usize {
+            let src_off = y * pitch as usize;
+            let dst_off = y * (w as usize) * 4;
+            dst[dst_off..dst_off + (w as usize) * 4]
+                .copy_from_slice(&data[src_off..src_off + (w as usize) * 4]);
+        }
+        // 把像素 SetDIBits 到 hbmp（BGRA）
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let _ = windows::Win32::Graphics::Gdi::SetDIBits(
+            hdc_mem, hbmp, 0, h as u32,
+            dst.as_ptr() as *const _,
+            &bi,
+            windows::Win32::Graphics::Gdi::DIB_RGB_COLORS,
+        );
+        SelectObject(hdc_mem, old);
+        let mut blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1, // AC_SRC_ALPHA
+        };
+        let pt = windows::Win32::Foundation::POINT { x: f.mon_x + f.win_x, y: f.mon_y + f.win_y };
+        let size = windows::Win32::Foundation::SIZE { cx: w, cy: h };
+        if let Err(e) = UpdateLayeredWindow(
+            f.hwnd,
+            hdc_screen,
+            Some(&pt),
+            Some(&size),
+            hdc_mem,
+            None,
+            windows::Win32::Foundation::COLORREF(0),
+            Some(&mut blend),
+            ULW_ALPHA,
+        ) {
+            eprintln!("[lazyblackhole] ULW 失败: {e}");
+        }
+        DeleteObject(windows::Win32::Graphics::Gdi::HBITMAP(hbmp.0));
+        let _ = DeleteDC(hdc_mem);
+        let _ = ReleaseDC(None, hdc_screen);
         Ok(())
     }
 }
