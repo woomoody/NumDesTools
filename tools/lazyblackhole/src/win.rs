@@ -59,6 +59,8 @@ struct Frame {
     retry_at: std::time::Instant,
     /// visible 模式（掩码防自反馈，替代 WDA）
     visible: bool,
+    /// 壁纸模式（挂 WorkerW，跳过 TOPMOST/窗口移动）
+    wallpaper: bool,
     /// 拖动冻结：进入拖动时的 t（drift 冻结在该时刻的偏移）
     frozen_t: f32,
     prev_dragging: bool,
@@ -80,6 +82,10 @@ pub fn run() -> Res<()> {
     CURRENT_MON_INDEX.store(monitor_index as i32, std::sync::atomic::Ordering::Relaxed);
     // --visible：WDA 排除关闭 + 启动快照掩码防自反馈 → 黑洞对远程桌面/截屏可见
     let visible = args.iter().any(|a| a == "--visible");
+    // --wallpaper：挂壁模式——窗口 SetParent 到 WorkerW 壁纸层，
+    // 位于所有窗口/图标之下：机制上无"窗口边"（内容在壁纸之上直接合成），
+    // 但会被普通窗口盖住。退出走 Ctrl+Alt+B。
+    let wallpaper = args.iter().any(|a| a == "--wallpaper");
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -128,21 +134,34 @@ pub fn run() -> Res<()> {
 
         // 注意：不要加 WS_EX_TRANSPARENT —— 实测它会破坏 DWM 对 DX swapchain
         // 内容的合成（窗口显示为纯黑 backbuffer），鼠标穿透改由 RGN 圆外区域保证
+        let (wp_x, wp_y, wp_w, wp_h, ex_style, style) = if wallpaper {
+            // 挂壁：窗口 = 整个显示器，普通 popup（不 TOPMOST——要垫底）
+            (mon_x, mon_y, mon_w as i32, mon_h as i32, WS_EX_TOOLWINDOW, WS_POPUP)
+        } else {
+            (init_x, init_y, w as i32, h as i32, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP)
+        };
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            ex_style,
             class_name,
             w!("lazyblackhole"),
-            WS_POPUP,
-            init_x,
-            init_y,
-            w as i32,
-            h as i32,
+            style,
+            wp_x,
+            wp_y,
+            wp_w,
+            wp_h,
             None,
             None,
             hinstance,
             None,
         )
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
+
+        if wallpaper {
+            match attach_wallpaper(hwnd) {
+                Ok(parent) => eprintln!("[lazyblackhole] 壁纸模式挂载成功 parent={parent:?}"),
+                Err(e) => eprintln!("[lazyblackhole] 壁纸挂载失败（继续普通模式）: {e}"),
+            }
+        }
 
         // 不用 RGN：方形窗口四边处弯曲已衰减到 0.2%（内容=原样桌面），
         // 窗口边不可见；RGN 圆边的 DWM AA 混合在动态桌面上会产生 1 帧延迟感
@@ -263,6 +282,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             mon_idx: monitor_index,
             retry_at: std::time::Instant::now(),
             visible,
+            wallpaper,
             frozen_t: 0.0,
             prev_dragging: false,
         };
@@ -496,6 +516,64 @@ impl Frame {
     }
 }
 
+/// 壁纸挂载：Progman 发 0x052C 展开 WorkerW → 找到"含 SHELLDLL_DefView 的
+/// WorkerW 的**下一个**兄弟 WorkerW（垫底层）→ SetParent 过去。
+fn attach_wallpaper(hwnd: HWND) -> std::result::Result<HWND, String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageTimeoutW,
+            EnumWindows, FindWindowExW, SetParent, SMTO_NORMAL};
+        let progman = FindWindowW(w!("Progman"), None)
+            .map_err(|e| format!("Progman not found: {e}"))?;
+        // 0x052C：让 Explorer 在壁纸和图标间创建 WorkerW
+        let _ = SendMessageTimeoutW(
+            progman, 0x052C, WPARAM(0), LPARAM(0),
+            SMTO_NORMAL, 1000, None,
+        );
+        // 枚举顶层窗口找目标 WorkerW
+        struct Ctx { defview_parent: HWND, target: HWND }
+        unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+            let ctx = &mut *(lp.0 as *mut Ctx);
+            // 找含 SHELLDLL_DefView 的窗口（WorkerW 或 Progman）
+            let defview = FindWindowExW(hwnd, HWND::default(), w!("SHELLDLL_DefView"), None);
+            if defview.is_ok() {
+                ctx.defview_parent = hwnd;
+                // 它的下一个兄弟 WorkerW 就是垫底层
+                if let Ok(w0) = FindWindowExW(HWND::default(), hwnd, w!("WorkerW"), None) {
+                    ctx.target = w0;
+                }
+            }
+            true.into()
+        }
+        let mut ctx = Ctx { defview_parent: HWND::default(), target: HWND::default() };
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut _ as isize));
+        let target = if !ctx.target.is_invalid() {
+            ctx.target
+        } else if !ctx.defview_parent.is_invalid() {
+            // 某些系统版本：直接挂到 Progman 的兄弟……回退挂 Progman
+            progman
+        } else {
+            return Err("WorkerW 层未找到".into());
+        };
+        // child 化样式：去掉 WS_POPUP，加 WS_CHILD（popup 做 child 行为未定义）
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE};
+        let old_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let new_style = ((old_style & !WS_POPUP.0) | WS_CHILD.0 | WS_VISIBLE.0) as isize;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+        SetParent(hwnd, target).map_err(|e| format!("SetParent: {e}"))?;
+        // child 坐标系 = 父窗口客户区；对齐到 (0,0) 并确保可见
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        Ok(target)
+    }
+}
+
 /// 重建 GPU 渲染器（窗口尺寸变化后调用）：旧 renderer 整体 drop，新的
 /// swapchain 尺寸跟随当前窗口 rect。
 fn rebuild_frame(frame: &mut Frame, cfg: &Config) -> Res<()> {
@@ -611,7 +689,9 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         // 窗口跟随黑洞中心（拖动落点也结算到 cx/cy → 窗口跟着走）
         let nx = mon_x + cx as i32 - (f.w as i32) / 2;
         let ny = mon_y + cy as i32 - (f.h as i32) / 2;
-        let _ = SetWindowPos(f.hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        if !f.wallpaper {
+            let _ = SetWindowPos(f.hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         f.win_x = nx - mon_x;
         f.win_y = ny - mon_y;
         LAST_AUTO_CX.store(cx as i32, std::sync::atomic::Ordering::Relaxed);
