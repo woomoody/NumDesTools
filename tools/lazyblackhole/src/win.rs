@@ -180,7 +180,7 @@ pub fn run() -> Res<()> {
         // ESC 全局热键（穿透窗口收不到键盘）；失败不致命——右键窗口仍可退出
         const HOTKEY_ESC: i32 = 1;
 const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
-        let hotkey_ok = RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32).is_ok();
+        let hotkey_ok = false; // ESC 全局热键已移除（右键菜单提供退出）
         // Ctrl+Alt+B 退出（鼠标全穿透后的备用退出方式，参考项目同款快捷键）
         let _ = RegisterHotKey(hwnd, HOTKEY_QUIT, HOT_KEY_MODIFIERS(0x2 | 0x1), 0x42u32); // 0x42 = B
         let _ = hotkey_ok;
@@ -282,17 +282,6 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                         cleanup(&mut frame);
                         return Ok(());
                     }
-                    WM_HOTKEY if msg.wParam.0 == HOTKEY_ESC as usize => {
-                        let answer = MessageBoxW(
-                            hwnd,
-                            w!("确定要退出黑洞桌面吗？"),
-                            w!("lazyblackhole"),
-                            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-                        );
-                        if answer == IDYES {
-                            quit = true;
-                        }
-                    }
                     WM_HOTKEY if msg.wParam.0 == HOTKEY_QUIT as usize => {
                         // Ctrl+Alt+B：立即退出（参考项目同款，穿透模式下的主退出方式）
                         quit = true;
@@ -312,13 +301,9 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                         let nv = !MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
                         MENU_STATE_PAUSED.store(nv, std::sync::atomic::Ordering::Relaxed);
                     }
-                    ID_MENU_SIZE_PLUS => {
-                        let r = MENU_STATE_RADIUS_M.load(std::sync::atomic::Ordering::Relaxed);
-                        MENU_STATE_RADIUS_M.store((r * 12 / 10).min(2000), std::sync::atomic::Ordering::Relaxed);
-                    }
-                    ID_MENU_SIZE_MINUS => {
-                        let r = MENU_STATE_RADIUS_M.load(std::sync::atomic::Ordering::Relaxed);
-                        MENU_STATE_RADIUS_M.store((r * 10 / 12).max(5), std::sync::atomic::Ordering::Relaxed);
+                    2 => {
+                        // 参数设置面板（非模态独立窗口）
+                        let _ = crate::settings::open_settings(&mut cfg);
                     }
                     ID_MENU_QUIT => { quit = true; }
                     c if (ID_MENU_PRESET_BASE..ID_MENU_PRESET_BASE + crate::config::PRESETS.len() as i32).contains(&c) => {
@@ -354,7 +339,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                 std::sync::atomic::Ordering::Relaxed,
             );
             if quit {
-                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC);
+                
                 cleanup(&mut frame);
                 return Ok(());
             }
@@ -722,8 +707,7 @@ unsafe extern "system" fn wnd_proc(
                                 PCWSTR(hs.as_ptr()));
                 }
                 AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("预设"));
-                AppendMenuW(menu, MF_STRING, ID_MENU_SIZE_PLUS as usize, w!("增大黑洞"));
-                AppendMenuW(menu, MF_STRING, ID_MENU_SIZE_MINUS as usize, w!("减小黑洞"));
+                AppendMenuW(menu, MF_STRING, 2usize, w!("参数设置…（滑条调节）"));
                 AppendMenuW(menu, MF_STRING, ID_MENU_QUIT as usize, w!("退出黑洞"));
                 // NOACTIVATE 窗口弹菜单前需置前台，否则菜单点击外部不消失
                 let _ = SetForegroundWindow(hwnd);

@@ -92,6 +92,19 @@ pub struct Config {
     pub expo: Option<f32>,
     /// LENS_DEPTH（弯曲强度，参考默认 13）
     pub lens_depth: f32,
+    // ---- 设置面板/自定义方案（serde 序列化到 json）----
+    pub custom_name: Option<String>,
+    pub custom_look: Option<DiskLook>,
+    pub custom_roll: Option<f32>,
+    pub custom_inner: Option<f32>,
+    pub custom_outer: Option<f32>,
+    pub custom_opac: Option<f32>,
+    pub custom_dopp: Option<f32>,
+    pub custom_beam: Option<f32>,
+    pub custom_contr: Option<f32>,
+    pub custom_wind: Option<f32>,
+    pub custom_speed: Option<f32>,
+    pub custom_star: Option<f32>,
 }
 
 impl Default for Config {
@@ -110,6 +123,18 @@ impl Default for Config {
             gain: None,
             expo: None,
             lens_depth: 13.0,
+            custom_name: None,
+            custom_look: None,
+            custom_roll: None,
+            custom_inner: None,
+            custom_outer: None,
+            custom_opac: None,
+            custom_dopp: None,
+            custom_beam: None,
+            custom_contr: None,
+            custom_wind: None,
+            custom_speed: None,
+            custom_star: None,
         }
     }
 }
@@ -133,13 +158,29 @@ impl Config {
         Self::default()
     }
 
-    /// 生效的 DiskLook（预设 + 单字段覆盖）
+    /// 生效的 DiskLook（自定义方案 > 预设 + 单字段覆盖）
     pub fn look(&self) -> DiskLook {
-        let mut l = preset_by_name(&self.preset);
-        if let Some(v) = self.temp { l.temp = v; }
-        if let Some(v) = self.incl { l.incl = v; }
-        if let Some(v) = self.gain { l.gain = v; }
-        if let Some(v) = self.expo { l.expo = v; }
+        let mut l = match &self.custom_look {
+            Some(cl) => *cl,
+            None => {
+                let mut l0 = preset_by_name(&self.preset);
+                if let Some(v) = self.temp { l0.temp = v; }
+                if let Some(v) = self.incl { l0.incl = v; }
+                if let Some(v) = self.gain { l0.gain = v; }
+                if let Some(v) = self.expo { l0.expo = v; }
+                l0
+            }
+        };
+        if let Some(v) = self.custom_roll { l.roll = v; }
+        if let Some(v) = self.custom_inner { l.inner = v; }
+        if let Some(v) = self.custom_outer { l.outer = v; }
+        if let Some(v) = self.custom_opac { l.opac = v; }
+        if let Some(v) = self.custom_dopp { l.dopp = v; }
+        if let Some(v) = self.custom_beam { l.beam = v; }
+        if let Some(v) = self.custom_contr { l.contr = v; }
+        if let Some(v) = self.custom_wind { l.wind = v; }
+        if let Some(v) = self.custom_speed { l.speed = v; }
+        if let Some(v) = self.custom_star { l.star = v; }
         l
     }
 }
