@@ -61,6 +61,8 @@ struct Frame {
     visible: bool,
     /// 壁纸模式（挂 WorkerW，跳过 TOPMOST/窗口移动）
     wallpaper: bool,
+    /// 点击穿透模式（RGN 阴影圆裁剪，黑洞锁定窗口中心）
+    clickthrough: bool,
     /// 拖动冻结：进入拖动时的 t（drift 冻结在该时刻的偏移）
     frozen_t: f32,
     prev_dragging: bool,
@@ -179,7 +181,9 @@ pub fn run() -> Res<()> {
             use windows::Win32::Graphics::Gdi::{
                 CreateEllipticRgn, SetWindowRgn, HRGN,
             };
-            let rgn_r = (rh * 4.5) as i32;
+            // 用户拍板：纯黑阴影内可交互（右键/拖），阴影外（盘/弯曲区）穿透
+            // 阴影视觉半径 ≈ 1.4rh（光子环 1.5rh 起在圆外穿透）
+            let rgn_r = (rh * 1.4) as i32;
             let rgn = CreateEllipticRgn(
                 (w as i32) / 2 - rgn_r,
                 (h as i32) / 2 - rgn_r,
@@ -306,6 +310,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             retry_at: std::time::Instant::now(),
             visible,
             wallpaper,
+            clickthrough,
             frozen_t: 0.0,
             prev_dragging: false,
         };
@@ -704,7 +709,10 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         f.prev_dragging = dragging;
         let drift_t = if dragging { f.frozen_t } else { t };
         let lis = lissa(drift_t * cfg.drift_speed.max(0.05));
-        let drift = (lis.0 * cfg.drift_amp, lis.1 * cfg.drift_amp);
+        // clickthrough（rgn 裁剪）模式：黑洞锁定窗口中心——rgn 固定覆盖
+        // 阴影，漂移会把黑洞移出 rgn 导致"消失"
+        let amp = if f.wallpaper || f.visible { cfg.drift_amp } else if f.clickthrough { 0.0 } else { cfg.drift_amp };
+        let drift = (lis.0 * amp, lis.1 * amp);
         let uox = USER_OFF_X.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let uoy = USER_OFF_Y.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let cx = f.mon_w as f32 * 0.5 + drift.0 + uox;
