@@ -80,13 +80,36 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
         public void Dispose()
         {
-            if (_disposed) return;
+            if (_disposed)
+                return;
             _disposed = true;
-            try { _app.Calculation = _calculation; } catch (Exception ex) { PluginLog.Write($"[excel-state] restore Calculation failed: {ex.Message}"); }
-            try { _app.ScreenUpdating = _screenUpdating; } catch (Exception ex) { PluginLog.Write($"[excel-state] restore ScreenUpdating failed: {ex.Message}"); }
-            try { _app.EnableEvents = _enableEvents; } catch (Exception ex) { PluginLog.Write($"[excel-state] restore EnableEvents failed: {ex.Message}"); }
+            try
+            {
+                _app.Calculation = _calculation;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[excel-state] restore Calculation failed: {ex.Message}");
+            }
+            try
+            {
+                _app.ScreenUpdating = _screenUpdating;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[excel-state] restore ScreenUpdating failed: {ex.Message}");
+            }
+            try
+            {
+                _app.EnableEvents = _enableEvents;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[excel-state] restore EnableEvents failed: {ex.Message}");
+            }
         }
     }
+
     public const int LongTextThreshold = 50;
     public const int MaxLineLength = 50;
     public const int ClickDelayMs = 500;
@@ -226,7 +249,9 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         try
         {
             ribbonXml = GetRibbonXml("RibbonUI.xml");
-            PluginLog.Verbose($"[Ribbon] GetCustomUI called, ribbonId={ribbonId}, len={ribbonXml.Length}, hasThemeMenu={ribbonXml.Contains("ThemeMenu")}");
+            PluginLog.Verbose(
+                $"[Ribbon] GetCustomUI called, ribbonId={ribbonId}, len={ribbonXml.Length}, hasThemeMenu={ribbonXml.Contains("ThemeMenu")}"
+            );
 #if DEBUG
             ribbonXml = ribbonXml.Replace(
                 "<tab id='MainTab' label='NumDesTools' insertBeforeMso='TabHome'>",
@@ -291,7 +316,8 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             "ShowDnaLog" => ShowDnaLogText,
             "ShowAI" => ShowAiText,
             "ShowAIAgent" => AgentText,
-            "ThemeMenu" => $"外观主题：{NumDesTools.UI.ThemeService.ModeLabel(NumDesTools.UI.ThemeService.CurrentMode)}",
+            "ThemeMenu" =>
+                $"外观主题：{NumDesTools.UI.ThemeService.ModeLabel(NumDesTools.UI.ThemeService.CurrentMode)}",
             // 主题菜单子项：当前模式前加 ✓（Excel 环境 getPressed 会导致 ribbon 加载失败，改用 label 打钩）
             "ThemeSystem" => ThemeMenuLabel(NumDesTools.UI.ThemeService.ThemeMode.System),
             "ThemeLight" => ThemeMenuLabel(NumDesTools.UI.ThemeService.ThemeMode.Light),
@@ -584,6 +610,9 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         //新的右键管理器
         _menuManager = new ExcelRightClickMenuManager(App);
         App.SheetBeforeRightClick += OnSheetRightClick;
+        // 选中单元格变化时先按上下文预建右键菜单，BeforeRightClick 触发时菜单通常已经是最新的，
+        // 避免 BeforeRightClick 事件本身"这次改的下次才显示"的时序缺陷（见 ExcelRightClickMenuManager）
+        App.SheetSelectionChange += OnMenuSelectionChange;
 
         //注册Excel事件
         App.WorkbookActivate += ExcelApp_WorkbookActivate;
@@ -630,6 +659,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         App.WorkbookActivate -= ExcelApp_WorkbookActivate;
         App.WorkbookBeforeClose -= ExcelApp_WorkbookBeforeClose;
         App.SheetBeforeRightClick -= OnSheetRightClick;
+        App.SheetSelectionChange -= OnMenuSelectionChange;
 
         //解除快捷键触发，例如： Ctrl+Alt+L
         App.OnKey("^%l");
@@ -640,6 +670,11 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
     private void OnSheetRightClick(object sh, Range target, ref bool cancel)
     {
         _menuManager.UD_RightClickButton(sh, target, ref cancel);
+    }
+
+    private void OnMenuSelectionChange(object sh, Range target)
+    {
+        _menuManager.OnSelectionChange(sh, target);
     }
     #endregion
 }

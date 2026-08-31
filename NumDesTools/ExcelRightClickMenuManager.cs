@@ -1,10 +1,10 @@
 ﻿using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 using Microsoft.Office.Core;
-using CommandBar = Microsoft.Office.Core.CommandBar;
-using NumDesTools.AutoInsert;
 using NumDesTools.Activity;
+using NumDesTools.AutoInsert;
 using NumDesTools.Battle;
+using CommandBar = Microsoft.Office.Core.CommandBar;
 
 namespace NumDesTools;
 
@@ -22,36 +22,80 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
     // 性能统计
     private readonly ConcurrentDictionary<string, long> _performanceStats = new();
 
+    // 强引用住当前挂在菜单上的按钮，防止 .NET GC 在"创建到被点击"这段窗口期把 RCW 收走
+    // 导致 Click 事件派发不到 —— 见 AddSafeButton 里的详细说明。
+    private readonly List<CommandBarButton> _liveButtons = [];
+
+    // 记录"上次实际应用到 CommandBar 上"的按钮集合（含目标是哪个bar），SelectionChange 和
+    // BeforeRightClick 都靠它判断这次要不要真的碰 COM。初始为 null，保证第一次一定重建一次。
+    // 曾试过 cancel=true + 手动 ShowPopup 让重建和弹出严格顺序执行（绕开 BeforeRightClick 里改
+    // CommandBar 不保证赶上"这一次"弹出菜单的时序缺陷），但实测：在 BeforeRightClick 事件内部
+    // 同步调用 ShowPopup 属于在 Excel 自己的事件调用栈里再回调它显示UI，这种嵌套/重入场景下按钮的
+    // Click 事件没能正常派发回来——菜单弹出了但点了不执行，比原问题更严重，已撤回。
+    // 现在改成把重建挪到更早触发的 SheetSelectionChange（选中单元格变化时，通常早于右键），
+    // BeforeRightClick 只在"上下文没变"时什么都不做——菜单在选中时就已经是最新状态，右键时
+    // 不用再碰 CommandBar，从根上避开"这次改的下次才显示"的时序错位，也不涉及手动 ShowPopup。
+    private string? _lastAppliedTagsKey;
+
+    public void OnSelectionChange(object sender, Range target)
+    {
+        try
+        {
+            RebuildIfContextChanged(sender, target, "SelectionChange");
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"右键菜单预建错误(SelectionChange): {ex.Message}");
+        }
+    }
+
     public void UD_RightClickButton(object sender, Range target, ref bool cancel)
     {
         try
         {
-            CommandBar currentBar;
-
-            // 判断选择范围类型
-            var isEntireColumn = target.EntireColumn.Address == target.Address;
-            var isEntireRow = target.EntireRow.Address == target.Address;
-
-            // 获取对应菜单栏
-            currentBar =
-                isEntireColumn ? _excelApp.CommandBars["Column"]
-                : isEntireRow ? _excelApp.CommandBars["Row"]
-                : _excelApp.CommandBars["Cell"];
-
-            // 清理旧按钮
-            CleanExistingButtons(currentBar);
-
-            // 动态生成按钮
-            if (sender is Worksheet sheet)
-            {
-                GenerateDynamicButtons(sheet, currentBar, target);
-            }
+            RebuildIfContextChanged(sender, target, "BeforeRightClick");
         }
         catch (Exception ex)
         {
             PluginLog.Write($"右键菜单初始化错误: {ex.Message}");
             cancel = true;
         }
+    }
+
+    private void RebuildIfContextChanged(object sender, Range target, string source)
+    {
+        var sw = Stopwatch.StartNew();
+
+        // 判断选择范围类型 → 对应菜单栏
+        var isEntireColumn = target.EntireColumn.Address == target.Address;
+        var isEntireRow = target.EntireRow.Address == target.Address;
+        var barKind =
+            isEntireColumn ? "Column"
+            : isEntireRow ? "Row"
+            : "Cell";
+        CommandBar currentBar = _excelApp.CommandBars[barKind];
+
+        if (sender is not Worksheet sheet)
+            return;
+
+        var validConfigs = ComputeValidConfigs(sheet, target);
+        // key带上目标bar种类：右键单元格和右键列/行头分别对应不同的CommandBar对象，
+        // 即使按钮集合刚好一样也不能当"没变"跳过——那个bar可能压根还没被建过。
+        var key = $"{barKind}|{string.Join(",", validConfigs.Select(c => c.Tag))}";
+
+        if (key == _lastAppliedTagsKey)
+        {
+            PluginLog.Verbose($"[右键菜单][{source}] 上下文未变，跳过重建 key={key}");
+            return;
+        }
+
+        PluginLog.Verbose(
+            $"[右键菜单][{source}] 上下文变化，重建 sheet={sheet.Name} target={target.Address} "
+                + $"old={_lastAppliedTagsKey} new={key}"
+        );
+        ApplyButtons(currentBar, validConfigs);
+        _lastAppliedTagsKey = key;
+        PluginLog.Verbose($"[右键菜单][{source}] 重建完成 耗时={sw.ElapsedMilliseconds}ms");
     }
 
     private const string BtnTagPrefix = "NumDesTools_";
@@ -91,13 +135,17 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
                 PluginLog.Verbose($"删除右键菜单旧按钮失败: {ex.Message}");
             }
         }
+        // 旧按钮已经从 CommandBar 上删掉了，强引用也一起放开，允许被 GC 回收
+        _liveButtons.Clear();
     }
 
-    private void GenerateDynamicButtons(Worksheet sheet, CommandBar commandBar, Range target)
+    // 纯计算，不碰 CommandBar：只算出"这次上下文应该显示哪些按钮"，供上层跟"当前菜单上
+    // 已经挂的是不是一样"做比对，一样就不用碰 COM。
+    private List<ButtonConfig> ComputeValidConfigs(Worksheet sheet, Range target)
     {
         var book = sheet.Parent as Workbook;
         if (book == null)
-            return;
+            return [];
 
         var sheetName = sheet.Name;
         var bookName = book.Name;
@@ -109,7 +157,7 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
         var targetValue = target.Value2?.ToString();
         if (!isEntireColumn && !isEntireRow)
             if (string.IsNullOrEmpty(targetValue))
-                return;
+                return [];
         // 按钮配置列表
         var buttonConfigs = new List<ButtonConfig>
         {
@@ -311,7 +359,14 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
             ),
         };
 
-        var validConfigs = buttonConfigs.Where(b => b.Condition).ToList();
+        return buttonConfigs.Where(b => b.Condition).ToList();
+    }
+
+    // 真正碰 CommandBar 的部分：删旧按钮+按 validConfigs 加新按钮+补分隔线。
+    // 只在 validConfigs 的 Tag 集合跟当前菜单上已经挂的不一样时才应该被调用。
+    private void ApplyButtons(CommandBar commandBar, List<ButtonConfig> validConfigs)
+    {
+        CleanExistingButtons(commandBar);
         if (validConfigs.Count == 0)
             return;
 
@@ -348,6 +403,14 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
             if (button == null)
                 return;
 
+            // 挪到 SelectionChange 预建之后，按钮创建到被点击之间可能隔好几秒（原来在
+            // BeforeRightClick 里几乎创建完立刻被点，间隔极短）。button 只是局部变量，方法
+            // 返回后没有任何 .NET 侧的强引用继续持有它，只靠 COM 那边的事件订阅撑着——.NET GC
+            // 可能在这个更长的窗口期把它的 RCW 收走，导致 Click 事件在 COM 层面根本没派发过来
+            // （实测现象：菜单显示正确但点击不执行，日志里连 Click 触发都没记录到）。
+            // 用这份列表强引用住，防止被回收；CleanExistingButtons 时清空，让已删除的旧按钮可回收。
+            _liveButtons.Add(button);
+
             button.Tag = BtnTagPrefix + config.Tag;
             button.Caption = "[策] " + config.Caption;
 
@@ -365,6 +428,7 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
             var buttonTag = config.Tag;
             button.Click += (CommandBarButton btn, ref bool cancel) =>
             {
+                PluginLog.Verbose($"[右键菜单][Click] 触发 tag={buttonTag}");
                 // 防抖检查——只防同一个按钮的连续误触发，不跟其它按钮共享时间戳。
                 var now = DateTime.Now;
                 if (
