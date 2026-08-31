@@ -242,6 +242,8 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         // 所有交互（右键菜单/暂停/预设/退出）挂在托盘图标上
         if !wallpaper {
             create_tray_icon(hwnd);
+            // Ctrl+左键拖动钩子：唯一能移动黑洞的手势，普通点击继续穿透
+            install_ctrl_drag_hook();
         }
 
         // GPU 渲染器
@@ -439,6 +441,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
 
 unsafe fn cleanup(f: &mut Frame) {
     remove_tray_icon(f.hwnd);
+    uninstall_ctrl_drag_hook();
     let _ = ShowWindow(f.hwnd, SW_HIDE);
 }
 
@@ -577,7 +580,8 @@ unsafe fn create_tray_icon(hwnd: HWND) {
     let tip_w: Vec<u16> = tip.encode_utf16().chain(std::iter::once(0)).collect();
     let n = tip_w.len().min(nid.szTip.len());
     nid.szTip[..n].copy_from_slice(&tip_w[..n]);
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    let ok = Shell_NotifyIconW(NIM_ADD, &nid);
+    eprintln!("[lazyblackhole] 托盘图标创建: {}", ok.as_bool());
 }
 
 /// 移除系统托盘图标（退出清理）
@@ -881,6 +885,127 @@ static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 static LAST_AUTO_CX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static LAST_AUTO_CY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// 拖动结束结算：判定跨屏 + 更新 USER_OFF（供 WM_EXITSIZEMOVE 与 Ctrl+拖动钩子共用）
+unsafe fn settle_drag_position(hwnd: HWND) {
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_err() { return; }
+    let ccx = (r.left + r.right) / 2;
+    let ccy = (r.top + r.bottom) / 2;
+    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let cur_h = CURRENT_HMON.load(std::sync::atomic::Ordering::Relaxed);
+    let changed = hmon.0 as isize != cur_h;
+    let mut target: usize = 0;
+    let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
+    unsafe extern "system" fn mon_proc3(
+        h: HMONITOR, _hd: HDC, rect: *mut RECT, lp: LPARAM,
+    ) -> BOOL {
+        let list = &mut *(lp.0 as *mut Vec<(HMONITOR, RECT)>);
+        list.push((h, *rect));
+        true.into()
+    }
+    let _ = EnumDisplayMonitors(
+        None, None, Some(mon_proc3),
+        LPARAM(&mut mons as *mut _ as isize),
+    );
+    for (idx, (hm, _r)) in mons.iter().enumerate() {
+        if hm.0 == hmon.0 { target = idx; break; }
+    }
+    let cur = CURRENT_MON_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+    if changed && target as i32 != cur {
+        let mw = (mons[target].1.right - mons[target].1.left).max(1);
+        let mh = (mons[target].1.bottom - mons[target].1.top).max(1);
+        USER_OFF_X.store(
+            ccx - (mons[target].1.left + mw / 2),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        USER_OFF_Y.store(
+            ccy - (mons[target].1.top + mh / 2),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        WANT_MON_INDEX.store(target as i32, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
+        let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
+        USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
+        USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+// ---- Ctrl+左键拖动钩子：普通点击穿透，仅 Ctrl+左键拖动接管黑洞位置 ----
+static CTRL_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "system" fn ctrl_drag_hook_proc(
+    n_code: i32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    if n_code >= 0 {
+        let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let msg = (wparam.0 & 0xFFFF) as u32;
+        let hwnd_val = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        if hwnd_val != 0 {
+            let hwnd = HWND(hwnd_val as *mut _);
+            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u32 & 0x8000) != 0;
+            match msg {
+                WM_LBUTTONDOWN if ctrl_down => {
+                    // 记录起点：鼠标屏幕坐标 + 窗口当前左上角
+                    let mut r = RECT::default();
+                    if GetWindowRect(hwnd, &mut r).is_ok() {
+                        DRAG_SX.store(ms.pt.x, std::sync::atomic::Ordering::Relaxed);
+                        DRAG_SY.store(ms.pt.y, std::sync::atomic::Ordering::Relaxed);
+                        DRAG_OX.store(r.left, std::sync::atomic::Ordering::Relaxed);
+                        DRAG_OY.store(r.top, std::sync::atomic::Ordering::Relaxed);
+                        CTRL_DRAGGING.store(true, std::sync::atomic::Ordering::Relaxed);
+                        DRAGGING.store(true, std::sync::atomic::Ordering::Relaxed); // 冻结漂移
+                    }
+                    return LRESULT(1); // 吞掉，避免落到下层窗口触发选中/拖拽
+                }
+                WM_MOUSEMOVE if CTRL_DRAGGING.load(std::sync::atomic::Ordering::Relaxed) => {
+                    let dx = ms.pt.x - DRAG_SX.load(std::sync::atomic::Ordering::Relaxed);
+                    let dy = ms.pt.y - DRAG_SY.load(std::sync::atomic::Ordering::Relaxed);
+                    let nx = DRAG_OX.load(std::sync::atomic::Ordering::Relaxed) + dx;
+                    let ny = DRAG_OY.load(std::sync::atomic::Ordering::Relaxed) + dy;
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0,
+                        SWP_NOSIZE | SWP_NOACTIVATE);
+                    return LRESULT(1);
+                }
+                WM_LBUTTONUP if CTRL_DRAGGING.load(std::sync::atomic::Ordering::Relaxed) => {
+                    CTRL_DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    settle_drag_position(hwnd);
+                    return LRESULT(1);
+                }
+                _ => {}
+            }
+        }
+    }
+    CallNextHookEx(None, n_code, wparam, lparam)
+}
+
+/// 安装全局低级鼠标钩子（Ctrl+左键拖动黑洞）
+unsafe fn install_ctrl_drag_hook() {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_MOUSE_LL};
+    let hmod = GetModuleHandleW(None).unwrap_or_default();
+    let hinst = HINSTANCE(hmod.0);
+    if let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(ctrl_drag_hook_proc), hinst, 0) {
+        HOOK_HANDLE.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("[lazyblackhole] Ctrl+左键拖动钩子已安装");
+    } else {
+        eprintln!("[lazyblackhole] 拖动钩子安装失败");
+    }
+}
+
+/// 卸载钩子（退出清理）
+unsafe fn uninstall_ctrl_drag_hook() {
+    use windows::Win32::UI::WindowsAndMessaging::{UnhookWindowsHookEx, HHOOK};
+    let h = HOOK_HANDLE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -919,57 +1044,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_EXITSIZEMOVE => {
             DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
-            // 结算用户拖动偏移 + 跨屏检测
-            let mut r = RECT::default();
-            if GetWindowRect(hwnd, &mut r).is_ok() {
-                let ccx = (r.left + r.right) / 2;
-                let ccy = (r.top + r.bottom) / 2;
-                // 用 MonitorFromWindow 判定窗口所在屏（虚拟显示器坐标重叠时
-                // rect 包含判定不可靠；此 API 按最大相交面积返回）
-                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let cur_h = CURRENT_HMON.load(std::sync::atomic::Ordering::Relaxed);
-                let changed = hmon.0 as isize != cur_h;
-                let mut target: usize = 0;
-                let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
-                unsafe extern "system" fn mon_proc2(
-                    h: HMONITOR, _hd: HDC, rect: *mut RECT, lp: LPARAM,
-                ) -> BOOL {
-                    let list = &mut *(lp.0 as *mut Vec<(HMONITOR, RECT)>);
-                    list.push((h, *rect));
-                    true.into()
-                }
-                let _ = EnumDisplayMonitors(
-                    None, None, Some(mon_proc2),
-                    LPARAM(&mut mons as *mut _ as isize),
-                );
-                for (idx, (hm, _r)) in mons.iter().enumerate() {
-                    if hm.0 == hmon.0 { target = idx; break; }
-                }
-                let cur = CURRENT_MON_INDEX.load(std::sync::atomic::Ordering::Relaxed);
-                if changed && target as i32 != cur {
-                    // 跨屏：USER_OFF 重设为「窗口中心 - 新屏中心」，
-                    // 请求渲染线程重建捕获链
-                    let mw = (mons[target].1.right - mons[target].1.left).max(1);
-                    let mh = (mons[target].1.bottom - mons[target].1.top).max(1);
-                    USER_OFF_X.store(
-                        ccx - (mons[target].1.left + mw / 2),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    USER_OFF_Y.store(
-                        ccy - (mons[target].1.top + mh / 2),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    WANT_MON_INDEX.store(
-                        target as i32,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                } else {
-                    let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
-                    let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
-                    USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
-                    USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
+            settle_drag_position(hwnd);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
