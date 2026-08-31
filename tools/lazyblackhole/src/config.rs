@@ -100,7 +100,7 @@ impl Default for Config {
             monitor: None,
             preset: "Gargantua".into(),
             hole_radius: 0.02,
-            fps: 30,
+            fps: 120,
             drift_speed: 1.0,
             work_area: 0.0,
             drift_amp: 120.0,

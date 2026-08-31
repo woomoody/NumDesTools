@@ -717,6 +717,6 @@ pub unsafe fn dump_scene_ppm(&self, path: &str) {
         }
         let _ = self
             .swapchain
-            .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)); // vsync
+            .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)); // 立即呈现（120fps 低延迟；撕裂由弯曲内容瞬时性掩盖）
     }
 }

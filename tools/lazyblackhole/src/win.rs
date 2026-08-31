@@ -18,8 +18,9 @@ use windows::{
     Win32::Foundation::*,
     Win32::Graphics::Direct3D11::ID3D11Texture2D,
     Win32::Graphics::Gdi::{
+        MONITOR_DEFAULTTONEAREST,
         BitBlt, CreateCompatibleDC, CreateDIBSection, CreateEllipticRgn, DeleteDC, DeleteObject,
-        EnumDisplayMonitors, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
+        EnumDisplayMonitors, GetDC, MonitorFromWindow, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, SRCCOPY,
     },
     Win32::System::LibraryLoader::*,
@@ -49,6 +50,9 @@ struct Frame {
     win_y: i32,
     mon_w: i32,
     mon_h: i32,
+    /// 所属显示器原点（跨屏切换时更新）
+    mon_x: i32,
+    mon_y: i32,
     /// 捕获重建冷却
     retry_at: std::time::Instant,
     /// visible 模式（掩码防自反馈，替代 WDA）
@@ -71,6 +75,7 @@ pub fn run() -> Res<()> {
         }
     }
     cfg.monitor = Some(monitor_index);
+    CURRENT_MON_INDEX.store(monitor_index as i32, std::sync::atomic::Ordering::Relaxed);
     // --visible：WDA 排除关闭 + 启动快照掩码防自反馈 → 黑洞对远程桌面/截屏可见
     let visible = args.iter().any(|a| a == "--visible");
 
@@ -180,6 +185,10 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         let _ = RegisterHotKey(hwnd, HOTKEY_QUIT, HOT_KEY_MODIFIERS(0x2 | 0x1), 0x42u32); // 0x42 = B
         let _ = hotkey_ok;
 
+        CURRENT_HMON.store(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
             hwnd,
@@ -247,6 +256,8 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             win_y: init_y,
             mon_w: mon_w as i32,
             mon_h: mon_h as i32,
+            mon_x,
+            mon_y,
             retry_at: std::time::Instant::now(),
             visible,
             frozen_t: 0.0,
@@ -298,9 +309,19 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                 return Ok(());
             }
 
+            // 跨屏请求处理（wnd_proc 拖动结束时发出）
+            let want = WANT_MON_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+            if want >= 0 {
+                WANT_MON_INDEX.store(-1, std::sync::atomic::Ordering::Relaxed);
+                CURRENT_MON_INDEX.store(want, std::sync::atomic::Ordering::Relaxed);
+                if let Err(e) = frame.switch_monitor(want as usize) {
+                    eprintln!("[lazyblackhole] 跨屏切换失败: {e}");
+                }
+            }
             if last_commit.elapsed() >= frame_dur {
                 let t = start.elapsed().as_secs_f32();
-                if let Err(e) = render_one(&mut frame, &cfg, t, mon_x, mon_y) {
+                let (rmx, rmy) = (frame.mon_x, frame.mon_y);
+                if let Err(e) = render_one(&mut frame, &cfg, t, rmx, rmy) {
                     eprintln!("[lazyblackhole] 帧失败: {e}");
                 }
                 last_commit = std::time::Instant::now();
@@ -360,6 +381,60 @@ fn lissa(t: f32) -> (f32, f32) {
         0.75 * (t * 0.37).sin() + 0.25 * (t * 0.83 + 1.0).sin(),
         0.70 * (t * 0.54 + 2.1).sin() + 0.30 * (t * 1.07).sin(),
     )
+}
+
+
+impl Frame {
+    /// 跨屏切换：重建捕获链 + 更新显示器基准（拖动窗口到另一块屏后调用）
+    fn switch_monitor(&mut self, new_idx: usize) -> Res<()> {
+        unsafe {
+            // 枚举目标屏（带 HMONITOR）
+            unsafe extern "system" fn mon_proc(
+                h: HMONITOR, _hd: HDC, rect: *mut RECT, lp: LPARAM,
+            ) -> BOOL {
+                let list = &mut *(lp.0 as *mut Vec<(HMONITOR, RECT)>);
+                list.push((h, *rect));
+                true.into()
+            }
+            let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
+            let _ = EnumDisplayMonitors(
+                None, None, Some(mon_proc),
+                LPARAM(&mut mons as *mut _ as isize),
+            );
+            let (hmon, m) = mons.get(new_idx).copied().ok_or("目标显示器不存在")?;
+            CURRENT_HMON.store(hmon.0 as isize, std::sync::atomic::Ordering::Relaxed);
+            let nmx = m.left;
+            let nmy = m.top;
+            let nmw = (m.right - m.left).max(1) as usize;
+            let nmh = (m.bottom - m.top).max(1) as usize;
+
+            // 重建捕获器 + live_tex
+            let cap = DxgiCapture::new(&self.gpu.device, new_idx, nmw as u32, nmh as u32)
+                .map_err(|e| eprintln!("[lazyblackhole] 切屏重建捕获失败: {e}")).ok();
+            let live_tex = cap.as_ref().map(|_| {
+                self.gpu.create_texture(nmw as u32, nmh as u32)
+                    .expect("切屏创建捕获纹理失败")
+            });
+            if let Some(tex) = &live_tex {
+                let snap = take_initial_snapshot(nmx, nmy, nmw, nmh);
+                self.gpu.upload_texture(tex, &snap, nmw as u32, nmh as u32);
+            }
+            self.gpu.set_capture_source(live_tex.clone());
+            self.capture = cap;
+            self.live_tex = live_tex;
+            self.cap_w = nmw as u32;
+            self.cap_h = nmh as u32;
+            self.mon_x = nmx;
+            self.mon_y = nmy;
+            self.mon_w = nmw as i32;
+            self.mon_h = nmh as i32;
+            self.win_x = 0;
+            self.win_y = 0;
+            self.retry_at = std::time::Instant::now();
+            eprintln!("[lazyblackhole] 已切换到显示器 {new_idx}: {nmw}x{nmh} @({nmx},{nmy})");
+            Ok(())
+        }
+    }
 }
 
 /// 单帧：捕获新帧 → 更新 uniform（含窗口屏幕偏移）→ GPU draw → Present
@@ -521,6 +596,10 @@ static DRAG_SX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new
 static DRAG_SY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static DRAG_OX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static DRAG_OY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+// 跨屏拖动：请求切换捕获显示器（-1=无请求；>=0=目标显示器索引）
+static WANT_MON_INDEX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static CURRENT_MON_INDEX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static CURRENT_HMON: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 用户拖动累积偏移（显示器像素，wnd_proc 拖动结束时结算）
 static USER_OFF_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -551,15 +630,56 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_EXITSIZEMOVE => {
             DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
-            // 结算用户拖动偏移 = 实际窗口中心 - 自动应然中心
+            // 结算用户拖动偏移 + 跨屏检测
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r).is_ok() {
-                let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
-                let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
                 let ccx = (r.left + r.right) / 2;
                 let ccy = (r.top + r.bottom) / 2;
-                USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
-                USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
+                // 用 MonitorFromWindow 判定窗口所在屏（虚拟显示器坐标重叠时
+                // rect 包含判定不可靠；此 API 按最大相交面积返回）
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let cur_h = CURRENT_HMON.load(std::sync::atomic::Ordering::Relaxed);
+                let changed = hmon.0 as isize != cur_h;
+                let mut target: usize = 0;
+                let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
+                unsafe extern "system" fn mon_proc2(
+                    h: HMONITOR, _hd: HDC, rect: *mut RECT, lp: LPARAM,
+                ) -> BOOL {
+                    let list = &mut *(lp.0 as *mut Vec<(HMONITOR, RECT)>);
+                    list.push((h, *rect));
+                    true.into()
+                }
+                let _ = EnumDisplayMonitors(
+                    None, None, Some(mon_proc2),
+                    LPARAM(&mut mons as *mut _ as isize),
+                );
+                for (idx, (hm, _r)) in mons.iter().enumerate() {
+                    if hm.0 == hmon.0 { target = idx; break; }
+                }
+                let cur = CURRENT_MON_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+                if changed && target as i32 != cur {
+                    // 跨屏：USER_OFF 重设为「窗口中心 - 新屏中心」，
+                    // 请求渲染线程重建捕获链
+                    let mw = (mons[target].1.right - mons[target].1.left).max(1);
+                    let mh = (mons[target].1.bottom - mons[target].1.top).max(1);
+                    USER_OFF_X.store(
+                        ccx - (mons[target].1.left + mw / 2),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    USER_OFF_Y.store(
+                        ccy - (mons[target].1.top + mh / 2),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    WANT_MON_INDEX.store(
+                        target as i32,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                } else {
+                    let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
+                    let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
+                    USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
+                    USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             LRESULT(0)
         }

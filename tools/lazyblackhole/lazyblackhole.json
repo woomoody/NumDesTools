@@ -1,7 +1,7 @@
 {
   "preset": "Gargantua",
   "hole_radius": 0.03,
-  "fps": 30,
+  "fps": 120,
   "drift_speed": 1.0,
   "drift_amp": 60.0,
   "center_y_ratio": 0.08,
