@@ -113,7 +113,8 @@ pub fn run() -> Res<()> {
         // 窗口边长：覆盖弯曲衰减窗（7rh）的 2.5 倍——RGN 圆边处弯曲已衰减到
         // exp(-(2.5)^2)≈0.2%，与窗外原样桌面无可感知跳变（参考是全屏窗无边）
         let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        let win_r = ((rh * 7.0 * 2.5) as usize).max(120);
+        // win_r 是窗口**边长**（非半径）：边长 = 2 * 2.5 * 7rh
+        let win_r = ((rh * 7.0 * 5.0) as usize).max(240);
         let w = win_r.min(mon_w);
         let h = win_r.min(mon_h);
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
@@ -140,6 +141,30 @@ pub fn run() -> Res<()> {
         // 圆形区域：内切椭圆（相对窗口客户区）
         let rgn = CreateEllipticRgn(0, 0, w as i32, h as i32);
         SetWindowRgn(hwnd, rgn, true);
+
+        // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
+        // 就是黑洞外围那条 5px 亮灰"分界线"）
+        {
+            use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR};
+            let none_color: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &none_color as *const u32 as *mut core::ffi::c_void,
+                4,
+            );
+            // 同时关闭 Win11 圆角（RGN 已是圆，圆角叠加会二次裁剪）
+            const DWMWA_WINDOW_CORNER_PREFERENCE: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE =
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33);
+            const DWMWCP_DONOTROUND: u32 = 1;
+            let pref: u32 = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const u32 as *mut core::ffi::c_void,
+                4,
+            );
+        }
 
         // visible 模式：窗口显示**前**拍干净桌面快照（掩码用，防自反馈）
         let vis_snapshot: Vec<u8> = if visible {
