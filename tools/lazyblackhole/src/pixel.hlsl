@@ -163,7 +163,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float Z0   = max(14.0, rout + 5.0);
 
     // far-field early-out：远离弯曲窗的像素直接透传桌面（性能：全屏大部分像素）
-    if (b >= bmax && window < 0.05) {
+    if (b >= bmax && window < 0.003) {
         return float4(snapshot.Sample(samp, uv).rgb, 1.0);
     }
 
@@ -175,7 +175,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                    * window * shield;
         float2 dir  = p / max(plen, 1e-5);
         float3 term;
-        float ab = 0.035 * smoothstep(1.0, 2.0, b / bmax);
+        float ab = 0.035 * smoothstep(1.0, 2.0, b / bmax) * window; // ×window：色差随衰减窗收敛（防 early-out 圆处彩边跳变）
         [unroll]
         for (int i = 0; i < 3; i++) {
             float k   = 1.0 + (float(i) - 1.0) * ab;
