@@ -143,7 +143,9 @@ pub fn run() -> Res<()> {
             // 挂壁：窗口 = 整个显示器，普通 popup（不 TOPMOST——要垫底）
             (mon_x, mon_y, mon_w as i32, mon_h as i32, WS_EX_TOOLWINDOW, WS_POPUP)
         } else {
-            (init_x, init_y, w as i32, h as i32, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP)
+            (init_x, init_y, w as i32, h as i32,
+             WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+             WS_POPUP)
         };
         let hwnd = CreateWindowExW(
             ex_style,
@@ -173,24 +175,12 @@ pub fn run() -> Res<()> {
         // （这才是"整圆细线"的来源），矩形边无此问题
 
         if clickthrough {
-            // RGN 穿透：窗口裁剪成黑洞视觉圆（4.5rh，阴影+盘+弯曲核心完整）。
-            // 圆外不属于窗口 → 系统级真穿透；圆内可拖动/右键菜单。
-            // rgn 边不可见（DWMWA_BORDER_COLOR=NONE 已关 DWM 描边）。
-            use windows::Win32::Graphics::Gdi::{
-                CreateEllipticRgn, SetWindowRgn, HRGN,
-            };
-            // 内接圆 rgn（半径=7rh=弯曲完全衰减半径）：圆边处弯曲已为 0，
-            // 圆内外内容连续（只有捕获延迟回声，无弯曲切断硬边）；
-            // 四角穿透（21.5% 窗口面积）。这是"不切断弯曲"的最大穿透区。
-            let rgn_r = (w as i32).min(h as i32) / 2;
-            let rgn = CreateEllipticRgn(
-                (w as i32) / 2 - rgn_r,
-                (h as i32) / 2 - rgn_r,
-                (w as i32) / 2 + rgn_r,
-                (h as i32) / 2 + rgn_r,
-            );
-            let _ = SetWindowRgn(hwnd, HRGN(rgn.0), true);
-            eprintln!("[lazyblackhole] clickthrough 模式：内接圆 rgn 半径 {rgn_r}px（弯曲0边界+四角穿透）");
+            // GL 参考配方：TRANSPARENT 创建时带上（此时窗口隐藏无影响）；
+            // 渲染首帧完成后再加 LAYERED + SLWA(255)——layered+TRANSPARENT
+            // 组合=整窗鼠标穿透；SLWA 路径下窗口的 GDI 绘制内容正常合成
+            // （D3D swapchain present 不走 layered 重定向，所以 clickthrough
+            //   的呈现改为 readback + SetDIBitsToDevice，见 render_one）
+            eprintln!("[lazyblackhole] clickthrough 模式：GL 配方（TRANSPARENT+LAYERED+SLWA+GDI 呈现）");
         }
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
@@ -431,6 +421,9 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                     eprintln!("[lazyblackhole] 帧失败: {e}");
                 }
                 last_commit = std::time::Instant::now();
+                // 首帧渲染完成后再启用 layered（GL 参考顺序：先渲染后分层，
+                // 避免 SLWA 自动显示未渲染的空窗口）
+                // (纯净测试：不加 layered，只靠 WM_NCHITTEST=HTTRANSPARENT)
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -538,7 +531,21 @@ impl Frame {
             self.win_x = 0;
             self.win_y = 0;
             self.retry_at = std::time::Instant::now();
-            eprintln!("[lazyblackhole] 已切换到显示器 {new_idx}: {nmw}x{nmh} @({nmx},{nmy})");
+            // 按新屏 mon_h 重算窗口尺寸与 rgn（rh 依赖 mon_h）
+            let new_rh = crate::config::Config::load().hole_radius * nmh as f32;
+            let new_w = (((new_rh * 14.0) as usize).min(nmw).min(nmh).max(160)) as i32;
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, new_w, new_w,
+                SWP_NOMOVE | SWP_NOACTIVATE);
+            // clickthrough 模式用 layered+transparent 整窗穿透，不再需要 rgn
+            // 裁剪（rgn 会切断窗口边缘的弯曲效果）；仅普通模式保留圆形命中区
+            if !self.clickthrough {
+                use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, SetWindowRgn, HRGN};
+                let rgn = CreateEllipticRgn(0, 0, new_w, new_w);
+                let _ = SetWindowRgn(self.hwnd, HRGN(rgn.0), true);
+            }
+            self.w = new_w as usize;
+            self.h = new_w as usize;
+            eprintln!("[lazyblackhole] 已切换到显示器 {new_idx}: {nmw}x{nmh} @({nmx},{nmy}) 窗口={new_w}px clickthrough={}", self.clickthrough);
             Ok(())
         }
     }
@@ -717,7 +724,8 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         // 窗口跟随黑洞中心（拖动落点也结算到 cx/cy → 窗口跟着走）
         let nx = mon_x + cx as i32 - (f.w as i32) / 2;
         let ny = mon_y + cy as i32 - (f.h as i32) / 2;
-        if !f.wallpaper {
+        // 拖动中不拉窗口（否则与用户拖动拉锯，跨屏拖动会被拉回原屏）
+        if !f.wallpaper && !dragging {
             let _ = SetWindowPos(f.hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
         f.win_x = nx - mon_x;
@@ -745,9 +753,8 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
                 [0.0, 0.0, ss, 0.0]
             },
         };
+        // 纯净测试：正常 Present，不用 GDI 呈现
         f.gpu.draw_frame(&u);
-        // ULW 路线废弃（layered alpha 同时控制显示与命中——无法两全），
-        // 穿透由 WH_MOUSE_LL 钩子转发实现
         Ok(())
     }
 }
@@ -824,32 +831,17 @@ unsafe extern "system" fn mouse_hook_proc(
 
 #[allow(dead_code)]
 fn ulw_present(f: &mut Frame) -> Res<()> {
+    // GL 配方呈现：readback 位图 → SetDIBitsToDevice 画到 layered 窗口。
+    // （窗口已带 LAYERED+SLWA(255)+TRANSPARENT：DWM 按 alpha=255 合成显示，
+    //   WS_EX_TRANSPARENT 让鼠标整窗穿透）
     use windows::Win32::Graphics::Gdi::{
-        GetDC, ReleaseDC, CreateCompatibleDC, DeleteDC, CreateCompatibleBitmap,
-        SelectObject, DeleteObject, BLENDFUNCTION, AC_SRC_OVER, HDC,
+        GetDC, ReleaseDC, SetDIBitsToDevice, DIB_RGB_COLORS,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
     unsafe {
         let (data, pitch) = f.gpu.readback_frame()?;
         let w = f.gpu.width as i32;
         let h = f.gpu.height as i32;
-        let hdc_screen = GetDC(None);
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
-        // 位图（BGRA premultiplied；shader alpha=1 → 直接可用）
-        let hbmp = CreateCompatibleBitmap(hdc_screen, w, h);
-        let old = SelectObject(hdc_mem, hbmp);
-        // 行序拷贝（注意 pitch 可能 > w*4）
-        let mut dst = data.clone();
-        // DIB 需要 top-down：直接按行拷（GetDIBits/SetDIBits 用 bottom-up 但
-        // UpdateLayeredWindow 的 pblend+ppoint 走位图原方向；稳妥：SetDIBitsToDevice
-        // 反而复杂——直接逐行 copy 处理 pitch）
-        for y in 0..h as usize {
-            let src_off = y * pitch as usize;
-            let dst_off = y * (w as usize) * 4;
-            dst[dst_off..dst_off + (w as usize) * 4]
-                .copy_from_slice(&data[src_off..src_off + (w as usize) * 4]);
-        }
-        // 把像素 SetDIBits 到 hbmp（BGRA）
+        let hdc = GetDC(f.hwnd);
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -861,37 +853,20 @@ fn ulw_present(f: &mut Frame) -> Res<()> {
             },
             ..Default::default()
         };
-        let _ = windows::Win32::Graphics::Gdi::SetDIBits(
-            hdc_mem, hbmp, 0, h as u32,
-            dst.as_ptr() as *const _,
-            &bi,
-            windows::Win32::Graphics::Gdi::DIB_RGB_COLORS,
-        );
-        SelectObject(hdc_mem, old);
-        let mut blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: 1, // AC_SRC_ALPHA
-        };
-        let pt = windows::Win32::Foundation::POINT { x: f.mon_x + f.win_x, y: f.mon_y + f.win_y };
-        let size = windows::Win32::Foundation::SIZE { cx: w, cy: h };
-        if let Err(e) = UpdateLayeredWindow(
-            f.hwnd,
-            hdc_screen,
-            Some(&pt),
-            Some(&size),
-            hdc_mem,
-            None,
-            windows::Win32::Foundation::COLORREF(0),
-            Some(&mut blend),
-            ULW_ALPHA,
-        ) {
-            eprintln!("[lazyblackhole] ULW 失败: {e}");
+        // pitch 对齐行拷贝到紧凑 buffer
+        let mut tight = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            let src = y * pitch as usize;
+            let dst = y * (w as usize) * 4;
+            tight[dst..dst + (w as usize) * 4]
+                .copy_from_slice(&data[src..src + (w as usize) * 4]);
         }
-        DeleteObject(windows::Win32::Graphics::Gdi::HBITMAP(hbmp.0));
-        let _ = DeleteDC(hdc_mem);
-        let _ = ReleaseDC(None, hdc_screen);
+        SetDIBitsToDevice(
+            hdc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32,
+            tight.as_ptr() as *const _,
+            &bi, DIB_RGB_COLORS,
+        );
+        ReleaseDC(f.hwnd, hdc);
         Ok(())
     }
 }
@@ -1043,9 +1018,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_NCHITTEST => {
-            // 方窗：整窗可拖（拖窗口 = 拖黑洞）；窗口只占屏幕一角，不挡操作
-            LRESULT(HTCAPTION as isize)
+            // 参考项目完整配方：仅 HTTRANSPARENT 不够，必须配合下面几个
+            // case 一起阻止窗口被激活/抢前台，否则点击会让本窗口成为
+            // 前台窗口而不是穿透给下层
+            LRESULT(HTTRANSPARENT as isize)
         }
+        WM_NCACTIVATE => LRESULT(0),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
+        WM_NCCALCSIZE => LRESULT(0),
+        WM_ERASEBKGND => LRESULT(1),
         // 拖动开始/结束：冻结/恢复自动漂移
         WM_ENTERSIZEMOVE => {
             DRAGGING.store(true, std::sync::atomic::Ordering::Relaxed);

@@ -623,6 +623,12 @@ pub unsafe fn dump_scene_ppm(&self, path: &str) {
 
     /// 渲染一帧并 Present
     pub unsafe fn draw_frame(&mut self, u: &Uniforms) {
+        self.draw_frame_ex(u, true)
+    }
+
+    /// present=false：跳过 swapchain Present（clickthrough 用 GDI 呈现，
+    /// 需要在 Present 之前 readback，否则 DISCARD 模型下内容不可靠）
+    pub unsafe fn draw_frame_ex(&mut self, u: &Uniforms, present: bool) {
         let ctx = &self.context;
         // pass0: 主渲染 → scene RT（HDR 内容在此，供 bloom 提取）
         ctx.OMSetRenderTargets(Some(&[Some(if std::env::args().any(|a| a == "--bloom3p") { self.scene_rtv.clone() } else { self.rtv.clone() })]), None);
@@ -756,8 +762,10 @@ pub unsafe fn dump_scene_ppm(&self, path: &str) {
                 self.dump_frame_ppm("lbh_dump.ppm");
             }
         }
-        let _ = self
-            .swapchain
-            .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)); // 立即呈现（120fps 低延迟；撕裂由弯曲内容瞬时性掩盖）
+        if present {
+            let _ = self
+                .swapchain
+                .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)); // 立即呈现（120fps 低延迟；撕裂由弯曲内容瞬时性掩盖）
+        }
     }
 }
