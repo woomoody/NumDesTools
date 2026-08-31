@@ -924,10 +924,18 @@ unsafe fn settle_drag_position(hwnd: HWND) {
         );
         WANT_MON_INDEX.store(target as i32, std::sync::atomic::Ordering::Relaxed);
     } else {
+        // ccx/ccy 是绝对屏幕坐标，LAST_AUTO_CX/CY 是显示器内相对坐标
+        // （render_one 里 cx = mon_w*0.5 + drift + uox，不含 mon_x）——
+        // 必须先减掉当前显示器原点才能与 acx/acy 对齐，否则副屏
+        // （mon_x!=0）会把整个显示器原点值错误地叠加进 USER_OFF，
+        // 导致下一帧窗口跳到离谱的位置
+        let (mon_ox, mon_oy) = (mons[target].1.left, mons[target].1.top);
+        let ccx_rel = ccx - mon_ox;
+        let ccy_rel = ccy - mon_oy;
         let acx = LAST_AUTO_CX.load(std::sync::atomic::Ordering::Relaxed);
         let acy = LAST_AUTO_CY.load(std::sync::atomic::Ordering::Relaxed);
-        USER_OFF_X.fetch_add(ccx - acx, std::sync::atomic::Ordering::Relaxed);
-        USER_OFF_Y.fetch_add(ccy - acy, std::sync::atomic::Ordering::Relaxed);
+        USER_OFF_X.fetch_add(ccx_rel - acx, std::sync::atomic::Ordering::Relaxed);
+        USER_OFF_Y.fetch_add(ccy_rel - acy, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
