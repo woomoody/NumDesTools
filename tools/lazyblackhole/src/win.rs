@@ -86,9 +86,9 @@ pub fn run() -> Res<()> {
     // 位于所有窗口/图标之下：机制上无"窗口边"（内容在壁纸之上直接合成），
     // 但会被普通窗口盖住。退出走 Ctrl+Alt+B。
     let wallpaper = args.iter().any(|a| a == "--wallpaper");
-    // --clickthrough：窗口完全鼠标穿透（WS_EX_LAYERED+TRANSPARENT），
-    // 交互走托盘图标
-    let clickthrough = args.iter().any(|a| a == "--clickthrough");
+    // 点击穿透（默认开启，--no-clickthrough 关闭）：RGN 核心圆
+    // 圆外穿透/圆内可拖可右键
+    let clickthrough = !args.iter().any(|a| a == "--no-clickthrough") && cfg.clickthrough;
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;

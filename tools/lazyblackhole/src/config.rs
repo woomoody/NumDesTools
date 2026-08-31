@@ -95,6 +95,9 @@ pub struct Config {
     /// 窗口大小倍率（窗口边长 = 14rh × win_scale，默认 1.0）
     #[serde(default = "default_win_scale")]
     pub win_scale: f32,
+    /// 点击穿透（RGN 核心圆：圆外穿透/圆内可拖可右键），默认开启
+    #[serde(default = "default_true")]
+    pub clickthrough: bool,
     // ---- 设置面板/自定义方案（serde 序列化到 json）----
     pub custom_name: Option<String>,
     pub custom_look: Option<DiskLook>,
@@ -114,6 +117,10 @@ fn default_win_scale() -> f32 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -131,6 +138,7 @@ impl Default for Config {
             expo: None,
             lens_depth: 13.0,
             win_scale: 1.0,
+            clickthrough: true,
             custom_name: None,
             custom_look: None,
             custom_roll: None,
