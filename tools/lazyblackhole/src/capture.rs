@@ -67,7 +67,9 @@ impl DxgiCapture {
 
     /// 尝试获取一帧最新桌面并拷入 target（GPU-GPU CopyResource）。
     /// 返回 true = 有新帧；false = 无新帧或丢失（target 保持上一帧内容）。
-    pub unsafe fn acquire(&mut self, ctx: &ID3D11DeviceContext, target: &ID3D11Texture2D) -> bool {
+    /// timeout_ms: 0=非阻塞轮询；>0=阻塞等待新帧最多这么久（低延迟模式：
+    /// 桌面合成后立即返回，省掉轮询间隔的平均 ~8ms 捕获延迟）
+    pub unsafe fn acquire(&mut self, ctx: &ID3D11DeviceContext, target: &ID3D11Texture2D, timeout_ms: u32) -> bool {
         if self.lost {
             return false;
         }
@@ -75,7 +77,7 @@ impl DxgiCapture {
         let mut resource: Option<IDXGIResource> = None;
         match self
             .duplication
-            .AcquireNextFrame(0, &mut info, &mut resource)
+            .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
         {
             Ok(()) => {
                 let mut got = false;

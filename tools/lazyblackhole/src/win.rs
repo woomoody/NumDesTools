@@ -384,7 +384,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                 }
                 last_commit = std::time::Instant::now();
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     }
@@ -552,7 +552,7 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
                 f.retry_at = std::time::Instant::now();
             }
             let ctx = &f.gpu.context;
-            let _got = cap.acquire(ctx, tex);
+            let _got = cap.acquire(ctx, tex, 8); // 阻塞等待新帧 ≤8ms（低延迟捕获）
 
             if std::env::args().any(|a| a == "--dumplive") {
                 static LN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
