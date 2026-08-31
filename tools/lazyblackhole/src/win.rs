@@ -23,7 +23,7 @@ use windows::{
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, SRCCOPY,
     },
     Win32::System::LibraryLoader::*,
-    Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
+    Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, ReleaseCapture, SetCapture, HOT_KEY_MODIFIERS},
     Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, *},
 };
 
@@ -110,20 +110,19 @@ pub fn run() -> Res<()> {
         let mon_w = (mon.right - mon.left).max(1) as usize;
         let mon_h = (mon.bottom - mon.top).max(1) as usize;
 
-        // 窗口边长：覆盖弯曲衰减窗（7rh）的 2.5 倍——RGN 圆边处弯曲已衰减到
-        // exp(-(2.5)^2)≈0.2%，与窗外原样桌面无可感知跳变（参考是全屏窗无边）
+        // 方形小窗：边长 = 14rh（半径 7rh = 完整弯曲衰减窗，窗边处弯曲残余
+        // exp(-7.84)≈0.04% → 内容与原样桌面逐像素一致，无边可见）。
+        // 全分辨率 1:1 渲染（无拉伸糊化）；整窗可拖动；不挡屏幕其余区域。
         let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        // win_r 是窗口**边长**（非半径）：边长 = 2 * 2.5 * 7rh
-        let win_r = ((rh * 7.0 * 5.0) as usize).max(240);
-        let w = win_r.min(mon_w);
-        let h = win_r.min(mon_h);
+        let w = ((rh * 14.0) as usize).min(mon_w).min(mon_h);
+        let h = w;
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
         let init_y = mon_y + ((mon_h - h) / 2) as i32;
 
         // 注意：不要加 WS_EX_TRANSPARENT —— 实测它会破坏 DWM 对 DX swapchain
         // 内容的合成（窗口显示为纯黑 backbuffer），鼠标穿透改由 RGN 圆外区域保证
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class_name,
             w!("lazyblackhole"),
             WS_POPUP,
@@ -138,9 +137,9 @@ pub fn run() -> Res<()> {
         )
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-        // 圆形区域：内切椭圆（相对窗口客户区）
-        let rgn = CreateEllipticRgn(0, 0, w as i32, h as i32);
-        SetWindowRgn(hwnd, rgn, true);
+        // 不用 RGN：方形窗口四边处弯曲已衰减到 0.2%（内容=原样桌面），
+        // 窗口边不可见；RGN 圆边的 DWM AA 混合在动态桌面上会产生 1 帧延迟感
+        // （这才是"整圆细线"的来源），矩形边无此问题
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
         // 就是黑洞外围那条 5px 亮灰"分界线"）
@@ -175,7 +174,10 @@ pub fn run() -> Res<()> {
 
         // ESC 全局热键（穿透窗口收不到键盘）；失败不致命——右键窗口仍可退出
         const HOTKEY_ESC: i32 = 1;
+const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         let hotkey_ok = RegisterHotKey(hwnd, HOTKEY_ESC, HOT_KEY_MODIFIERS(0), 0x1Bu32).is_ok();
+        // Ctrl+Alt+B 退出（鼠标全穿透后的备用退出方式，参考项目同款快捷键）
+        let _ = RegisterHotKey(hwnd, HOTKEY_QUIT, HOT_KEY_MODIFIERS(0x2 | 0x1), 0x42u32); // 0x42 = B
         let _ = hotkey_ok;
 
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -190,8 +192,8 @@ pub fn run() -> Res<()> {
         );
 
         // GPU 渲染器
-        let ss: u32 = 2; // 2x 超采样
-        let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32 * ss, h as u32 * ss)?;
+        let ss: u32 = 1; // 1:1 渲染
+        let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32, h as u32)?; // 1:1 渲染（边缘无缝的关键）
         gpu.install_shaders(include_bytes!("vertex.hlsl"), include_bytes!("pixel.hlsl"))?;
 
         // 关键：把自己从捕获中排除 → DXGI 抓到的是"没有黑洞的桌面"（根治自反馈）
@@ -275,6 +277,10 @@ pub fn run() -> Res<()> {
                         if answer == IDYES {
                             quit = true;
                         }
+                    }
+                    WM_HOTKEY if msg.wParam.0 == HOTKEY_QUIT as usize => {
+                        // Ctrl+Alt+B：立即退出（参考项目同款，穿透模式下的主退出方式）
+                        quit = true;
                     }
                     // 右键点击窗口 → 退出
                     WM_RBUTTONUP => {
@@ -428,24 +434,17 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         let uoy = USER_OFF_Y.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let cx = f.mon_w as f32 * 0.5 + drift.0 + uox;
         let cy = f.mon_h as f32 * cfg.center_y_ratio.clamp(0.0, 1.0) + drift.1 + uoy;
+        // 窗口跟随黑洞中心（拖动落点也结算到 cx/cy → 窗口跟着走）
         let nx = mon_x + cx as i32 - (f.w as i32) / 2;
         let ny = mon_y + cy as i32 - (f.h as i32) / 2;
-        LAST_AUTO_CX.store(nx + (f.w as i32) / 2, std::sync::atomic::Ordering::Relaxed);
-        LAST_AUTO_CY.store(ny + (f.h as i32) / 2, std::sync::atomic::Ordering::Relaxed);
-        let _ = SetWindowPos(
-            f.hwnd,
-            HWND_TOPMOST,
-            nx,
-            ny,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-        f.win_x = nx - mon_x; // 窗口相对显示器原点的偏移（shader 全屏坐标用）
+        let _ = SetWindowPos(f.hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        f.win_x = nx - mon_x;
         f.win_y = ny - mon_y;
+        LAST_AUTO_CX.store(cx as i32, std::sync::atomic::Ordering::Relaxed);
+        LAST_AUTO_CY.store(cy as i32, std::sync::atomic::Ordering::Relaxed);
 
         let look = cfg.look();
-        let ss = 2.0f32; // 2x 超采样：DWM 缩回窗口时天然柔化
+        let ss = 1.0f32; // 1:1 渲染（显示尺寸/渲染尺寸 = 1）
         let u = crate::gpu::Uniforms {
             resolution: [f.gpu.width as f32, f.gpu.height as f32],
             time: t,
@@ -518,6 +517,10 @@ unsafe extern "system" fn monitor_enum_proc(
 
 /// 拖动状态：拖动中冻结自动漂移（0=未拖动，1=拖动中）
 static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DRAG_SX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static DRAG_SY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static DRAG_OX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static DRAG_OY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// 用户拖动累积偏移（显示器像素，wnd_proc 拖动结束时结算）
 static USER_OFF_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -538,21 +541,8 @@ unsafe extern "system" fn wnd_proc(
         }
         // 圆内可拖动（HTCAPTION=按住标题栏拖），圆外穿透到桌面
         WM_NCHITTEST => {
-            let mut r = RECT::default();
-            if GetWindowRect(hwnd, &mut r).is_ok() {
-                let mx = (lparam.0 & 0xFFFF) as u16 as i32; // 屏幕坐标 x
-                let my = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-                let cx2 = (r.left + r.right) / 2;
-                let cy2 = (r.top + r.bottom) / 2;
-                let rad = (r.right - r.left) / 2;
-                let dx = mx - cx2;
-                let dy = my - cy2;
-                if dx * dx + dy * dy <= rad * rad {
-                    return LRESULT(HTCAPTION as isize);
-                }
-                return LRESULT(HTNOWHERE as isize);
-            }
-            LRESULT(HTNOWHERE as isize)
+            // 方窗：整窗可拖（拖窗口 = 拖黑洞）；窗口只占屏幕一角，不挡操作
+            LRESULT(HTCAPTION as isize)
         }
         // 拖动开始/结束：冻结/恢复自动漂移
         WM_ENTERSIZEMOVE => {

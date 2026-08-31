@@ -114,7 +114,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     // backbuffer 像素 → 显示器像素：backbuffer 覆盖窗口区域，
     // 窗口尺寸 = res / ss（ss = 超采样倍数，misc.z），左上角 = (_padX, _padY)
     float2 ss     = misc.zz;
-    float2 monPx  = float2(_padX, _padY) + frag / ss;
+    float2 monPx  = float2(_padX, _padY) + frag * ss; // ss = 显示尺寸/渲染尺寸（>1 半分辨率）
     float2 uv     = monPx / monWH;                 // 显示器 UV (y 向下)
 
     float aspect = monWH.x / monWH.y;
@@ -157,10 +157,15 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     float2 pr = rot(float2(p.x, -p.y), dRoll) * W;
     float b  = length(pr);
 
-    float window = exp(-pow(plen / (7.0 * rh), 2.0));
+    float window = exp(-pow(plen / (2.5 * rh), 2.0)); // 局部窗口版：衰减窗收紧（参考全屏用 7rh）
 
     float bmax = rout + 3.0;
     float Z0   = max(14.0, rout + 5.0);
+
+    // far-field early-out：远离弯曲窗的像素直接透传桌面（性能：全屏大部分像素）
+    if (b >= bmax && window < 0.05) {
+        return float4(snapshot.Sample(samp, uv).rgb, 1.0);
+    }
 
     // ================= far field: analytic weak deflection ==================
     if (b >= bmax) {
