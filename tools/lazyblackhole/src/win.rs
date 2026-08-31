@@ -173,19 +173,21 @@ pub fn run() -> Res<()> {
         // （这才是"整圆细线"的来源），矩形边无此问题
 
         if clickthrough {
-            // 穿透模式最终方案：窗口正常 D3D 渲染（效果完整），
-            // WH_MOUSE_LL 全局钩子把窗口区域的鼠标事件"吞掉并转发"给
-            // 下层窗口 → 实现真正的穿透（ULW/layered 的 alpha 同时决定
-            // 显示和命中，无法两全——实测死结）。右键保留给黑洞菜单。
-            eprintln!("[lazyblackhole] clickthrough 模式：钩子穿透");
-            let hhook = SetWindowsHookExW(
-                WH_MOUSE_LL,
-                Some(mouse_hook_proc),
-                windows::Win32::Foundation::HINSTANCE(hinstance.0),
-                0,
-            )
-                .unwrap_or_default();
-            HOOK_HANDLE.store(hhook.0 as isize, std::sync::atomic::Ordering::Relaxed);
+            // RGN 穿透：窗口裁剪成黑洞视觉圆（4.5rh，阴影+盘+弯曲核心完整）。
+            // 圆外不属于窗口 → 系统级真穿透；圆内可拖动/右键菜单。
+            // rgn 边不可见（DWMWA_BORDER_COLOR=NONE 已关 DWM 描边）。
+            use windows::Win32::Graphics::Gdi::{
+                CreateEllipticRgn, SetWindowRgn, HRGN,
+            };
+            let rgn_r = (rh * 4.5) as i32;
+            let rgn = CreateEllipticRgn(
+                (w as i32) / 2 - rgn_r,
+                (h as i32) / 2 - rgn_r,
+                (w as i32) / 2 + rgn_r,
+                (h as i32) / 2 + rgn_r,
+            );
+            let _ = SetWindowRgn(hwnd, HRGN(rgn.0), true);
+            eprintln!("[lazyblackhole] clickthrough 模式：rgn 半径 {rgn_r}px（圆内交互/圆外穿透）");
         }
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
@@ -704,10 +706,7 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         f.prev_dragging = dragging;
         let drift_t = if dragging { f.frozen_t } else { t };
         let lis = lissa(drift_t * cfg.drift_speed.max(0.05));
-        // clickthrough（rgn 裁剪）模式：黑洞锁定窗口中心——rgn 固定覆盖
-        // 阴影，漂移会把黑洞移出 rgn 导致"消失"
-        let amp = if f.wallpaper || f.visible { cfg.drift_amp } else if f.clickthrough { 0.0 } else { cfg.drift_amp };
-        let drift = (lis.0 * amp, lis.1 * amp);
+        let drift = (lis.0 * cfg.drift_amp, lis.1 * cfg.drift_amp);
         let uox = USER_OFF_X.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let uoy = USER_OFF_Y.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let cx = f.mon_w as f32 * 0.5 + drift.0 + uox;
@@ -758,6 +757,7 @@ static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsiz
 static OUR_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// 判点是否在我们的黑洞窗口内（用屏幕物理坐标）
+#[allow(dead_code)]
 fn point_in_blackhole(pt: &POINT) -> bool {
     unsafe {
         let hwnd = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
@@ -769,6 +769,7 @@ fn point_in_blackhole(pt: &POINT) -> bool {
 }
 
 /// 找黑洞窗口下方的可见窗口（临时加 WS_EX_TRANSPARENT 后 WindowFromPoint）
+#[allow(dead_code)]
 unsafe fn window_below_blackhole() -> Option<HWND> {
     let hwnd = HWND(MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
     if hwnd.is_invalid() { return None; }
@@ -783,6 +784,7 @@ unsafe fn window_below_blackhole() -> Option<HWND> {
     if below == 0 || below == MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) { None } else { Some(HWND(below as *mut _)) }
 }
 
+#[allow(dead_code)]
 unsafe extern "system" fn mouse_hook_proc(
     n_code: i32, wparam: WPARAM, lparam: LPARAM,
 ) -> LRESULT {
