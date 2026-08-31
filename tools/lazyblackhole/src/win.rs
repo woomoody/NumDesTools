@@ -268,6 +268,8 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         let start = std::time::Instant::now();
         let mut msg = MSG::default();
         let mut pause_mark: Option<std::time::Instant> = None;
+    let mut last_persist = std::time::Instant::now();
+    let mut last_persist_sig = String::new();
     let mut pause_total = std::time::Duration::ZERO;
     let mut last_commit = std::time::Instant::now();
         let mut quit = false;
@@ -331,6 +333,18 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                     if let Some(p) = std::env::current_exe().ok()
                         .and_then(|d| d.parent().map(|d| d.join("lazyblackhole.json")))
                     { let _ = std::fs::write(p, j); }
+                }
+            }
+            // 定时持久化（2s，状态签名变化才写）
+            if last_persist.elapsed().as_secs_f32() > 2.0 {
+                last_persist = std::time::Instant::now();
+                if let Ok(sig) = serde_json::to_string(&cfg) {
+                    if sig != last_persist_sig {
+                        last_persist_sig = sig.clone();
+                        if let Some(p) = std::env::current_exe().ok()
+                            .and_then(|d| d.parent().map(|d| d.join("lazyblackhole.json")))
+                        { let _ = std::fs::write(p, serde_json::to_string_pretty(&cfg).unwrap_or_default()); }
+                    }
                 }
             }
             // 菜单状态 ← cfg（半径等由 render 侧持续读取）
@@ -672,8 +686,20 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         // 圆内可拖动（HTCAPTION=按住标题栏拖），圆外穿透到桌面
+        WM_NCRBUTTONUP if wparam.0 as u32 == 2 /* HTCAPTION */ => {
+            // 非客户区（HTCAPTION 拖动条）右键：DefWindowProc 默认弹系统菜单，
+            // 不会转发 WM_CONTEXTMENU —— 手动转发（lparam 已带屏幕坐标）
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    PostMessageW as PMW, WM_CONTEXTMENU as WM_CTXMENU,
+                };
+                let _ = PMW(hwnd, WM_CTXMENU, WPARAM(hwnd.0 as usize), lparam);
+            }
+            LRESULT(0)
+        }
         WM_CONTEXTMENU => {
             // 右键黑洞 → 上下文菜单（暂停/预设/大小/退出）
+            eprintln!("[lazyblackhole] WM_CONTEXTMENU lparam=0x{:x}", lparam.0);
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{
                     CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
@@ -711,6 +737,7 @@ unsafe extern "system" fn wnd_proc(
                 ).0;
                 PostMessageW(hwnd, 0x0000, WPARAM(0), LPARAM(0)); // WM_NULL 收尾
                 let _ = DestroyMenu(menu);
+                eprintln!("[lazyblackhole] TrackPopupMenu cmd={cmd}");
                 if cmd != 0 {
                     MENU_CMD.store(cmd as i32, std::sync::atomic::Ordering::Relaxed);
                 }
