@@ -95,10 +95,8 @@ pub struct Config {
     /// 窗口大小倍率（窗口边长 = 14rh × win_scale，默认 1.0）
     #[serde(default = "default_win_scale")]
     pub win_scale: f32,
-    /// 点击穿透（RGN 视觉圆：圆外穿透/圆内可拖可右键）。
-    /// 注意：动态内容跨 rgn 圆边时会有捕获延迟回声（圆边界显现），
-    /// 默认关闭以保证效果完整。
-    #[serde(default = "default_false")]
+    /// 点击穿透（RGN 椭圆：椭圆外穿透/椭圆内可拖可右键），默认开启
+    #[serde(default = "default_true")]
     pub clickthrough: bool,
     // ---- 设置面板/自定义方案（serde 序列化到 json）----
     pub custom_name: Option<String>,
@@ -119,8 +117,8 @@ fn default_win_scale() -> f32 {
     1.0
 }
 
-fn default_false() -> bool {
-    false
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -140,7 +138,7 @@ impl Default for Config {
             expo: None,
             lens_depth: 13.0,
             win_scale: 1.0,
-            clickthrough: false,
+            clickthrough: true,
             custom_name: None,
             custom_look: None,
             custom_roll: None,

@@ -179,7 +179,10 @@ pub fn run() -> Res<()> {
             use windows::Win32::Graphics::Gdi::{
                 CreateEllipticRgn, SetWindowRgn, HRGN,
             };
-            let rgn_r = (rh * 4.5) as i32;
+            // 内接圆 rgn（半径=7rh=弯曲完全衰减半径）：圆边处弯曲已为 0，
+            // 圆内外内容连续（只有捕获延迟回声，无弯曲切断硬边）；
+            // 四角穿透（21.5% 窗口面积）。这是"不切断弯曲"的最大穿透区。
+            let rgn_r = (w as i32).min(h as i32) / 2;
             let rgn = CreateEllipticRgn(
                 (w as i32) / 2 - rgn_r,
                 (h as i32) / 2 - rgn_r,
@@ -187,7 +190,7 @@ pub fn run() -> Res<()> {
                 (h as i32) / 2 + rgn_r,
             );
             let _ = SetWindowRgn(hwnd, HRGN(rgn.0), true);
-            eprintln!("[lazyblackhole] clickthrough 模式：rgn 半径 {rgn_r}px（圆内交互/圆外穿透）");
+            eprintln!("[lazyblackhole] clickthrough 模式：内接圆 rgn 半径 {rgn_r}px（弯曲0边界+四角穿透）");
         }
 
         // 去掉 DWM 圆边描边（Win11 给 topmost RGN 窗口画的系统边框色——
