@@ -29,7 +29,8 @@ def test_vision_rename_preserves_generation_provenance(monkeypatch, tmp_path):
     source.write_bytes(b"image")
     monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
     monkeypatch.setattr(
-        "wtbg.cli.describe_image", lambda _: {"slug": "crystal-cave", "tags": []}
+        "wtbg.cli.describe_image",
+        lambda _, key=None: {"slug": "crystal-cave", "tags": []},
     )
 
     renamed, _ = _rename_on_add(source.name, is_ai=True, taken={source.name})
@@ -44,7 +45,7 @@ def test_vision_rename_failure_keeps_source_specific_name(monkeypatch, tmp_path)
     monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
     monkeypatch.setattr(
         "wtbg.cli.describe_image",
-        lambda _: (_ for _ in ()).throw(RuntimeError("vision down")),
+        lambda _, key=None: (_ for _ in ()).throw(RuntimeError("vision down")),
     )
 
     try:
@@ -206,7 +207,7 @@ def test_backfill_tags_only_fills_empty_tags(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(
         "wtbg.cli.describe_image",
-        lambda path: calls.append(path) or {"tags": ["night", "lake"]},
+        lambda path, key=None: calls.append(path) or {"tags": ["night", "lake"]},
     )
     monkeypatch.setattr("wtbg.cli._git_commit_lib", lambda _: None)
 
@@ -235,7 +236,7 @@ def test_backfill_tags_preserves_state_and_retries_failures(
     StateStore(tmp_path / "state.json").save(state)
     monkeypatch.setattr(
         "wtbg.cli.describe_image",
-        lambda _: (_ for _ in ()).throw(RuntimeError("failed")),
+        lambda _, key=None: (_ for _ in ()).throw(RuntimeError("failed")),
     )
     monkeypatch.setattr("wtbg.cli._git_commit_lib", lambda _: None)
 
@@ -284,7 +285,12 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
 
     assert cli.cmd_daily() == 0
 
-    assert captured["search"] == ("forest", 1, ["red", "crowded"])
+    assert captured["search"][0] == "forest"
+    assert captured["search"][1] == 1
+    # taste 负面词 + 壁纸 fitness 硬排除合并下传
+    assert captured["search"][2][:2] == ["red", "crowded"]
+    assert "people" in captured["search"][2]
+    assert "watermark" in captured["search"][2]
     assert "Avoid red and crowded themes" in captured["generation"]
 
 
@@ -414,7 +420,7 @@ def test_daily_pending_then_activate_isolated_fake_provider_flow(monkeypatch, tm
     monkeypatch.setattr(
         cli,
         "describe_image",
-        lambda path: {"slug": "forest", "tags": ["forest"]},
+        lambda path, key=None: {"slug": "forest", "tags": ["forest"]},
     )
     monkeypatch.setattr(cli, "phash", lambda _: "0" * 16)
     monkeypatch.setattr(cli, "is_duplicate_of_library", lambda *_: False)

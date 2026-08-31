@@ -42,7 +42,7 @@ from wtbg.naming import describe_image
 from wtbg.phash import phash
 from wtbg.search import is_duplicate_of_library, search_pexels
 from wtbg.store import StateStore
-from wtbg.taste import save_taste, summarize_taste
+from wtbg.taste import HARD_NEGATIVE_KEYWORDS, save_taste, summarize_taste
 from wtbg.wt_settings import WT_SETTINGS_PATH, apply_background_to_file
 
 LIBRARY_DIR = Path(r"C:\Users\cent\Pictures\WT\lib")
@@ -403,7 +403,7 @@ def cmd_panel() -> int:
 def _rename_on_add(old_fn: str, is_ai: bool, taken: set[str]) -> tuple[str, list[str]]:
     """Describe + rename a newly-added image by content (vision). AI images get a
     -ai suffix; web images don't. Returns (new_filename, tags)."""
-    d = describe_image(str(LIBRARY_DIR / old_fn))
+    d = describe_image(str(LIBRARY_DIR / old_fn), API_KEY)
     slug = d.get("slug", "image")
     provenance = next(
         (
@@ -448,7 +448,7 @@ def cmd_backfill_tags() -> int:
 
     def work(image_id: str) -> tuple[str, dict | None]:
         try:
-            return image_id, describe_image(str(LIBRARY_DIR / image_id))
+            return image_id, describe_image(str(LIBRARY_DIR / image_id), API_KEY)
         except Exception as ex:
             print(f"  ! {image_id}: {ex}", file=sys.stderr)
             return image_id, None
@@ -706,7 +706,10 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
                 need,
                 str(LIBRARY_DIR),
                 PEXELS_KEY,
-                negative_keywords=negative_keywords,
+                negative_keywords=[
+                    *negative_keywords,
+                    *HARD_NEGATIVE_KEYWORDS,
+                ],
             )
         except Exception as ex:
             print(f"  ! search '{kw}': {ex}", file=sys.stderr)
@@ -882,7 +885,7 @@ def cmd_rename_by_content() -> int:
 
     def work(old: str):
         try:
-            return old, describe_image(str(LIBRARY_DIR / old))
+            return old, describe_image(str(LIBRARY_DIR / old), API_KEY)
         except Exception as ex:
             print(f"  ! {old}: {ex}", file=sys.stderr)
             return old, None

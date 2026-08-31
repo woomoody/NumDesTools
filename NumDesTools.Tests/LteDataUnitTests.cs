@@ -143,4 +143,53 @@ public class LteDataUnitTests
                 File.Delete(path);
         }
     }
+
+    // -------- SetExcelObjectEpPlus 缓存 --------
+    // 验证同一个文件路径在同一次导出里被多个模版条目引用时，只真正open一次——
+    // 不缓存的话每次都是 new ExcelPackage(...)，这正是导致自锁的根因
+    [Fact]
+    public void SetExcelObjectEpPlus_传入共享缓存_同路径只打开一次()
+    {
+        OfficeOpenXml.ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        var dir = Path.Combine(Path.GetTempPath(), $"lte_cache_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var fileName = "Help.xlsx";
+        var path = Path.Combine(dir, fileName);
+        try
+        {
+            using (var pkg = new OfficeOpenXml.ExcelPackage())
+            {
+                pkg.Workbook.Worksheets.Add("Help");
+                pkg.Workbook.Worksheets.Add("HelpChildPrefab");
+                pkg.SaveAs(new FileInfo(path));
+            }
+
+            var packageCache = new Dictionary<string, OfficeOpenXml.ExcelPackage>();
+
+            PubMetToExcel.SetExcelObjectEpPlus(
+                dir,
+                "Help.xlsx#Help",
+                out _,
+                out var excel1,
+                packageCache
+            );
+            PubMetToExcel.SetExcelObjectEpPlus(
+                dir,
+                "Help.xlsx#HelpChildPrefab",
+                out _,
+                out var excel2,
+                packageCache
+            );
+
+            Assert.Same(excel1, excel2);
+            Assert.Single(packageCache);
+
+            excel1.Dispose();
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
 }

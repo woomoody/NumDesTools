@@ -36,5 +36,10 @@ def request_with_fallback(make_request, keys: list[str] | None = None):
             continue
         resp.raise_for_status()
         return resp
-    assert last_exc is not None
+    if last_exc is None:
+        # 空key链：循环一次都没跑。以前是 assert 崩溃且消息为空，
+        # 把调用方日志里的真实原因吞成了 '  ! name xx, kept: '。
+        raise RuntimeError(
+            "no LiteLLM keys configured (set LITELLM_KEY or WT_BG_FALLBACK_KEYS)"
+        )
     raise last_exc
