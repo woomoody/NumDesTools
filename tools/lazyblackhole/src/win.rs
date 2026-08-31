@@ -127,7 +127,7 @@ pub fn run() -> Res<()> {
         // 注意：不要加 WS_EX_TRANSPARENT —— 实测它会破坏 DWM 对 DX swapchain
         // 内容的合成（窗口显示为纯黑 backbuffer），鼠标穿透改由 RGN 圆外区域保证
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
             w!("lazyblackhole"),
             WS_POPUP,
@@ -267,7 +267,9 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
         let start = std::time::Instant::now();
         let mut msg = MSG::default();
-        let mut last_commit = std::time::Instant::now();
+        let mut pause_mark: Option<std::time::Instant> = None;
+    let mut pause_total = std::time::Duration::ZERO;
+    let mut last_commit = std::time::Instant::now();
         let mut quit = false;
 
         let mut frame = frame;
@@ -293,16 +295,50 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                         // Ctrl+Alt+B：立即退出（参考项目同款，穿透模式下的主退出方式）
                         quit = true;
                     }
-                    // 右键点击窗口 → 退出
-                    WM_RBUTTONUP => {
-                        quit = true;
-                    }
                     _ => {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                 }
             }
+            // 右键菜单命令处理（wnd_proc 的 TrackPopupMenu 返回值存到 MENU_CMD）
+            let mcmd = MENU_CMD.load(std::sync::atomic::Ordering::Relaxed);
+            if mcmd != 0 {
+                MENU_CMD.store(0, std::sync::atomic::Ordering::Relaxed);
+                match mcmd {
+                    ID_MENU_PAUSE => {
+                        let nv = !MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                        MENU_STATE_PAUSED.store(nv, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ID_MENU_SIZE_PLUS => {
+                        let r = MENU_STATE_RADIUS_M.load(std::sync::atomic::Ordering::Relaxed);
+                        MENU_STATE_RADIUS_M.store((r * 12 / 10).min(2000), std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ID_MENU_SIZE_MINUS => {
+                        let r = MENU_STATE_RADIUS_M.load(std::sync::atomic::Ordering::Relaxed);
+                        MENU_STATE_RADIUS_M.store((r * 10 / 12).max(5), std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ID_MENU_QUIT => { quit = true; }
+                    c if (ID_MENU_PRESET_BASE..ID_MENU_PRESET_BASE + crate::config::PRESETS.len() as i32).contains(&c) => {
+                        let idx = (c - ID_MENU_PRESET_BASE) as usize;
+                        MENU_STATE_PRESET.store(idx, std::sync::atomic::Ordering::Relaxed);
+                        cfg.preset = crate::config::PRESETS[idx].0.to_string();
+                    }
+                    _ => {}
+                }
+                // 状态持久化（完整 Config 序列化回 exe 旁的 json）
+                if let Ok(j) = serde_json::to_string_pretty(&cfg) {
+                    if let Some(p) = std::env::current_exe().ok()
+                        .and_then(|d| d.parent().map(|d| d.join("lazyblackhole.json")))
+                    { let _ = std::fs::write(p, j); }
+                }
+            }
+            // 菜单状态 ← cfg（半径等由 render 侧持续读取）
+            MENU_STATE_RADIUS_M.store((cfg.hole_radius * 1000.0) as i32, std::sync::atomic::Ordering::Relaxed);
+            MENU_STATE_PRESET.store(
+                crate::config::PRESETS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&cfg.preset)).unwrap_or(1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if quit {
                 let _ = UnregisterHotKey(hwnd, HOTKEY_ESC);
                 cleanup(&mut frame);
@@ -318,8 +354,14 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                     eprintln!("[lazyblackhole] 跨屏切换失败: {e}");
                 }
             }
+            // 暂停漂移：冻结时间轴（恢复时平移 start，t 不回退）
+            if MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                if pause_mark.is_none() { pause_mark = Some(std::time::Instant::now()); }
+            } else if let Some(pm) = pause_mark.take() {
+                pause_total += pm.elapsed();
+            }
             if last_commit.elapsed() >= frame_dur {
-                let t = start.elapsed().as_secs_f32();
+                let t = (start + pause_total).elapsed().as_secs_f32();
                 let (rmx, rmy) = (frame.mon_x, frame.mon_y);
                 if let Err(e) = render_one(&mut frame, &cfg, t, rmx, rmy) {
                     eprintln!("[lazyblackhole] 帧失败: {e}");
@@ -600,6 +642,17 @@ static DRAG_OY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new
 static WANT_MON_INDEX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 static CURRENT_MON_INDEX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CURRENT_HMON: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+// ---- 右键菜单通信（wnd_proc → 渲染线程）----
+static MENU_CMD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static MENU_STATE_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MENU_STATE_PRESET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1); // Gargantua
+static MENU_STATE_RADIUS_M: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(25); // hole_radius×1000
+const ID_MENU_PAUSE: i32 = 1;
+const ID_MENU_SIZE_PLUS: i32 = 18;
+const ID_MENU_SIZE_MINUS: i32 = 19;
+const ID_MENU_QUIT: i32 = 20;
+const ID_MENU_PRESET_BASE: i32 = 100; // 100..=115
 /// 用户拖动累积偏移（显示器像素，wnd_proc 拖动结束时结算）
 static USER_OFF_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -619,6 +672,51 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         // 圆内可拖动（HTCAPTION=按住标题栏拖），圆外穿透到桌面
+        WM_CONTEXTMENU => {
+            // 右键黑洞 → 上下文菜单（暂停/预设/大小/退出）
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
+                    TPM_RETURNCMD, TPM_RIGHTBUTTON, MF_STRING, MF_CHECKED, MF_POPUP,
+                    SetForegroundWindow, PostMessageW,
+                };
+                let menu = CreatePopupMenu().unwrap();
+                let paused = MENU_STATE_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                let mut flags = MF_STRING;
+                if paused { flags |= MF_CHECKED; }
+                AppendMenuW(menu, flags, ID_MENU_PAUSE as usize, w!("暂停 / 继续漂移"));
+                // 预设子菜单
+                let sub = CreatePopupMenu().unwrap();
+                let cur = MENU_STATE_PRESET.load(std::sync::atomic::Ordering::Relaxed);
+                for (i, (name, _)) in crate::config::PRESETS.iter().enumerate() {
+                    let mut f = MF_STRING;
+                    if i == cur { f |= MF_CHECKED; }
+                    let hs = windows::core::HSTRING::from(*name);
+                    AppendMenuW(sub, f, (ID_MENU_PRESET_BASE + i as i32) as usize,
+                                PCWSTR(hs.as_ptr()));
+                }
+                AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("预设"));
+                AppendMenuW(menu, MF_STRING, ID_MENU_SIZE_PLUS as usize, w!("增大黑洞"));
+                AppendMenuW(menu, MF_STRING, ID_MENU_SIZE_MINUS as usize, w!("减小黑洞"));
+                AppendMenuW(menu, MF_STRING, ID_MENU_QUIT as usize, w!("退出黑洞"));
+                // NOACTIVATE 窗口弹菜单前需置前台，否则菜单点击外部不消失
+                let _ = SetForegroundWindow(hwnd);
+                // WM_CONTEXTMENU 的 lparam = 屏幕坐标（y 可为负：多屏）
+                let mx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let cmd = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    mx, my, 0, hwnd, None,
+                ).0;
+                PostMessageW(hwnd, 0x0000, WPARAM(0), LPARAM(0)); // WM_NULL 收尾
+                let _ = DestroyMenu(menu);
+                if cmd != 0 {
+                    MENU_CMD.store(cmd as i32, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             // 方窗：整窗可拖（拖窗口 = 拖黑洞）；窗口只占屏幕一角，不挡操作
             LRESULT(HTCAPTION as isize)

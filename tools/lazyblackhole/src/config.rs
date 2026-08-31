@@ -1,10 +1,10 @@
 //! config — JSON 配置（serde），所有字段有默认值。
 //! 预设系统：忠实复刻参考项目 blackhole_presets.txt 的 16 个 DiskLook。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// 参考项目 DiskLook：盘的全部外观参数（shader 逐字段对应）
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct DiskLook {
     /// 盘最热环带温度（K，黑体色）
     pub temp: f32,
@@ -65,7 +65,7 @@ pub fn preset_by_name(name: &str) -> DiskLook {
         .unwrap_or(PRESETS[1].1)
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     /// 显示器索引（0=主屏；可被 --screen 覆盖）
