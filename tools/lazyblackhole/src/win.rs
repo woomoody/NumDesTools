@@ -110,9 +110,9 @@ pub fn run() -> Res<()> {
         let mon_w = (mon.right - mon.left).max(1) as usize;
         let mon_h = (mon.bottom - mon.top).max(1) as usize;
 
-        // 窗口边长：2 * 4.8rs，clamp 到屏幕
-        let rs = cfg.radius_px as f32;
-        let win_r = (rs * 4.8) as usize;
+        // 窗口边长：覆盖弯曲衰减窗（7rh）的 1.6 倍，clamp 到屏幕
+        let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
+        let win_r = ((rh * 7.0 * 1.6) as usize).max(120);
         let w = win_r.min(mon_w);
         let h = win_r.min(mon_h);
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
@@ -164,7 +164,7 @@ pub fn run() -> Res<()> {
         );
 
         // GPU 渲染器
-        let ss: u32 = 2; // 2x 超采样：DWM 缩回窗口尺寸时天然柔化（参考预览的柔和感来源）
+        let ss: u32 = 2; // 2x 超采样
         let mut gpu = crate::gpu::GpuRenderer::new(hwnd, w as u32 * ss, h as u32 * ss)?;
         gpu.install_shaders(include_bytes!("vertex.hlsl"), include_bytes!("pixel.hlsl"))?;
 
@@ -177,7 +177,8 @@ pub fn run() -> Res<()> {
         // 实时捕获：Desktop Duplication（GPU 直通）
         // 需要 GPU 纹理：捕获帧 CopyResource 进 live_tex，shader 直接采样
         let mut capture =
-            DxgiCapture::new(&gpu.device, monitor_index, mon_w as u32, mon_h as u32).ok();
+            DxgiCapture::new(&gpu.device, monitor_index, mon_w as u32, mon_h as u32)
+                .map_err(|e| eprintln!("[lazyblackhole] DxgiCapture::new 失败: {e}")).ok();
 
         // 捕获目标纹理 = 显示器全尺寸（shader 用全屏 UV 采样）
         let live_tex = capture.as_ref().map(|_| {
@@ -321,9 +322,18 @@ unsafe fn take_initial_snapshot(mon_x: i32, mon_y: i32, mon_w: usize, mon_h: usi
     pixels
 }
 
+/// 参考 lissa()：2+2 个不可通约正弦，轨道永不重复
+fn lissa(t: f32) -> (f32, f32) {
+    (
+        0.75 * (t * 0.37).sin() + 0.25 * (t * 0.83 + 1.0).sin(),
+        0.70 * (t * 0.54 + 2.1).sin() + 0.30 * (t * 1.07).sin(),
+    )
+}
+
 /// 单帧：捕获新帧 → 更新 uniform（含窗口屏幕偏移）→ GPU draw → Present
 fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Res<()> {
     unsafe {
+        let rh = cfg.hole_radius * f.mon_h as f32;
         // 实时捕获新帧（GPU→GPU）
         if let (Some(cap), Some(tex)) = (&mut f.capture, &f.live_tex) {
             if cap.lost && f.retry_at.elapsed().as_secs_f32() > 1.0 {
@@ -337,6 +347,46 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
             }
             let ctx = &f.gpu.context;
             let _got = cap.acquire(ctx, tex);
+
+            if std::env::args().any(|a| a == "--dumplive") {
+                static LN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = LN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n == 60 {
+                    // staging 拷贝 live_tex → PPM
+                    let mut desc = windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC::default();
+                    tex.GetDesc(&mut desc);
+                    desc.Usage = windows::Win32::Graphics::Direct3D11::D3D11_USAGE_STAGING;
+                    desc.BindFlags = 0;
+                    desc.CPUAccessFlags = windows::Win32::Graphics::Direct3D11::D3D11_CPU_ACCESS_READ.0 as u32;
+                    desc.MipLevels = 1;
+                    let mut st_out: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> = None;
+                    if f.gpu.device.CreateTexture2D(&desc, None, Some(&mut st_out)).is_ok() {
+                        if let Some(st) = st_out {
+                            let ctx = &f.gpu.context;
+                            ctx.CopyResource(&st, tex);
+                            let mut mapped = windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
+                            if ctx.Map(&st, 0, windows::Win32::Graphics::Direct3D11::D3D11_MAP_READ, 0, Some(&mut mapped)).is_ok() {
+                                let ww = desc.Width as usize;
+                                let hh = desc.Height as usize;
+                                let row = mapped.RowPitch as usize;
+                                let ptr = mapped.pData as *const u8;
+                                let mut out = format!("P6\n{} {}\n255\n", ww, hh).into_bytes();
+                                for yy in (0..hh).step_by(4) {
+                                    for xx in (0..ww).step_by(4) {
+                                        let o = yy * row + xx * 4;
+                                        let px = std::slice::from_raw_parts(ptr.add(o), 4);
+                                        out.push(px[2]); out.push(px[1]); out.push(px[0]);
+                                    }
+                                }
+                                ctx.Unmap(&st, 0);
+                                let _ = std::fs::write("live_dump.ppm", out);
+                            }
+                        }
+                    }
+                }
+            }            if std::env::args().any(|a| a == "--dump") && !_got {
+                eprintln!("[lazyblackhole] acquire 无新帧 (got=0)");
+            }
         }
 
         // 窗口跟随漂移移动（锁定窗口左上角位置到 shader）；拖动中冻结漂移
@@ -346,7 +396,8 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         }
         f.prev_dragging = dragging;
         let drift_t = if dragging { f.frozen_t } else { t };
-        let drift = lens::drift_offset(drift_t, cfg.drift_amp);
+        let lis = lissa(drift_t * cfg.drift_speed.max(0.05));
+        let drift = (lis.0 * cfg.drift_amp, lis.1 * cfg.drift_amp);
         let uox = USER_OFF_X.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let uoy = USER_OFF_Y.load(std::sync::atomic::Ordering::Relaxed) as f32;
         let cx = f.mon_w as f32 * 0.5 + drift.0 + uox;
@@ -367,20 +418,24 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
         f.win_x = nx - mon_x; // 窗口相对显示器原点的偏移（shader 全屏坐标用）
         f.win_y = ny - mon_y;
 
+        let look = cfg.look();
+        let ss = 2.0f32; // 2x 超采样：DWM 缩回窗口时天然柔化
         let u = crate::gpu::Uniforms {
-            resolution: [f.cap_w as f32, f.cap_h as f32], // 采样空间 = 显示器全尺寸
+            resolution: [f.gpu.width as f32, f.gpu.height as f32],
             time: t,
-            radius_px: cfg.radius_px as f32,
-            center: [cx, cy], // 黑洞中心（相对显示器原点；cx/cy 本就是显示器内坐标）
-            deflection_k: cfg.deflection_k,
-            disk_brightness: cfg.disk_brightness,
-            _pad: [f.win_x as f32, f.win_y as f32], // 复用为窗口偏移
-            mask_params: if f.visible {
-                // 掩码只盖阴影圆（1.5×阴影半径）：阴影区的实时帧=黑洞自己的黑圆，
-                // 必须用启动快照；阴影外的扭曲背景用实时帧 → 窗口边界内外同源，无边界感
-                [cfg.radius_px as f32 * 1.05, 1.0, 2.0, 0.0]
+            radius_px: rh,
+            center: [cx, cy],
+            mon: [f.mon_w as f32, f.mon_h as f32],
+            pad_xy: [f.win_x as f32, f.win_y as f32],
+            _align: [0.0, 0.0],
+            look0: [look.temp, look.incl, look.roll, look.inner],
+            look1: [look.outer, look.opac, look.dopp, look.beam],
+            look2: [look.gain, look.contr, look.wind, look.speed],
+            look3: [look.expo, look.star, cfg.hole_radius, drift_t * cfg.drift_speed],
+            misc: if f.visible {
+                [1.0, rh * 1.05, ss, 0.0]
             } else {
-                [0.0, 0.0, 2.0, 0.0]
+                [0.0, 0.0, ss, 0.0]
             },
         };
         f.gpu.draw_frame(&u);

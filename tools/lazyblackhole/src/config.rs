@@ -1,6 +1,69 @@
 //! config — JSON 配置（serde），所有字段有默认值。
+//! 预设系统：忠实复刻参考项目 blackhole_presets.txt 的 16 个 DiskLook。
 
 use serde::Deserialize;
+
+/// 参考项目 DiskLook：盘的全部外观参数（shader 逐字段对应）
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct DiskLook {
+    /// 盘最热环带温度（K，黑体色）
+    pub temp: f32,
+    /// 倾角（rad，0=正对，1.57=侧视）
+    pub incl: f32,
+    /// 整体平面内旋转（rad）
+    pub roll: f32,
+    /// 内缘（r_s）
+    pub inner: f32,
+    /// 外缘（r_s）
+    pub outer: f32,
+    /// 不透明度 0..1
+    pub opac: f32,
+    /// 多普勒混合 0..1
+    pub dopp: f32,
+    /// 相对论束流指数
+    pub beam: f32,
+    /// 盘发光亮度
+    pub gain: f32,
+    /// 丝缕对比度
+    pub contr: f32,
+    /// 螺旋缠绕度
+    pub wind: f32,
+    /// 丝缕图案速度（负=反转）
+    pub speed: f32,
+    /// 色调映射曝光
+    pub expo: f32,
+    /// 透镜星场亮度（0=关）
+    pub star: f32,
+}
+
+/// 参考项目 blackhole_presets.txt v4 的全部 16 个预设（数值逐字照抄）
+pub const PRESETS: &[(&str, DiskLook)] = &[
+    ("Inferno",        DiskLook { temp:  5500.0, incl: 1.50, roll:  0.35, inner: 1.8, outer:  8.0, opac: 0.90, dopp: 0.60, beam: 2.5, gain: 2.20, contr: 1.60, wind:  7.0, speed: 5.0, expo: 1.40, star: 0.000 }),
+    ("Gargantua",      DiskLook { temp:  4500.0, incl: 1.52, roll:  0.10, inner: 2.2, outer:  7.0, opac: 0.85, dopp: 0.35, beam: 2.0, gain: 1.40, contr: 0.50, wind:  7.0, speed: 5.0, expo: 1.20, star: 0.000 }),
+    ("M87* Donut",     DiskLook { temp:  3800.0, incl: 0.55, roll: -0.30, inner: 2.2, outer:  6.0, opac: 0.45, dopp: 0.90, beam: 3.5, gain: 1.60, contr: 0.40, wind:  3.0, speed: 2.5, expo: 1.10, star: 0.000 }),
+    ("Face-on Ember",  DiskLook { temp:  6500.0, incl: 0.30, roll:  0.00, inner: 3.0, outer: 10.0, opac: 0.50, dopp: 0.80, beam: 2.5, gain: 1.00, contr: 1.10, wind:  7.0, speed: 5.0, expo: 1.00, star: 0.000 }),
+    ("Quasar",         DiskLook { temp: 15000.0, incl: 1.30, roll:  0.35, inner: 3.0, outer: 14.0, opac: 0.35, dopp: 1.00, beam: 4.0, gain: 1.20, contr: 1.30, wind:  8.0, speed: 5.0, expo: 0.80, star: 0.000 }),
+    ("Blazar",         DiskLook { temp: 18000.0, incl: 1.05, roll:  0.55, inner: 3.0, outer: 16.0, opac: 0.30, dopp: 1.00, beam: 5.0, gain: 1.00, contr: 1.50, wind:  9.0, speed: 6.0, expo: 0.75, star: 0.000 }),
+    ("Pure Lens",      DiskLook { temp:  5500.0, incl: 1.50, roll:  0.35, inner: 1.8, outer:  8.0, opac: 0.00, dopp: 1.00, beam: 2.5, gain: 0.00, contr: 1.60, wind:  7.0, speed: 5.0, expo: 1.00, star: 0.600 }),
+    ("Inferno 2",      DiskLook { temp:  5500.0, incl: 1.50, roll:  0.35, inner: 1.8, outer:  8.0, opac: 0.90, dopp: 0.60, beam: 2.5, gain: 2.20, contr: 1.60, wind:  7.0, speed: 5.0, expo: 1.40, star: 0.000 }),
+    ("Crimson Vortex", DiskLook { temp:  3200.0, incl: 1.45, roll:  0.60, inner: 2.0, outer:  9.0, opac: 0.95, dopp: 0.20, beam: 1.5, gain: 3.00, contr: 2.00, wind:  5.0, speed: 4.0, expo: 1.60, star: 0.000 }),
+    ("Azure Spiral",   DiskLook { temp:  8000.0, incl: 1.20, roll: -0.50, inner: 2.5, outer:  7.0, opac: 0.70, dopp: 0.75, beam: 2.8, gain: 1.80, contr: 1.40, wind:  8.0, speed: 5.5, expo: 1.30, star: 0.000 }),
+    ("Ruby Ring",      DiskLook { temp:  2500.0, incl: 1.55, roll:  0.20, inner: 1.6, outer:  6.0, opac: 0.60, dopp: 0.10, beam: 1.2, gain: 2.60, contr: 1.80, wind:  4.0, speed: 3.0, expo: 1.50, star: 0.000 }),
+    ("Ghost Halo",     DiskLook { temp: 12000.0, incl: 0.80, roll:  0.45, inner: 2.8, outer: 12.0, opac: 0.40, dopp: 0.95, beam: 3.5, gain: 1.50, contr: 1.20, wind:  8.5, speed: 5.0, expo: 0.90, star: 0.000 }),
+    ("Top-down Galaxy",DiskLook { temp:  5000.0, incl: 0.10, roll:  0.00, inner: 2.0, outer:  9.0, opac: 0.85, dopp: 0.50, beam: 2.0, gain: 1.30, contr: 1.50, wind:  6.0, speed: 4.5, expo: 1.10, star: 0.000 }),
+    ("White Dwarf Beam",DiskLook{ temp: 22000.0, incl: 1.40, roll:  0.70, inner: 3.5, outer: 18.0, opac: 0.25, dopp: 1.00, beam: 4.5, gain: 0.90, contr: 1.70, wind: 10.0, speed: 6.5, expo: 0.70, star: 0.000 }),
+    ("Solar Forge",    DiskLook { temp:  4200.0, incl: 1.48, roll:  0.15, inner: 1.9, outer:  7.5, opac: 0.80, dopp: 0.45, beam: 2.2, gain: 2.00, contr: 0.80, wind:  6.5, speed: 4.8, expo: 1.25, star: 0.000 }),
+    ("Obsidian Eye",   DiskLook { temp:  9000.0, incl: 0.45, roll: -0.15, inner: 2.6, outer: 11.0, opac: 0.55, dopp: 0.85, beam: 3.0, gain: 1.10, contr: 1.30, wind:  7.5, speed: 5.2, expo: 1.05, star: 0.000 }),
+];
+
+/// 按名称查预设（大小写不敏感），找不到返回 Gargantua。
+pub fn preset_by_name(name: &str) -> DiskLook {
+    PRESETS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, l)| *l)
+        .unwrap_or(PRESETS[1].1)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -8,33 +71,45 @@ pub struct Config {
     /// 显示器索引（0=主屏；可被 --screen 覆盖）
     #[serde(skip)]
     pub monitor: Option<usize>,
-    /// 视界半径（物理像素）
-    pub radius_px: u32,
+    /// 预设名（16 选 1，或 "Gargantua" 等）
+    pub preset: String,
+    /// HOLE_RADIUS：阴影半径 = 此值 × 屏幕高度（参考默认 0.02）
+    pub hole_radius: f32,
     /// 目标帧率
     pub fps: u32,
-    /// 透镜强度系数（偏折 ∝ k·rs/d）
-    pub deflection_k: f32,
-    /// 漂移幅值（像素，0 = 固定不动）
+    /// 漂移速度倍率（参考 DRIFT_SPEED）
+    pub drift_speed: f32,
+    /// 底部保留不扭曲的屏幕比例（参考 WORK_AREA；窗口版我们默认 0）
+    pub work_area: f32,
+    /// 漂移幅值（像素）
     pub drift_amp: f32,
-    /// 吸积盘亮度倍率
-    pub disk_brightness: f32,
-    /// 采样降质：1=全分辨率，2=半分辨率（大半径时省 CPU）
-    pub render_scale: u32,
-    /// 黑洞中心垂直位置比例（0=顶，0.5=居中，1=底）
+    /// 黑洞中心垂直位置比例
     pub center_y_ratio: f32,
+    /// 覆盖单字段（可选，不填用预设值）
+    pub temp: Option<f32>,
+    pub incl: Option<f32>,
+    pub gain: Option<f32>,
+    pub expo: Option<f32>,
+    /// LENS_DEPTH（弯曲强度，参考默认 13）
+    pub lens_depth: f32,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             monitor: None,
-            radius_px: 260,
+            preset: "Gargantua".into(),
+            hole_radius: 0.02,
             fps: 30,
-            deflection_k: 1.6,
-            drift_amp: 220.0,
-            disk_brightness: 1.0,
-            render_scale: 1,
+            drift_speed: 1.0,
+            work_area: 0.0,
+            drift_amp: 120.0,
             center_y_ratio: 0.5,
+            temp: None,
+            incl: None,
+            gain: None,
+            expo: None,
+            lens_depth: 13.0,
         }
     }
 }
@@ -48,28 +123,23 @@ impl Config {
         if let Some(path) = path {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 match serde_json::from_str::<Self>(&text) {
-                    Ok(c) => {
-                        let _ = std::fs::write(
-                            path.with_file_name("lbh.log"),
-                            format!("config loaded: {c:?}"),
-                        );
-                        return c;
-                    }
+                    Ok(c) => return c,
                     Err(e) => {
-                        let _ = std::fs::write(
-                            path.with_file_name("lbh.log"),
-                            format!("config parse FAILED: {e}"),
-                        );
                         eprintln!("[lazyblackhole] 配置解析失败，使用默认值: {e}");
                     }
                 }
-            } else {
-                let _ = std::fs::write(
-                    path.with_file_name("lbh.log"),
-                    format!("config file not readable: {}", path.display()),
-                );
             }
         }
         Self::default()
+    }
+
+    /// 生效的 DiskLook（预设 + 单字段覆盖）
+    pub fn look(&self) -> DiskLook {
+        let mut l = preset_by_name(&self.preset);
+        if let Some(v) = self.temp { l.temp = v; }
+        if let Some(v) = self.incl { l.incl = v; }
+        if let Some(v) = self.gain { l.gain = v; }
+        if let Some(v) = self.expo { l.expo = v; }
+        l
     }
 }

@@ -1,9 +1,10 @@
 {
-  "radius_px": 90,
+  "preset": "Gargantua",
+  "hole_radius": 0.03,
   "fps": 30,
-  "deflection_k": 5.0,
-  "drift_amp": 120.0,
-  "disk_brightness": 1.6,
-  "render_scale": 1,
-  "center_y_ratio": 0.72
+  "drift_speed": 1.0,
+  "drift_amp": 60.0,
+  "center_y_ratio": 0.08,
+  "work_area": 0.0,
+  "lens_depth": 13.0
 }

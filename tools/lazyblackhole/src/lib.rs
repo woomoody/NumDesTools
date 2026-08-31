@@ -6,5 +6,5 @@ pub mod capture;
 pub mod config;
 pub mod gpu;
 pub mod lens;
-pub mod render;
+// pub mod render; // 老 CPU 软渲染，已被 GPU 移植版替代
 pub mod win;
