@@ -92,6 +92,9 @@ pub struct Config {
     pub expo: Option<f32>,
     /// LENS_DEPTH（弯曲强度，参考默认 13）
     pub lens_depth: f32,
+    /// 窗口大小倍率（窗口边长 = 14rh × win_scale，默认 1.0）
+    #[serde(default = "default_win_scale")]
+    pub win_scale: f32,
     // ---- 设置面板/自定义方案（serde 序列化到 json）----
     pub custom_name: Option<String>,
     pub custom_look: Option<DiskLook>,
@@ -105,6 +108,10 @@ pub struct Config {
     pub custom_wind: Option<f32>,
     pub custom_speed: Option<f32>,
     pub custom_star: Option<f32>,
+}
+
+fn default_win_scale() -> f32 {
+    1.0
 }
 
 impl Default for Config {
@@ -123,6 +130,7 @@ impl Default for Config {
             gain: None,
             expo: None,
             lens_depth: 13.0,
+            win_scale: 1.0,
             custom_name: None,
             custom_look: None,
             custom_roll: None,

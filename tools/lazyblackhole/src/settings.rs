@@ -29,7 +29,7 @@ struct SliderDef {
     digits: u32,
 }
 
-const SLIDERS: [SliderDef; 17] = [
+const SLIDERS: [SliderDef; 18] = [
     SliderDef { label: "阴影半径", min: 0.005, max: 0.100, digits: 3 }, // hole_radius
     SliderDef { label: "温度 K", min: 2000.0, max: 12000.0, digits: 0 }, // temp
     SliderDef { label: "倾角", min: 0.0, max: 3.14, digits: 2 },         // incl
@@ -47,6 +47,7 @@ const SLIDERS: [SliderDef; 17] = [
     SliderDef { label: "星点", min: 0.0, max: 1.0, digits: 2 },          // star
     SliderDef { label: "漂移速度", min: 0.0, max: 3.0, digits: 2 },      // drift_speed
     SliderDef { label: "帧率", min: 15.0, max: 144.0, digits: 0 },       // fps
+    SliderDef { label: "窗口大小×", min: 0.4, max: 3.0, digits: 2 },     // win_scale
 ];
 
 const ROW_H: i32 = 34;
@@ -63,6 +64,7 @@ fn val_id(i: usize) -> isize {
     2000 + i as isize
 }
 const ID_SAVE: isize = 3000;
+const ID_SAVE_CUSTOM: isize = 3003;
 const ID_RESET: isize = 3001;
 const ID_CLOSE: isize = 3002;
 
@@ -91,7 +93,8 @@ fn get_value(i: usize) -> f32 {
             13 => c.look().expo,
             14 => c.look().star,
             15 => c.drift_speed,
-            _ => c.fps as f32,
+            16 => c.fps as f32,
+            _ => c.win_scale,
         }
     }
 }
@@ -121,7 +124,8 @@ fn set_value(i: usize, v: f32) {
             13 => c.expo = Some(v),
             14 => c.custom_star = Some(v),
             15 => c.drift_speed = v,
-            _ => c.fps = v.round().clamp(15.0, 144.0) as u32,
+            16 => c.fps = v.round().clamp(15.0, 144.0) as u32,
+            _ => c.win_scale = v,
         }
         SETTINGS_DIRTY = true;
     }
@@ -242,9 +246,10 @@ pub fn open_settings(cfg: &mut Config) -> bool {
         // 底部按钮
         let by = MARGIN + n * ROW_H + 6;
         for (id, text, x) in [
-            (ID_SAVE, "另存为自定义方案", MARGIN),
-            (ID_RESET, "恢复预设", MARGIN + 160),
-            (ID_CLOSE, "关闭", MARGIN + 300),
+            (ID_SAVE, "保存", MARGIN),
+            (ID_SAVE_CUSTOM, "另存为自定义方案", MARGIN + 90),
+            (ID_RESET, "重置(方案默认)", MARGIN + 240),
+            (ID_CLOSE, "关闭", MARGIN + 380),
         ] {
             let _ = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -322,13 +327,15 @@ unsafe extern "system" fn settings_proc(
                 }
                 ID_RESET => {
                     unsafe {
-                        // 恢复：清掉所有自定义覆盖
+                        // 恢复当前方案的出厂默认：清自定义覆盖 + 全局参数回默认
                         if !SETTINGS_CFG.is_null() {
                             let c = &mut *SETTINGS_CFG;
                             c.temp = None;
                             c.incl = None;
                             c.gain = None;
                             c.expo = None;
+                            c.custom_name = None;
+                            c.custom_look = None;
                             c.custom_roll = None;
                             c.custom_inner = None;
                             c.custom_outer = None;
@@ -339,17 +346,62 @@ unsafe extern "system" fn settings_proc(
                             c.custom_wind = None;
                             c.custom_speed = None;
                             c.custom_star = None;
+                            c.hole_radius = 0.02;
+                            c.win_scale = 1.0;
+                            c.fps = 120;
+                            c.drift_speed = 1.0;
                             SETTINGS_DIRTY = true;
+                        }
+                        // 刷新所有滑条到新值
+                        for (i, def) in SLIDERS.iter().enumerate() {
+                            let htrk = GetDlgItem(hwnd, trk_id(i) as i32);
+                            if let Ok(t) = htrk {
+                                let cur = get_value(i);
+                                let pos = ((cur - def.min) / (def.max - def.min) * 1000.0)
+                                    .round()
+                                    .clamp(0.0, 1000.0) as i32;
+                                let _ = SendMessageW(t, TBM_SETPOS, WPARAM(1), LPARAM(pos as _));
+                            }
+                            let hwnd_val = GetDlgItem(hwnd, val_id(i) as i32);
+                            if let Ok(hv) = hwnd_val {
+                                let _ = SetWindowTextW(
+                                    hv,
+                                    PCWSTR(windows::core::HSTRING::from(fmt_value(i, get_value(i))).as_ptr()),
+                                );
+                            }
                         }
                     }
                     let _ = MessageBoxW(
                         hwnd,
-                        w!("已恢复为当前预设的原始参数"),
+                        w!("已恢复为当前方案的默认参数（未写盘——点「保存」生效）"),
                         w!("lazyblackhole"),
                         MB_OK | MB_ICONINFORMATION,
                     );
                 }
                 ID_SAVE => {
+                    unsafe {
+                        // 写 json + 若 win_scale 变化请求窗口重建
+                        if !SETTINGS_CFG.is_null() {
+                            let c = &mut *SETTINGS_CFG;
+                            let cur_rh = c.hole_radius;
+                            let ws = c.win_scale;
+                            let rh = cur_rh * 1.0; // rh 由渲染侧算，这里传倍率基准
+                            // 目标窗口边长 = 14 * hole_radius * mon_h * win_scale
+                            // 渲染线程自己算 mon_h，这里传"需要重建"信号量：
+                            let _ = rh;
+                            crate::settings::request_window_resize(c);
+                            let _ = ws;
+                        }
+                        persist_config();
+                    }
+                    let _ = MessageBoxW(
+                        hwnd,
+                        w!("已保存。窗口大小变化将在瞬间应用。"),
+                        w!("lazyblackhole"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                ID_SAVE_CUSTOM => {
                     unsafe {
                         if !SETTINGS_CFG.is_null() {
                             let c = &mut *SETTINGS_CFG;
@@ -372,6 +424,7 @@ unsafe extern "system" fn settings_proc(
                             });
                             SETTINGS_DIRTY = true;
                         }
+                        persist_config();
                     }
                     let _ = MessageBoxW(
                         hwnd,
@@ -434,5 +487,37 @@ pub fn refresh(hwnd_main: HWND) {
             true.into()
         }
         let _ = EnumWindows(Some(cb), LPARAM(0));
+    }
+}
+
+
+/// 保存按钮：请求渲染线程按 win_scale 调整窗口尺寸并重建 GPU
+pub fn request_window_resize(cfg: &Config) {
+    unsafe {
+        if !SETTINGS_CFG.is_null() {
+            let c = &*SETTINGS_CFG;
+            // 渲染线程用 mon_h 计算：这里发 win_scale 相对的"重建"信号——
+            // 传 1（表示需要重建），渲染线程读 cfg.win_scale 自行算尺寸
+            REQUEST_SIZE_FLAG.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+pub static REQUEST_SIZE_FLAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 写 json（exe 旁）
+pub fn persist_config() {
+    unsafe {
+        if !SETTINGS_CFG.is_null() {
+            let c = &*SETTINGS_CFG;
+            if let Ok(j) = serde_json::to_string_pretty(c) {
+                if let Some(p) = std::env::current_exe()
+                    .ok()
+                    .and_then(|d| d.parent().map(|d| d.join("lazyblackhole.json")))
+                {
+                    let _ = std::fs::write(p, j);
+                }
+            }
+        }
     }
 }

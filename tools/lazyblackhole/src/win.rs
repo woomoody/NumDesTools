@@ -53,6 +53,8 @@ struct Frame {
     /// 所属显示器原点（跨屏切换时更新）
     mon_x: i32,
     mon_y: i32,
+    /// 所属显示器索引（跨屏切换时更新）
+    mon_idx: usize,
     /// 捕获重建冷却
     retry_at: std::time::Instant,
     /// visible 模式（掩码防自反馈，替代 WDA）
@@ -119,7 +121,7 @@ pub fn run() -> Res<()> {
         // exp(-7.84)≈0.04% → 内容与原样桌面逐像素一致，无边可见）。
         // 全分辨率 1:1 渲染（无拉伸糊化）；整窗可拖动；不挡屏幕其余区域。
         let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        let w = ((rh * 14.0) as usize).min(mon_w).min(mon_h);
+        let w = (((rh * 14.0) * cfg.win_scale) as usize).min(mon_w).min(mon_h);
         let h = w;
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
         let init_y = mon_y + ((mon_h - h) / 2) as i32;
@@ -258,6 +260,7 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             mon_h: mon_h as i32,
             mon_x,
             mon_y,
+            mon_idx: monitor_index,
             retry_at: std::time::Instant::now(),
             visible,
             frozen_t: 0.0,
@@ -268,8 +271,6 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         let start = std::time::Instant::now();
         let mut msg = MSG::default();
         let mut pause_mark: Option<std::time::Instant> = None;
-    let mut last_persist = std::time::Instant::now();
-    let mut last_persist_sig = String::new();
     let mut pause_total = std::time::Duration::ZERO;
     let mut last_commit = std::time::Instant::now();
         let mut quit = false;
@@ -320,18 +321,34 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                     { let _ = std::fs::write(p, j); }
                 }
             }
-            // 定时持久化（2s，状态签名变化才写）
-            if last_persist.elapsed().as_secs_f32() > 2.0 {
-                last_persist = std::time::Instant::now();
-                if let Ok(sig) = serde_json::to_string(&cfg) {
-                    if sig != last_persist_sig {
-                        last_persist_sig = sig.clone();
-                        if let Some(p) = std::env::current_exe().ok()
-                            .and_then(|d| d.parent().map(|d| d.join("lazyblackhole.json")))
-                        { let _ = std::fs::write(p, serde_json::to_string_pretty(&cfg).unwrap_or_default()); }
-                    }
+            // 窗口尺寸变化请求（设置面板"保存"后发出）
+            let req = crate::settings::REQUEST_SIZE_FLAG.load(std::sync::atomic::Ordering::Relaxed);
+            if req > 0 {
+                crate::settings::REQUEST_SIZE_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
+                let rh = cfg.hole_radius * frame.mon_h as f32;
+                let new_w = (((rh * 14.0) * cfg.win_scale) as usize)
+                    .min(frame.mon_w as usize)
+                    .min(frame.mon_h as usize)
+                    .max(160);
+                unsafe {
+                    let _ = SetWindowPos(
+                        frame.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        new_w as i32,
+                        new_w as i32,
+                        SWP_NOMOVE | SWP_NOACTIVATE,
+                    );
+                }
+                // 重建 GPU（swapchain 尺寸跟随窗口）——重建失败则退出更干净
+                match rebuild_frame(&mut frame, &cfg) {
+                    Ok(()) => eprintln!("[lazyblackhole] 窗口已调整为 {new_w}px"),
+                    Err(e) => eprintln!("[lazyblackhole] 窗口调整失败: {e}"),
                 }
             }
+            // 持久化策略：仅「保存」按钮 / 菜单命令 / 另存自定义时写盘（settings::persist_config），
+            // 面板拖动只做实时预览不落盘。
             // 菜单状态 ← cfg（半径等由 render 侧持续读取）
             MENU_STATE_RADIUS_M.store((cfg.hole_radius * 1000.0) as i32, std::sync::atomic::Ordering::Relaxed);
             MENU_STATE_PRESET.store(
@@ -467,6 +484,7 @@ impl Frame {
             self.cap_h = nmh as u32;
             self.mon_x = nmx;
             self.mon_y = nmy;
+            self.mon_idx = new_idx;
             self.mon_w = nmw as i32;
             self.mon_h = nmh as i32;
             self.win_x = 0;
@@ -475,6 +493,46 @@ impl Frame {
             eprintln!("[lazyblackhole] 已切换到显示器 {new_idx}: {nmw}x{nmh} @({nmx},{nmy})");
             Ok(())
         }
+    }
+}
+
+/// 重建 GPU 渲染器（窗口尺寸变化后调用）：旧 renderer 整体 drop，新的
+/// swapchain 尺寸跟随当前窗口 rect。
+fn rebuild_frame(frame: &mut Frame, cfg: &Config) -> Res<()> {
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(frame.hwnd, &mut r).map_err(|e| e.to_string())?;
+        let nw = ((r.right - r.left).max(64)) as u32;
+        let nh = ((r.bottom - r.top).max(64)) as u32;
+        let mut gpu = crate::gpu::GpuRenderer::new(frame.hwnd, nw, nh)?;
+        // live_tex/mask 重建（尺寸不变，但换设备了必须重建）
+        let live_tex = gpu
+            .create_texture(frame.cap_w, frame.cap_h)
+            .expect("重建捕获纹理失败");
+        let snap = take_initial_snapshot(frame.mon_x, frame.mon_y, frame.cap_w as usize, frame.cap_h as usize);
+        gpu.upload_texture(&live_tex, &snap, frame.cap_w, frame.cap_h);
+        gpu.set_capture_source(Some(live_tex.clone()));
+        let mask_tex = if frame.visible {
+            let t = gpu.create_texture(frame.cap_w, frame.cap_h).ok();
+            if let Some(t) = &t {
+                let snap_mask = take_initial_snapshot(frame.mon_x, frame.mon_y, frame.cap_w as usize, frame.cap_h as usize);
+                gpu.upload_texture(t, &snap_mask, frame.cap_w, frame.cap_h);
+                gpu.set_mask_source(Some(t.clone()));
+            }
+            t
+        } else {
+            None
+        };
+        let _ = mask_tex;
+        // 捕获器绑定旧 device——重建
+        let cap = DxgiCapture::new(&gpu.device, frame.mon_idx, frame.cap_w, frame.cap_h).ok();
+        frame.gpu = gpu;
+        frame.capture = cap;
+        frame.live_tex = Some(live_tex);
+        frame.w = frame.w; // 窗口尺寸已由 SetWindowPos 生效，f.w/f.h 从 rect 更新：
+        frame.w = nw as usize;
+        frame.h = nh as usize;
+        Ok(())
     }
 }
 
@@ -651,7 +709,9 @@ const ID_MENU_PAUSE: i32 = 1;
 const ID_MENU_SIZE_PLUS: i32 = 18;
 const ID_MENU_SIZE_MINUS: i32 = 19;
 const ID_MENU_QUIT: i32 = 20;
-const ID_MENU_PRESET_BASE: i32 = 100; // 100..=115
+const ID_MENU_PRESET_BASE: i32 = 100;
+// 设置面板请求的窗口新边长（0=无请求；>0=目标像素边长）→ 渲染线程调整窗口+重建GPU
+static REQUEST_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // 100..=115
 /// 用户拖动累积偏移（显示器像素，wnd_proc 拖动结束时结算）
 static USER_OFF_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static USER_OFF_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
