@@ -404,6 +404,13 @@ public class LteData
             }
         }
 
+        // 同一个物理文件常被多个模版条目重复引用（如帮助表在#LTE数据模版里出现十几次，
+        // 靠No1/No2这种后缀区分导出多套数据）——不缓存的话每条目都会重新开关同一个文件，
+        // 前一次Save+Dispose的handle还没释放，下一条目就撞上自己的锁。这里按文件路径缓存，
+        // 循环内只写数据，全部写完后统一存一次、关一次。
+        var packageCache = new Dictionary<string, ExcelPackage>();
+        var dirtyPaths = new HashSet<string>();
+
         //替换通配符生成数据
         foreach (var modelSheet in modelValueAll)
         {
@@ -414,7 +421,8 @@ public class LteData
                 WkPath,
                 modelSheetName,
                 out ExcelWorksheet targetSheet,
-                out ExcelPackage targetExcel
+                out ExcelPackage targetExcel,
+                packageCache
             );
 
             if (targetSheet == null)
@@ -759,10 +767,38 @@ public class LteData
                 }
 
                 if (dataWritten)
-                    FileLockHelper.SaveWithRetry(targetExcel, targetExcel.File.FullName);
+                    dirtyPaths.Add(targetExcel.File.FullName);
             }
+        }
 
-            targetExcel?.Dispose();
+        // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
+        // 另存一份备份，不让这一个文件的问题拖垮其他本该正常导出的文件。
+        foreach (var (path, package) in packageCache)
+        {
+            try
+            {
+                if (dirtyPaths.Contains(path))
+                    FileLockHelper.SaveWithRetry(package);
+            }
+            catch (Exception ex)
+            {
+                var backupPath = SaveBackupCopy(package, path);
+                PluginLog.Write(
+                    $"[LTEData] save failed for {path}, backup saved to {backupPath}: {ex.Message}"
+                );
+                MessageBox.Show(
+                    $"「{Path.GetFileName(path)}」写入失败（可能被其他程序占用），这张表的数据没能写入原文件。\n\n"
+                        + $"已把这次要写入的数据另存为备份文件，你可以手动打开对比、合并进去：\n{backupPath}\n\n"
+                        + "其余表格不受影响，已正常导出。",
+                    "文件写入失败 —— 已生成备份",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+            }
+            finally
+            {
+                package.Dispose();
+            }
         }
         // 展示Excel单元格数据格式错误
         if (checkResult.Count > 0)
@@ -786,6 +822,24 @@ public class LteData
             string documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             string filePath = Path.Combine(documentsPath, "strDic.csv");
             SaveDictionaryToFile(strDictionary, filePath);
+        }
+    }
+
+    // 原文件写不进去时，把这次要写入的数据另存一份，方便用户手动打开对比、合并进原文件
+    private static string SaveBackupCopy(ExcelPackage package, string originalPath)
+    {
+        var dir = Path.GetDirectoryName(originalPath) ?? "";
+        var name = Path.GetFileNameWithoutExtension(originalPath);
+        var backupPath = Path.Combine(dir, $"{name}_导出备份_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx");
+        try
+        {
+            package.SaveAs(new FileInfo(backupPath));
+            return backupPath;
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[LTEData] backup save also failed for {originalPath}: {ex.Message}");
+            return "（备份也失败了，具体原因见插件日志）";
         }
     }
 

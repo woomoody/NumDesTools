@@ -1,154 +1,17 @@
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
-using OfficeOpenXml;
 
 namespace NumDesTools;
 
-/// <summary>
-/// 文件占用检测 + 重试保存工具。
-/// 使用 Windows Restart Manager API 定位占用文件的进程，不做通用重试框架。
-/// </summary>
+/// <summary>带重试的 EPPlus 保存工具，应对文件短暂被占用（如上一次 Save+Dispose 的 handle 还没释放）。</summary>
 public static class FileLockHelper
 {
-    // ─── Restart Manager P/Invoke ────────────────────────────────────────────────
-
-    private const int RM_SESSION_KEY_LEN = 32;
-    private const int CCH_RM_MAX_APP_NAME = 255;
-    private const int CCH_RM_MAX_SVC_NAME = 63;
-    private const int ERROR_MORE_DATA = 234;
-    private const int ERROR_SUCCESS = 0;
-
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
-    private static extern int RmStartSession(
-        out uint pSessionHandle,
-        int dwSessionFlags,
-        StringBuilder strSessionKey
-    );
-
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
-    private static extern int RmRegisterResources(
-        uint dwSessionHandle,
-        uint nFiles,
-        string[] rgsFileNames,
-        uint nApplications,
-        RM_UNIQUE_PROCESS[]? rgApplications,
-        uint nServices,
-        string[]? rgsServiceNames
-    );
-
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
-    private static extern int RmGetList(
-        uint dwSessionHandle,
-        out uint pnProcInfoNeeded,
-        ref uint pnProcInfo,
-        [In, Out] RM_PROCESS_INFO[]? rgAffectedApps,
-        ref uint lpdwRebootReasons
-    );
-
-    [DllImport("rstrtmgr.dll")]
-    private static extern int RmEndSession(uint dwSessionHandle);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct RM_UNIQUE_PROCESS
-    {
-        public uint dwProcessId;
-        public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct RM_PROCESS_INFO
-    {
-        public RM_UNIQUE_PROCESS Process;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_APP_NAME + 1)]
-        public string strAppName;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_SVC_NAME + 1)]
-        public string strServiceShortName;
-        public RM_APP_TYPE ApplicationType;
-        public uint AppStatus;
-        public uint TSSessionId;
-
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool bRestartable;
-    }
-
-    private enum RM_APP_TYPE
-    {
-        RmUnknownApp = 0,
-        RmMainWindow = 1,
-        RmOtherWindow = 2,
-        RmService = 3,
-        RmExplorer = 4,
-        RmConsole = 5,
-        RmCritical = 1000,
-    }
-
-    /// <summary>查询占用指定文件路径的进程列表。失败返回空列表。</summary>
-    public static List<(string ProcessName, uint Pid)> FindLockingProcesses(string filePath)
-    {
-        var result = new List<(string, uint)>();
-        uint sessionHandle = 0;
-        var sessionKey = new StringBuilder(RM_SESSION_KEY_LEN);
-
-        if (RmStartSession(out sessionHandle, 0, sessionKey) != ERROR_SUCCESS)
-            return result;
-
-        try
-        {
-            var files = new[] { filePath };
-            if (
-                RmRegisterResources(sessionHandle, (uint)files.Length, files, 0, null, 0, null)
-                != ERROR_SUCCESS
-            )
-                return result;
-
-            uint procInfoNeeded = 0;
-            uint procInfo = 0;
-            uint rebootReasons = 0;
-
-            int ret = RmGetList(
-                sessionHandle,
-                out procInfoNeeded,
-                ref procInfo,
-                null,
-                ref rebootReasons
-            );
-            if (ret != ERROR_MORE_DATA || procInfoNeeded == 0)
-                return result;
-
-            var infos = new RM_PROCESS_INFO[procInfoNeeded];
-            procInfo = procInfoNeeded;
-            ret = RmGetList(
-                sessionHandle,
-                out procInfoNeeded,
-                ref procInfo,
-                infos,
-                ref rebootReasons
-            );
-
-            if (ret != ERROR_SUCCESS)
-                return result;
-
-            for (int i = 0; i < procInfoNeeded; i++)
-                result.Add((infos[i].strAppName, infos[i].Process.dwProcessId));
-        }
-        finally
-        {
-            RmEndSession(sessionHandle);
-        }
-
-        return result;
-    }
-
-    // ─── 重试保存 ────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// 带重试的 EPPlus 保存。遇到 IOException 时重试最多 3 次（间隔 200ms）。
-    /// 重试耗尽后尝试定位占用进程并通过 WPF 弹窗提示。
+    /// 带重试的 EPPlus 保存。文件被占用时重试最多 3 次（间隔 200ms），重试耗尽则把原始异常抛给调用方，
+    /// 由调用方决定后续处理（如另存备份）。EPPlus 遇到文件占用时不会直接抛 IOException，
+    /// 而是包一层 InvalidOperationException/Exception，真正的 IOException 在 InnerException 深处，
+    /// 所以判断要沿 InnerException 链找，不能只 catch (IOException)。
     /// </summary>
-    public static void SaveWithRetry(OfficeOpenXml.ExcelPackage package, string filePath)
+    public static void SaveWithRetry(OfficeOpenXml.ExcelPackage package)
     {
         const int maxRetries = 3;
         const int retryDelayMs = 200;
@@ -160,35 +23,22 @@ public static class FileLockHelper
                 package.Save();
                 return;
             }
-            catch (IOException) when (attempt < maxRetries)
+            catch (Exception ex) when (attempt < maxRetries && IsFileLockException(ex))
             {
                 Thread.Sleep(retryDelayMs);
             }
-            catch (IOException)
-            {
-                // 最后一次也失败了，定位占用进程
-                var lockers = FindLockingProcesses(filePath);
-                ShowFileLockDialog(filePath, lockers);
-                throw;
-            }
+            // 第3次(最后一次)重试条件不满足，异常直接抛出循环，调用方决定后续处理（如另存备份）
         }
     }
 
-    // ─── WPF 弹窗 ────────────────────────────────────────────────────────────────
-
-    private static void ShowFileLockDialog(
-        string filePath,
-        List<(string ProcessName, uint Pid)> lockers
-    )
+    /// <summary>沿 InnerException 链判断是否为"文件被占用"类的 IOException。</summary>
+    private static bool IsFileLockException(Exception ex)
     {
-        // 必须在 STA 线程上创建 WPF 窗口
-        var thread = new Thread(() =>
+        for (var cur = ex; cur != null; cur = cur.InnerException)
         {
-            var window = new FileLockWindow(filePath, lockers);
-            window.ShowDialog();
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
+            if (cur is IOException)
+                return true;
+        }
+        return false;
     }
 }

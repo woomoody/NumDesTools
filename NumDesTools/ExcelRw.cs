@@ -56,7 +56,8 @@ public static partial class PubMetToExcel
         dynamic excelPath,
         dynamic excelName,
         out ExcelWorksheet sheet,
-        out ExcelPackage excel
+        out ExcelPackage excel,
+        Dictionary<string, ExcelPackage> packageCache = null
     )
     {
         sheet = null;
@@ -125,7 +126,16 @@ public static partial class PubMetToExcel
             return errorList;
         }
 
-        excel = new ExcelPackage(new FileInfo(path));
+        // 复用缓存：同一次导出里同一个文件被多个模版条目反复引用（同名表格导出多套数据的场景）时，
+        // 避免反复开关同一文件触发自锁（前一次 Save+Dispose 的 handle 还没释放，下一次 new 就撞上）。
+        bool reusedFromCache = packageCache != null && packageCache.TryGetValue(path, out excel);
+        if (!reusedFromCache)
+        {
+            excel = new ExcelPackage(new FileInfo(path));
+            if (packageCache != null)
+                packageCache[path] = excel;
+        }
+
         ExcelWorkbook workBook;
         try
         {
@@ -136,7 +146,9 @@ public static partial class PubMetToExcel
             errorExcelLog = excelRealName + "#不能创建WorkBook对象" + ex.Message;
             errorList.Add((excelRealName, errorExcelLog, excelRealName));
 
-            excel?.Dispose();
+            // 缓存里的包可能还有其他条目依赖，只有本次新开的才能安全释放
+            if (!reusedFromCache)
+                excel?.Dispose();
 
             return errorList;
         }
@@ -150,7 +162,8 @@ public static partial class PubMetToExcel
             errorExcelLog = excelRealName + "#不能创建WorkBook对象" + ex.Message;
             errorList.Add((excelRealName, errorExcelLog, excelRealName));
 
-            excel?.Dispose();
+            if (!reusedFromCache)
+                excel?.Dispose();
             return errorList;
         }
 
@@ -238,9 +251,7 @@ public static partial class PubMetToExcel
         if (val == null)
             return false;
 
-        var cellStr = val is double d
-            ? d.ToString(CultureInfo.InvariantCulture)
-            : val.ToString();
+        var cellStr = val is double d ? d.ToString(CultureInfo.InvariantCulture) : val.ToString();
 
         return !string.IsNullOrEmpty(cellStr) && cellStr == searchValue;
     }
