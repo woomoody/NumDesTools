@@ -1,0 +1,16 @@
+# Build and runtime outputs
+build/
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.lib
+blackhole_debug*.txt
+runtime_stdout.txt
+runtime_stderr.txt
+run_stdout.txt
+run_stderr.txt
+visual_capture*.png
+visual_capture*.ppm
+tools/desktop_capture.exe
