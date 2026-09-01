@@ -95,10 +95,31 @@ pub struct Config {
     /// 窗口大小倍率（窗口边长 = 14rh × win_scale，默认 1.0）
     #[serde(default = "default_win_scale")]
     pub win_scale: f32,
-    /// 点击穿透（RGN 椭圆：椭圆外穿透/椭圆内可拖可右键），默认开启
+    /// 点击穿透（整窗穿透）
     #[serde(default = "default_true")]
     pub clickthrough: bool,
-    // ---- 设置面板/自定义方案（serde 序列化到 json）----
+    /// 是否从最小尺寸成长到最大尺寸，关闭时保持最大尺寸
+    #[serde(default)]
+    pub grow_enabled: bool,
+    /// 成长起始尺寸，相对于最大尺寸
+    #[serde(default = "default_initial_size")]
+    pub initial_size: f32,
+    /// 最大尺寸倍率；当前 C++ 基线为原始最大值的 50%
+    #[serde(default = "default_maximum_size")]
+    pub maximum_size: f32,
+    /// 生命周期成长秒数
+    #[serde(default = "default_life_seconds")]
+    pub life_seconds: f32,
+    /// 湮灭秒数
+    #[serde(default = "default_annihilation_seconds")]
+    pub annihilation_seconds: f32,
+    /// 0=主屏，1=副屏，2=虚拟桌面双屏
+    #[serde(default)]
+    pub display_mode: u32,
+    /// 黑洞运动速度倍率
+    #[serde(default = "default_movement_speed")]
+    pub movement_speed: f32,
+
     pub custom_name: Option<String>,
     pub custom_look: Option<DiskLook>,
     pub custom_roll: Option<f32>,
@@ -115,6 +136,26 @@ pub struct Config {
 
 fn default_win_scale() -> f32 {
     1.0
+}
+
+fn default_initial_size() -> f32 {
+    0.30
+}
+
+fn default_maximum_size() -> f32 {
+    0.50
+}
+
+fn default_life_seconds() -> f32 {
+    45.0
+}
+
+fn default_annihilation_seconds() -> f32 {
+    0.5
+}
+
+fn default_movement_speed() -> f32 {
+    0.5
 }
 
 fn default_true() -> bool {
@@ -139,6 +180,13 @@ impl Default for Config {
             lens_depth: 13.0,
             win_scale: 1.0,
             clickthrough: true,
+            grow_enabled: false,
+            initial_size: 0.30,
+            maximum_size: 0.50,
+            life_seconds: 45.0,
+            annihilation_seconds: 0.5,
+            display_mode: 0,
+            movement_speed: 0.5,
             custom_name: None,
             custom_look: None,
             custom_roll: None,
