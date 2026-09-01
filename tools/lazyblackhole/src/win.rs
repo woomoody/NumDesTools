@@ -123,17 +123,26 @@ pub fn run() -> Res<()> {
             .get(cfg.monitor.unwrap_or(0))
             .copied()
             .unwrap_or(monitors[0]);
+        let virtual_layout = if cfg.display_mode == 2 {
+            Some(crate::desktop_layout::VirtualDesktopLayout::new(
+                monitors
+                    .iter()
+                    .map(|r| crate::desktop_layout::DesktopRect::new(r.left, r.top, r.right, r.bottom))
+                    .collect(),
+            ))
+        } else {
+            None
+        };
         let (mon_x, mon_y, mon_w, mon_h) = match cfg.display_mode {
             1 if monitors.len() > 1 => {
                 let r = monitors[1];
                 (r.left, r.top, (r.right - r.left) as usize, (r.bottom - r.top) as usize)
             }
             2 => {
-                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
-                let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
-                (vx, vy, vw as usize, vh as usize)
+                let layout = virtual_layout.as_ref().expect("virtual layout");
+                let (x, y) = layout.origin();
+                let (w, h) = layout.size();
+                (x, y, w as usize, h as usize)
             }
             _ => (mon.left, mon.top, (mon.right - mon.left) as usize, (mon.bottom - mon.top) as usize),
         };
@@ -281,6 +290,10 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             gpu.create_texture(mon_w as u32, mon_h as u32)
                 .expect("创建捕获纹理失败")
         });
+        eprintln!(
+            "[lazyblackhole] capture geometry origin=({}, {}) size={}x{} mode={}",
+            mon_x, mon_y, mon_w, mon_h, cfg.display_mode
+        );
 
         // 先填一张初始快照（捕获第一帧到来之前不至于全黑）
         if let Some(tex) = &live_tex {
@@ -466,9 +479,14 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                     eprintln!("[lazyblackhole] 帧失败: {e}");
                 }
                 last_commit = std::time::Instant::now();
-                // 首帧渲染完成后再启用 layered（GL 参考顺序：先渲染后分层，
-                // 避免 SLWA 自动显示未渲染的空窗口）
-                // (纯净测试：不加 layered，只靠 WM_NCHITTEST=HTTRANSPARENT)
+        // 首帧渲染完成后再启用 layered（GL 参考顺序：先渲染后分层，
+        // 避免 SLWA 自动显示未渲染的空窗口）
+        if clickthrough {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let layered = style | WS_EX_LAYERED.0 as i32;
+            SetWindowLongW(hwnd, GWL_EXSTYLE, layered);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }

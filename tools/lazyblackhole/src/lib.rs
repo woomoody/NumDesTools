@@ -4,6 +4,7 @@
 
 pub mod capture;
 pub mod config;
+pub mod desktop_layout;
 pub mod gpu;
 pub mod settings;
 pub mod lens;
