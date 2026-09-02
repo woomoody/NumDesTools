@@ -150,14 +150,10 @@ pub fn run() -> Res<()> {
         // 方形小窗：边长 = 14rh（半径 7rh = 完整弯曲衰减窗，窗边处弯曲残余
         // exp(-7.84)≈0.04% → 内容与原样桌面逐像素一致，无边可见）。
         // 全分辨率 1:1 渲染（无拉伸糊化）；整窗可拖动；不挡屏幕其余区域。
-        let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        let w = (((rh * 14.0) * cfg.win_scale) as usize)
-            .min(mon_w)
-            .min(mon_h)
-            .max(160);
-        let h = w;
-        let init_x = mon_x + ((mon_w - w) / 2) as i32;
-        let init_y = mon_y + ((mon_h - h) / 2) as i32;
+        let w = mon_w;
+        let h = mon_h;
+        let init_x = mon_x;
+        let init_y = mon_y;
 
         // 注意：不要加 WS_EX_TRANSPARENT —— 实测它会破坏 DWM 对 DX swapchain
         // 内容的合成（窗口显示为纯黑 backbuffer），鼠标穿透改由 RGN 圆外区域保证
@@ -843,7 +839,7 @@ fn render_one(
         LAST_AUTO_CY.store(cy as i32, std::sync::atomic::Ordering::Relaxed);
 
         let look = cfg.look();
-        let ss = 1.0f32; // 1:1 渲染（显示尺寸/渲染尺寸 = 1）
+        let ss = 1.0f32;
         let mut uniforms = crate::gpu::Uniforms {
             resolution: [f.gpu.width as f32, f.gpu.height as f32],
             time: t,
@@ -862,13 +858,11 @@ fn render_one(
                 [0.0, 0.0, ss, 0.0]
             },
         };
-        uniforms.radius_px = cfg.hole_radius * lifecycle_size;
-        uniforms.look3[2] = if cfg.grow_enabled {
-            cfg.hole_radius * lifecycle_size
-        } else {
-            cfg.hole_radius
-        };
-        // 纯净测试：正常 Present，不用 GDI 呈现
+    let mut render_size = lifecycle_size;
+    if !cfg.grow_enabled {
+        render_size = cfg.maximum_size;
+    }
+    uniforms.radius_px = cfg.hole_radius * render_size;
         f.gpu.draw_frame(&uniforms);
         Ok(())
     }
