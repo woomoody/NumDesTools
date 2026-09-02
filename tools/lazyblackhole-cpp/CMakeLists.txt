@@ -40,6 +40,7 @@ add_executable(blackhole
     src/bloom_renderer.cpp
     src/win32_gl.cpp
     src/monitors.cpp
+    src/preset_policy.cpp
     src/win32_window.cpp
     src/d3d11_renderer.cpp
     resource.rc
@@ -68,6 +69,13 @@ target_link_libraries(blackhole PRIVATE
     advapi32
     wtsapi32
 )
+
+    add_executable(blackhole_preset_policy_test
+        tests/preset_policy_test.cpp
+        src/preset_policy.cpp
+    )
+    enable_testing()
+    add_test(NAME blackhole_preset_policy COMMAND blackhole_preset_policy_test)
 
 # Compile with MSYS2 GCC (ucrt64)
 if(MINGW)

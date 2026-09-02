@@ -56,5 +56,6 @@ uniform float uHomeY = 0.04;       // initial hole home Y (0=top, 1=bottom)
 uniform int uFollowMouse = 0;      // 1=lock hole center to uHomeX/uHomeY
 uniform float uRandPhase = 0.0;    // random phase offset for trajectory
 uniform float uPresetOffset = 0.0; // random time offset for preset cycling (seconds)
+uniform int uCyclePreset = -1;      // lifecycle-selected preset; -1 keeps slot cycling
 
 out vec4 fragColor;

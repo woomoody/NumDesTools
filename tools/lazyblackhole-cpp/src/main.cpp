@@ -35,6 +35,7 @@
 #include "dpi_awareness.h"
 #include "win32_gl.h"
 #include "monitors.h"
+#include "preset_policy.h"
 #ifdef BLACKHOLE_USE_D3D11
 #include "d3d11_renderer.h"
 #include "win32_window.h"
@@ -321,6 +322,7 @@ static bool buildFragmentShader(std::string& out, FILE* debugLog) {
                     "DiskLook demoLook() {\n"
                     "    if (uPresetCount > 0) {\n"
                     "        int n = int(clamp(float(uPresetCount), 1.0, float(MAX_PRESETS)));\n"
+                    "        if (uCyclePreset >= 0) return demoPreset(min(uCyclePreset, n - 1));\n"
                     "        float f; int i0, i1;\n"
                     "        if (uPlayMode == 0) {\n"
                     "            float raw = (iTime + uPresetOffset) / max(uSlotSec, 0.5);\n"
@@ -977,7 +979,9 @@ int main(int argc, char* argv[]) {
         SetCurrentDirectoryA(p);
     }
 
-    bool isRenderer = (argc >= 2 && strcmp(argv[1], "--render") == 0);
+    // CLI 默认直接启动渲染器，保持已验证的 C++ 黑洞体验：
+    // 托盘提供暂停/预设/参数设置/退出；配置页通过 --config 显式打开。
+    bool isRenderer = (argc == 1) || (argc >= 2 && strcmp(argv[1], "--render") == 0);
     bool isConfig = (argc >= 2 && strcmp(argv[1], "--config") == 0);
     bool isMonitor = (argc >= 2 && strcmp(argv[1], "--monitor") == 0);
 
@@ -1469,12 +1473,17 @@ int main(int argc, char* argv[]) {
     GLint locFollowMouse = gl_GetUniformLocation(program, "uFollowMouse");
     GLint locPhase  = gl_GetUniformLocation(program, "uRandPhase");
     GLint locPresetOff = gl_GetUniformLocation(program, "uPresetOffset");
+    GLint locCyclePreset = gl_GetUniformLocation(program, "uCyclePreset");
 
     // ---- 随机化初始位置、轨迹和预设 ----
     // 一屏一黑洞: 子进程用 screenIdx 给种子加偏移，确保各屏黑洞行为独立。
     // 否则同秒启动的父子进程会拿到相同的 time(nullptr) → 相同的 rand() 序列 →
     // 相同的 home/phase/presetOff，两个屏的黑洞动作完全同步。
     unsigned seed = (unsigned)time(nullptr) + (unsigned)(screenIdx + 1) * 2654435761u;
+    unsigned presetRandomState = seed ^ 0x9e3779b9u;
+    int activePresetIndex = NextPresetIndex(
+        cfg.playMode, cfg.presetCount, -1, presetRandomState);
+    presetRandomState = presetRandomState * 1664525u + 1013904223u;
     srand(seed);
     // 随机出生位置：避免边缘，范围 [0.15, 0.85]
     float randHomeX = 0.15f + 0.70f * (float)rand() / (float)RAND_MAX;
@@ -1642,6 +1651,7 @@ int main(int argc, char* argv[]) {
         gl_Uniform1i(locFollowMouse, cfg.followMouse ? 1 : 0);
         gl_Uniform1f(locPhase, phaseOffset);
         gl_Uniform1f(locPresetOff, presetOffset);
+        gl_Uniform1i(locCyclePreset, activePresetIndex);
         gl_BindVertexArray(vao); gl_DrawArrays(GL_TRIANGLE_STRIP,0,4); gl_BindVertexArray(0);
         gl_UseProgram(0);
         Bloom_EndScene(bloom, fbW, fbH, bloomActive);
@@ -1732,6 +1742,11 @@ int main(int argc, char* argv[]) {
             cfg.presets[0] = cfg.presets[trayPreset];
             cfg.presetCount = 1;
             if (debugLog) fprintf(debugLog, "[Tray] preset=%d selected\n", trayPreset);
+        }
+        const int trayPlayMode = Win32GL_TakeTrayPlayMode();
+        if (trayPlayMode >= 0 && trayPlayMode <= 2) {
+            cfg.playMode = trayPlayMode;
+            if (debugLog) fprintf(debugLog, "[Tray] play mode=%d selected\n", cfg.playMode);
         }
         int fbW, fbH; Win32GL_GetFramebufferSize(wgl, &fbW, &fbH);
         glViewport(0, 0, fbW, fbH);
@@ -2019,6 +2034,11 @@ int main(int argc, char* argv[]) {
             cycleDying = false;
             cycleStart = now;
             bornStart = now;
+            activePresetIndex = NextPresetIndex(
+                cfg.playMode, cfg.presetCount, activePresetIndex, presetRandomState);
+            presetRandomState = presetRandomState * 1664525u + 1013904223u;
+            if (debugLog) fprintf(debugLog, "[Cycle] next preset=%d mode=%d count=%d\n",
+                                  activePresetIndex, cfg.playMode, cfg.presetCount);
             srand((unsigned)time(nullptr) ^ (unsigned)GetCurrentProcessId());
             randHomeX = 0.15f + 0.70f * (float)rand() / (float)RAND_MAX;
             randHomeY = 0.15f + 0.70f * (float)rand() / (float)RAND_MAX;
@@ -2097,6 +2117,7 @@ int main(int argc, char* argv[]) {
         gl_Uniform1i(locFollowMouse, cfg.followMouse ? 1 : 0);
         gl_Uniform1f(locPhase, phaseOffset);
         gl_Uniform1f(locPresetOff, presetOffset);
+        gl_Uniform1i(locCyclePreset, activePresetIndex);
 
         gl_BindVertexArray(vao);
         gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);

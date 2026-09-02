@@ -74,6 +74,9 @@ bool Win32GL_TakeTrayExit();
 // 返回并清除托盘预设选择；-1 表示没有新选择。
 int Win32GL_TakeTrayPreset();
 
+// 返回并清除托盘“湮灭后预设顺序”选择；-1 表示无新选择。
+int Win32GL_TakeTrayPlayMode();
+
 // 显示窗口
 void Win32GL_Show(Win32GL& wgl);
 

@@ -207,14 +207,14 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
         ImGui::Combo("显示器模式", &cfg.displayMode, displayModes, 3);
 
         ImGui::Separator();
-        const char* playModes[] = { "顺序播放", "循环播放", "随机播放" };
+        const char* playModes[] = { "湮灭后正序", "湮灭后倒序", "湮灭后随机" };
         ImGui::Combo("播放模式", &cfg.playMode, playModes, 3);
         if (cfg.playMode == 0) {
-            ImGui::TextDisabled("  播完停留在最后一个");
+            ImGui::TextDisabled("  每次湮灭后切换到下一个预设");
         } else if (cfg.playMode == 1) {
-            ImGui::TextDisabled("  播完回到第一个");
+            ImGui::TextDisabled("  每次湮灭后切换到上一个预设");
         } else {
-            ImGui::TextDisabled("  随机抽取");
+            ImGui::TextDisabled("  每次湮灭后随机选择一个预设");
         }
 
         ImGui::InputFloat("每预设时长(秒)", &cfg.slotSec, 0.5f, 5.0f, "%.1f");

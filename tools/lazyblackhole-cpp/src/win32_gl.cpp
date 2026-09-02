@@ -56,6 +56,8 @@ constexpr UINT WIN32GL_TRAY_PAUSE = 1001;
 constexpr UINT WIN32GL_TRAY_EXIT = 1002;
 constexpr UINT WIN32GL_TRAY_SETTINGS = 1003;
 constexpr UINT WIN32GL_TRAY_PRESET_BASE = 1100;
+constexpr UINT WIN32GL_TRAY_PLAYMODE_BASE = 1200;
+constexpr UINT WIN32GL_TRAY_PLAYMODE_COUNT = 3;
 static const wchar_t* const kTrayPresetNames[] = {
     L"Inferno", L"Gargantua", L"M87* Donut", L"Face-on Ember",
     L"Quasar", L"Blazar", L"Pure Lens", L"Inferno 2",
@@ -66,6 +68,7 @@ static HWND g_trayHwnd = nullptr;
 static Win32GLState* g_trayState = nullptr;
 static volatile LONG g_trayPaused = 0;
 static volatile LONG g_trayPreset = -1;
+static volatile LONG g_trayPlayMode = -1;
 static volatile LONG g_trayMenuOpen = 0;
 static HANDLE g_trayThread = nullptr;
 static DWORD g_trayThreadId = 0;
@@ -87,6 +90,11 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         kTrayPresetNames[i]);
         }
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, L"预设");
+        HMENU playModes = CreatePopupMenu();
+        AppendMenuW(playModes, MF_STRING, WIN32GL_TRAY_PLAYMODE_BASE + 0, L"湮灭后正序");
+        AppendMenuW(playModes, MF_STRING, WIN32GL_TRAY_PLAYMODE_BASE + 1, L"湮灭后倒序");
+        AppendMenuW(playModes, MF_STRING, WIN32GL_TRAY_PLAYMODE_BASE + 2, L"湮灭后随机");
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)playModes, L"切换顺序");
         AppendMenuW(menu, MF_STRING, WIN32GL_TRAY_SETTINGS, L"参数设置...");
         AppendMenuW(menu, MF_STRING, WIN32GL_TRAY_EXIT, L"退出黑洞");
         POINT pt; GetCursorPos(&pt);
@@ -98,6 +106,9 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (command >= WIN32GL_TRAY_PRESET_BASE &&
                    command < WIN32GL_TRAY_PRESET_BASE + _countof(kTrayPresetNames)) {
             InterlockedExchange(&g_trayPreset, (LONG)(command - WIN32GL_TRAY_PRESET_BASE));
+        } else if (command >= WIN32GL_TRAY_PLAYMODE_BASE &&
+                   command < WIN32GL_TRAY_PLAYMODE_BASE + WIN32GL_TRAY_PLAYMODE_COUNT) {
+            InterlockedExchange(&g_trayPlayMode, (LONG)(command - WIN32GL_TRAY_PLAYMODE_BASE));
         } else if (command == WIN32GL_TRAY_SETTINGS) {
             wchar_t exe[MAX_PATH] = {};
             GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -609,6 +620,10 @@ bool Win32GL_TakeTrayExit() {
 
 int Win32GL_TakeTrayPreset() {
     return (int)InterlockedExchange(&g_trayPreset, -1);
+}
+
+int Win32GL_TakeTrayPlayMode() {
+    return (int)InterlockedExchange(&g_trayPlayMode, -1);
 }
 
 void Win32GL_Show(Win32GL& wgl) {
