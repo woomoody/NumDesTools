@@ -1,8 +1,0 @@
-target/
-render_check.raw
-render_check.meta
-render_check.bmp
-dump_*.ppm
-dump_*.png
-*.log
-lbh_dump.ppm

@@ -1130,8 +1130,10 @@ public class LteData
                 if (findRankDataArray == null)
                     return;
 
-                var baseActivityIdArray = PubMetToExcel.ReadExcelDataC("LTE【基础】", 0, 0, 1, 1);
-                double baseActivityId = baseActivityIdArray?[0, 0] is double d ? d : 0;
+                // 设计表 B1 = 活动编号 × 10000；寻找关系地图 id 基数 = 活动编号 × 100，故 ÷100。
+                // 不能读 LTE【任务】B1——生成寻找数据时任务表未必已创建新数据
+                var baseActivityIdArray = PubMetToExcel.ReadExcelDataC("LTE【设计】", 0, 0, 1, 1);
+                double baseActivityId = baseActivityIdArray?[0, 0] is double d ? d / 100d : 0;
 
                 //寻找数据整理
                 var findArray = FindData(
@@ -1286,8 +1288,8 @@ public class LteData
                     return;
 
                 //寻找数据整理
-                var baseActivityIdArray2 = PubMetToExcel.ReadExcelDataC("LTE【基础】", 0, 0, 1, 1);
-                double baseActivityId2 = baseActivityIdArray2?[0, 0] is double d2 ? d2 : 0;
+                var baseActivityIdArray2 = PubMetToExcel.ReadExcelDataC("LTE【设计】", 0, 0, 1, 1);
+                double baseActivityId2 = baseActivityIdArray2?[0, 0] is double d2 ? d2 / 100d : 0;
                 var findArray = FindData(
                     copyArray,
                     dataTypeArray,
