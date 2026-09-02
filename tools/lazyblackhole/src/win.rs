@@ -123,16 +123,38 @@ pub fn run() -> Res<()> {
             .get(cfg.monitor.unwrap_or(0))
             .copied()
             .unwrap_or(monitors[0]);
-        let mon_x = mon.left;
-        let mon_y = mon.top;
-        let mon_w = (mon.right - mon.left).max(1) as usize;
-        let mon_h = (mon.bottom - mon.top).max(1) as usize;
+        let virtual_layout = if cfg.display_mode == 2 {
+            Some(crate::desktop_layout::VirtualDesktopLayout::new(
+                monitors
+                    .iter()
+                    .map(|r| crate::desktop_layout::DesktopRect::new(r.left, r.top, r.right, r.bottom))
+                    .collect(),
+            ))
+        } else {
+            None
+        };
+        let (mon_x, mon_y, mon_w, mon_h) = match cfg.display_mode {
+            1 if monitors.len() > 1 => {
+                let r = monitors[1];
+                (r.left, r.top, (r.right - r.left) as usize, (r.bottom - r.top) as usize)
+            }
+            2 => {
+                let layout = virtual_layout.as_ref().expect("virtual layout");
+                let (x, y) = layout.origin();
+                let (w, h) = layout.size();
+                (x, y, w as usize, h as usize)
+            }
+            _ => (mon.left, mon.top, (mon.right - mon.left) as usize, (mon.bottom - mon.top) as usize),
+        };
 
         // 方形小窗：边长 = 14rh（半径 7rh = 完整弯曲衰减窗，窗边处弯曲残余
         // exp(-7.84)≈0.04% → 内容与原样桌面逐像素一致，无边可见）。
         // 全分辨率 1:1 渲染（无拉伸糊化）；整窗可拖动；不挡屏幕其余区域。
         let rh = cfg.hole_radius * mon_h as f32; // 阴影半径（物理像素）
-        let w = (((rh * 14.0) * cfg.win_scale) as usize).min(mon_w).min(mon_h);
+        let w = (((rh * 14.0) * cfg.win_scale) as usize)
+            .min(mon_w)
+            .min(mon_h)
+            .max(160);
         let h = w;
         let init_x = mon_x + ((mon_w - w) / 2) as i32;
         let init_y = mon_y + ((mon_h - h) / 2) as i32;
@@ -268,6 +290,10 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
             gpu.create_texture(mon_w as u32, mon_h as u32)
                 .expect("创建捕获纹理失败")
         });
+        eprintln!(
+            "[lazyblackhole] capture geometry origin=({}, {}) size={}x{} mode={}",
+            mon_x, mon_y, mon_w, mon_h, cfg.display_mode
+        );
 
         // 先填一张初始快照（捕获第一帧到来之前不至于全黑）
         if let Some(tex) = &live_tex {
@@ -314,8 +340,15 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
         };
 
         let frame_dur = std::time::Duration::from_millis((1000.0 / cfg.fps as f64).max(1.0) as u64);
-        let start = std::time::Instant::now();
         let mut msg = MSG::default();
+        let start = std::time::Instant::now();
+        let mut lifecycle = crate::lifecycle::Lifecycle::new(
+            cfg.grow_enabled,
+            cfg.initial_size * 0.5,
+            cfg.life_seconds,
+            cfg.maximum_size,
+        );
+        let mut last_lifecycle = std::time::Instant::now();
         let mut pause_mark: Option<std::time::Instant> = None;
     let mut pause_total = std::time::Duration::ZERO;
     let mut last_commit = std::time::Instant::now();
@@ -423,15 +456,37 @@ const HOTKEY_QUIT: i32 = 2; // Ctrl+Alt+B
                 pause_total += pm.elapsed();
             }
             if last_commit.elapsed() >= frame_dur {
+                let dt = last_lifecycle.elapsed().as_secs_f32();
+                last_lifecycle = std::time::Instant::now();
+                let lifecycle_event = lifecycle.advance(dt);
+                let lifecycle_size = lifecycle.size(0.0);
+                if lifecycle_event == crate::lifecycle::LifecycleEvent::Respawn {
+                    let seed = start.elapsed().as_nanos() as u64 ^ std::process::id() as u64;
+                    let x = 0.15 + 0.70 * ((seed % 10_000) as f32 / 10_000.0);
+                    let y = 0.15 + 0.70 * (((seed / 10_000) % 10_000) as f32 / 10_000.0);
+                    eprintln!("[lazyblackhole] respawn position=({x:.3},{y:.3}) size={lifecycle_size:.3}");
+                }
                 let t = (start + pause_total).elapsed().as_secs_f32();
                 let (rmx, rmy) = (frame.mon_x, frame.mon_y);
-                if let Err(e) = render_one(&mut frame, &cfg, t, rmx, rmy) {
+                if let Some(event) = match lifecycle_event {
+                    crate::lifecycle::LifecycleEvent::BeginAnnihilation => Some("annihilation"),
+                    crate::lifecycle::LifecycleEvent::Respawn => Some("respawn"),
+                    _ => None,
+                } {
+                    eprintln!("[lazyblackhole] lifecycle={event} size={lifecycle_size:.3}");
+                }
+                if let Err(e) = render_one(&mut frame, &cfg, t, rmx, rmy, lifecycle_size) {
                     eprintln!("[lazyblackhole] 帧失败: {e}");
                 }
                 last_commit = std::time::Instant::now();
-                // 首帧渲染完成后再启用 layered（GL 参考顺序：先渲染后分层，
-                // 避免 SLWA 自动显示未渲染的空窗口）
-                // (纯净测试：不加 layered，只靠 WM_NCHITTEST=HTTRANSPARENT)
+        // 首帧渲染完成后再启用 layered（GL 参考顺序：先渲染后分层，
+        // 避免 SLWA 自动显示未渲染的空窗口）
+        if clickthrough {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let layered = style | WS_EX_LAYERED.0 as i32;
+            SetWindowLongW(hwnd, GWL_EXSTYLE, layered);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -693,7 +748,18 @@ fn rebuild_frame(frame: &mut Frame, cfg: &Config) -> Res<()> {
 }
 
 /// 单帧：捕获新帧 → 更新 uniform（含窗口屏幕偏移）→ GPU draw → Present
-fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Res<()> {
+fn lifecycle_size_from_config(_cfg: &Config) -> f32 {
+    1.0
+}
+
+fn render_one(
+    f: &mut Frame,
+    cfg: &Config,
+    t: f32,
+    mon_x: i32,
+    mon_y: i32,
+    lifecycle_size: f32,
+) -> Res<()> {
     unsafe {
         let rh = cfg.hole_radius * f.mon_h as f32;
         // 实时捕获新帧（GPU→GPU）
@@ -778,7 +844,7 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
 
         let look = cfg.look();
         let ss = 1.0f32; // 1:1 渲染（显示尺寸/渲染尺寸 = 1）
-        let u = crate::gpu::Uniforms {
+        let mut uniforms = crate::gpu::Uniforms {
             resolution: [f.gpu.width as f32, f.gpu.height as f32],
             time: t,
             radius_px: rh,
@@ -796,8 +862,14 @@ fn render_one(f: &mut Frame, cfg: &Config, t: f32, mon_x: i32, mon_y: i32) -> Re
                 [0.0, 0.0, ss, 0.0]
             },
         };
+        uniforms.radius_px = cfg.hole_radius * lifecycle_size;
+        uniforms.look3[2] = if cfg.grow_enabled {
+            cfg.hole_radius * lifecycle_size
+        } else {
+            cfg.hole_radius
+        };
         // 纯净测试：正常 Present，不用 GDI 呈现
-        f.gpu.draw_frame(&u);
+        f.gpu.draw_frame(&uniforms);
         Ok(())
     }
 }

@@ -4,8 +4,10 @@
 
 pub mod capture;
 pub mod config;
+pub mod desktop_layout;
 pub mod gpu;
 pub mod settings;
 pub mod lens;
 // pub mod render; // 老 CPU 软渲染，已被 GPU 移植版替代
+pub mod lifecycle;
 pub mod win;
