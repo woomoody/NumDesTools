@@ -138,6 +138,73 @@ public class MergeReapplyTests : IDisposable
         Assert.Equal(firstMergeSha, page1[0].Sha); // --skip=1 取更早的 merge feature1
     }
 
+    [Fact]
+    public void GetMergeTreeRelation_CleanMerge_ReportsSameAsSecondParent()
+    {
+        // 干净合入（无冲突解决手改）：结果 tree == M² 的 tree → 完全采纳
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+
+        var relation = MergeReapply.GetMergeTreeRelation(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapply.MergeTreeRelation.SameAsSecondParent, relation);
+    }
+
+    [Fact]
+    public void GetMergeTreeRelation_DiscardMerge_ReportsSameAsFirstParent()
+    {
+        // 冲突合并且 -X ours 保留主分支侧 → 结果 tree 与第一父一致 → 丢弃型。
+        // feature 只改冲突文件 a.txt（否则非冲突变更会进入 M，tree 就不等于 M¹ 了）
+        Commit("a.txt", "base", "initial a");
+        Commit("b.txt", "b-content", "initial b");
+        Git("checkout -b feature");
+        Commit("a.txt", "feature", "feature changes a");
+        Git("checkout main");
+        Commit("a.txt", "main-overwrite", "main changes a (conflict source)");
+        Git("merge --no-ff --no-edit -X ours -m \"merge feature keeping ours\" feature");
+        var mergeSha = Git("rev-parse HEAD").Trim();
+
+        var relation = MergeReapply.GetMergeTreeRelation(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapply.MergeTreeRelation.SameAsFirstParent, relation);
+    }
+
+    [Fact]
+    public void ListMergeCommitFiles_DiscardMerge_ListsOnlySourceSideChanges()
+    {
+        // 丢弃型场景 + 来源侧多文件：列表必须只列 merge-base..M² 的来源变更，
+        // 不混入主分支自己的变更（bomb.txt）与反向标记
+        Commit("a.txt", "base", "initial a");
+        Commit("Item.txt", "base-item", "initial item");
+        Commit("b.txt", "b-content", "initial b");
+        Git("checkout -b feature");
+        Commit("a.txt", "feature", "feature changes a");
+        Commit("Item.txt", "feature-item", "feature changes item");
+        Git("checkout main");
+        Commit("a.txt", "main-overwrite", "main changes a (conflict source)");
+        Commit("bomb.txt", "bomb", "main adds bomb");
+        Git("merge --no-ff --no-edit -X ours -m \"merge feature keeping ours\" feature");
+        var mergeSha = Git("rev-parse HEAD").Trim();
+
+        var files = MergeReapply.ListMergeCommitFiles(_repoPath, mergeSha);
+
+        // 来源侧真实变更 = merge-base..M²：a.txt 与 Item.txt；
+        // 主分支自己的 bomb.txt 不出现
+        var paths = files.Select(f => f.Path).ToList();
+        Assert.Contains("a.txt", paths);
+        Assert.Contains("Item.txt", paths);
+        Assert.Equal(2, paths.Count);
+    }
+
+    [Fact]
+    public void ListMergeCommitFiles_CleanMerge_ListsSourceSideChanges()
+    {
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+
+        var files = MergeReapply.ListMergeCommitFiles(_repoPath, mergeSha);
+
+        Assert.Contains(files, f => f.Path == "a.txt" && f.Status == "M");
+    }
+
     // ── 场景构造 ─────────────────────────────────────────────────────────────
 
     /// <summary>

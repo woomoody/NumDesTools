@@ -134,9 +134,11 @@ public static class ExcelConflictEntry
         };
 
     /// <summary>
-    /// Ribbon「重新合并」入口：先选一个 merge commit，再把它来源边（parent2 相对
-    /// merge-base）的变更重新合并到当前分支。后续处理与 lazygit Shift+R 脚本一致：
-    /// 成功只留在暂存区不自动提交；产生冲突则保留 MERGE_HEAD 交人工解决。
+    /// Ribbon「重新合并」入口：扫描当前分支的 merge commits，只列出"值得重放"的
+    /// 异常合并（丢弃型：结果==主分支侧，来源变更被全部丢弃；以及有手改的部分采纳型），
+    /// 完全采纳来源变更的正常合并（重放必然无效果）不列出。
+    /// 后续处理与 lazygit Shift+R 脚本一致：成功只留在暂存区不自动提交；
+    /// 产生冲突则保留 MERGE_HEAD 交人工解决。
     /// </summary>
     public static void OpenGitReapplyMerge()
     {
@@ -150,24 +152,26 @@ public static class ExcelConflictEntry
             return;
         }
 
-        // 流式加载：首屏只同步拉 5 条（秒开窗口），后续滚动触底后台分页；
-        // 每条条目在拉取时就同步带上详情（M1/M2 + 变更文件），展开即完整内容
-        var merges = MergeReapply.ListMergeCommits(gitRoot, skip: 0, limit: FirstPageSize);
-        if (merges.Count == 0)
+        // 流式：首屏同步扫最多 50 条合并找异常条目（1-3 秒），秒开窗口；
+        // 滚动触底后后台继续扫描（每批 20 条、每次最多扫 200 条）
+        var scanner = new MergeCommitScanner(gitRoot);
+        var entries = scanner.ScanAbnormalMerges(want: FirstPageSize, maxScan: FirstScanLimit);
+        if (entries.Count == 0 && scanner.ScanDone && scanner.ScannedCount == 0)
         {
-            System.Windows.MessageBox.Show("当前分支找不到可重新合并的 merge commit。", "重新合并");
+            System.Windows.MessageBox.Show("当前分支找不到任何 merge commit。", "重新合并");
             return;
         }
 
-        var entries = LoadMergeEntries(gitRoot, skip: 0, size: FirstPageSize);
         var picker = new GitHistoryPickerWindow(
             "选择要重新合并的 merge commit",
-            (skip, size) => LoadMergeEntries(gitRoot, skip, size),
+            (skip, size) => scanner.ScanAbnormalMerges(want: size, maxScan: 200),
             ["ok"],
             entries,
             pageSize: MergePageSize,
-            listHint: "点击条目展开合并双方与变更文件详情；再点一次收起"
+            listHint: "列表只显示来源变更被丢弃/未完全进入当前分支的合并；点击条目展开详情，再点一次收起"
         );
+        if (picker.ShowDialog() != true || picker.SelectedSha == null)
+            return;
         if (picker.ShowDialog() != true || picker.SelectedSha == null)
             return;
 
@@ -209,41 +213,85 @@ public static class ExcelConflictEntry
         }
     }
 
-    // 「重新合并」选择列表的流式参数：首屏 5 条秒开，滚动触底每次后台补 10 条
+    // 「重新合并」列表的流式参数：首屏扫 50 条合并找异常条目（秒开窗口），
+    // 滚动触底后台继续扫描（每批 20 条合并、最多攒 10 条异常返回）
     private const int FirstPageSize = 5;
     private const int MergePageSize = 10;
+    private const int FirstScanLimit = 50;
+    private const int ScanBatchSize = 20;
 
     /// <summary>
-    /// 分页拉取 merge commit 条目；每条在拉取时就同步查好详情
-    /// （合并双方 M1/M2 + 相对第一父的变更文件，即「重新合并」实际重放的内容）。
-    /// 后台分页调用时不占 UI 线程。
+    /// merge commit 扫描器：按批次扫描 merge commits，逐条用 tree 关系判定
+    /// 是否"值得重放"（丢弃型/部分采纳型），完全采纳来源变更的正常合并被剔除。
+    /// 窗口保证串行调用（LoadNextPage 的 _isLoading 防重入），无需加锁。
     /// </summary>
-    private static List<GitHistoryPickerWindow.CommitEntry> LoadMergeEntries(
-        string gitRoot,
-        int skip,
-        int size
-    )
+    private sealed class MergeCommitScanner(string gitRoot)
     {
-        return MergeReapply
-            .ListMergeCommits(gitRoot, skip, size)
-            .Select(m => new GitHistoryPickerWindow.CommitEntry(
-                m.Sha,
-                $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
-                m.Author,
-                BuildMergeDetail(gitRoot, m.Sha)
-            ))
-            .ToList();
+        private int _scanCursor;
+        private bool _scanDone;
+
+        public int ScannedCount => _scanCursor;
+
+        public bool ScanDone => _scanDone;
+
+        /// <summary>扫描至多 maxScan 条合并，返回其中"值得重放"的异常条目（可能不足 want 或为 0）。</summary>
+        public List<GitHistoryPickerWindow.CommitEntry> ScanAbnormalMerges(int want, int maxScan)
+        {
+            var found = new List<GitHistoryPickerWindow.CommitEntry>();
+            var scanned = 0;
+            while (found.Count < want && scanned < maxScan && !_scanDone)
+            {
+                var batch = MergeReapply.ListMergeCommits(gitRoot, _scanCursor, ScanBatchSize);
+                if (batch.Count == 0)
+                {
+                    _scanDone = true;
+                    break;
+                }
+                _scanCursor += batch.Count;
+                scanned += batch.Count;
+                foreach (var m in batch)
+                {
+                    var relation = MergeReapply.GetMergeTreeRelation(gitRoot, m.Sha);
+                    // 完全采纳来源变更（结果==M²）：来源已在当前分支，重放无意义 → 不列
+                    if (relation == MergeReapply.MergeTreeRelation.SameAsSecondParent)
+                        continue;
+                    found.Add(
+                        new GitHistoryPickerWindow.CommitEntry(
+                            m.Sha,
+                            $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
+                            m.Author,
+                            BuildMergeDetail(gitRoot, m.Sha, relation)
+                        )
+                    );
+                }
+                if (batch.Count < ScanBatchSize)
+                    _scanDone = true;
+            }
+            return found;
+        }
     }
 
     /// <summary>
-    /// 拼接某 merge commit 的详情文本：合并双方 M1/M2 + 相对第一父（M¹..M²）的变更文件，
-    /// 即「重新合并」实际重放的内容（与 git show 的结合 diff 语义不同，后者干净合入时为空）。
+    /// 拼接某 merge commit 的详情文本：丢弃型警示 + 合并双方 M1/M2 +
+    /// 来源侧真实变更（merge-base..M²，即「重新合并」实际重放的内容，
+    /// 与 git show 的结合 diff 语义不同，后者对丢弃型合并显示为空）。
     /// </summary>
-    private static string BuildMergeDetail(string gitRoot, string sha)
+    private static string BuildMergeDetail(
+        string gitRoot,
+        string sha,
+        MergeReapply.MergeTreeRelation relation
+    )
     {
+        var lines = new List<string>();
+        if (relation == MergeReapply.MergeTreeRelation.SameAsFirstParent)
+            lines.Add(
+                "⚠ 丢弃型合并：结果与主分支侧完全一致，来源变更当时被全部丢弃——重新合并会把它们带回来"
+            );
+        else if (relation == MergeReapply.MergeTreeRelation.SameAsSecondParent)
+            lines.Add("完全采纳了来源侧变更。");
+
         var parents = MergeReapply.ListMergeParents(gitRoot, sha);
         var files = MergeReapply.ListMergeCommitFiles(gitRoot, sha);
-        var lines = new List<string>();
         if (parents.Count == 2)
         {
             lines.Add($"M1  {parents[0].ShortSha}  {parents[0].Subject}");
@@ -251,7 +299,7 @@ public static class ExcelConflictEntry
         }
         if (files.Count > 0)
         {
-            lines.Add($"── 合并带入（重放内容，{files.Count} 个文件）");
+            lines.Add($"── 将被重放的来源变更（{files.Count} 个文件）");
             lines.AddRange(files.Select(f => $"{StatusLabel(f.Status)}  {f.Path}"));
         }
         if (lines.Count == 0)

@@ -271,18 +271,32 @@ internal static class MergeReapply
     }
 
     /// <summary>
-    /// 列出 merge commit 相对第一父（主分支侧）引入的变更文件（M=改 A=增 D=删 R=重命名），
-    /// 供「重新合并」选择列表展示每次合并改了什么；读取失败返回空列表。
+    /// 列出 merge commit 来源侧的真实变更（merge-base..M² 的 diff），
+    /// 即「重新合并」实际重放的内容——注意不能用 diff-tree -m：它对 merge 输出的是
+    /// 与各父的对比，对"丢弃型合并"（M==M¹）会混入反向标记与主分支自身的变更。
+    /// 非 merge commit 或读取失败返回空列表。
     /// </summary>
     public static List<(string Status, string Path)> ListMergeCommitFiles(
         string gitRoot,
         string sha
     )
     {
+        var parentsLine = RunGit(gitRoot, $"rev-list --parents -n 1 {sha}", out var code);
+        if (code != 0)
+            return [];
+        var tokens = parentsLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length != 3)
+            return []; // 非双父 merge，无来源侧变更可列
+
+        var baseOutput = RunGit(gitRoot, $"merge-base {tokens[1]} {tokens[2]}", out code);
+        if (code != 0)
+            return [];
+        var mergeBase = baseOutput.Trim();
+
         var output = RunGit(
             gitRoot,
-            $"diff-tree --no-commit-id --name-status -r -m --first-parent {sha}",
-            out var code
+            $"diff-tree --no-commit-id --name-status -r {mergeBase} {tokens[2]}",
+            out code
         );
         if (code != 0)
             return [];
@@ -295,6 +309,47 @@ internal static class MergeReapply
             result.Add((parts[0].Trim(), parts[1].Trim()));
         }
         return result;
+    }
+
+    /// <summary>merge 结果与两个父的 tree 关系，用于识别"丢弃型/完全采纳型"合并。</summary>
+    public enum MergeTreeRelation
+    {
+        /// <summary>结果与第一父（主分支侧）一致：来源变更当时被全部丢弃。</summary>
+        SameAsFirstParent,
+
+        /// <summary>结果与第二父（来源侧）一致：完全采纳来源变更。</summary>
+        SameAsSecondParent,
+
+        /// <summary>结果不等于任何一个父：有冲突解决手改（正常合并）。</summary>
+        CustomMerge,
+
+        /// <summary>无法判定（读取失败）。</summary>
+        Unknown,
+    }
+
+    /// <summary>判定 merge 结果 tree 与两个父 tree 的关系（丢弃型合并识别用）。</summary>
+    public static MergeTreeRelation GetMergeTreeRelation(string gitRoot, string sha)
+    {
+        var parentsLine = RunGit(gitRoot, $"rev-list --parents -n 1 {sha}", out var code);
+        if (code != 0)
+            return MergeTreeRelation.Unknown;
+        var tokens = parentsLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length != 3)
+            return MergeTreeRelation.Unknown;
+
+        var mergeTree = RunGit(gitRoot, $"rev-parse \"{sha}^{{tree}}\"", out code).Trim();
+        if (code != 0)
+            return MergeTreeRelation.Unknown;
+        var parent1Tree = RunGit(gitRoot, $"rev-parse \"{tokens[1]}^{{tree}}\"", out code).Trim();
+        var parent2Tree = RunGit(gitRoot, $"rev-parse \"{tokens[2]}^{{tree}}\"", out code).Trim();
+        if (code != 0)
+            return MergeTreeRelation.Unknown;
+
+        if (mergeTree == parent1Tree)
+            return MergeTreeRelation.SameAsFirstParent;
+        if (mergeTree == parent2Tree)
+            return MergeTreeRelation.SameAsSecondParent;
+        return MergeTreeRelation.CustomMerge;
     }
 
     // ── git CLI 封装 ─────────────────────────────────────────────────────────
