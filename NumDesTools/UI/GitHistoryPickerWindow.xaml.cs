@@ -62,9 +62,8 @@ public partial class GitHistoryPickerWindow : FluentWindow
     public string? SelectedSha { get; private set; }
     public string? SelectedMode { get; private set; }
 
-    // 当前展开详情的条目 Sha；null=全部收起（含开场自动选中首条时）
+    // 当前展开详情的条目 Sha；null=全部收起
     private string? _expandedSha;
-    private bool _suppressExpansion;
 
     // mode: "working" | "another" | "ok"（仅第二个选择器用）
     private readonly IReadOnlyList<string> _modes;
@@ -101,15 +100,15 @@ public partial class GitHistoryPickerWindow : FluentWindow
                 _allItems.Add(e);
             _loadedCount = preloaded.Count;
             _hasMore = preloaded.Count == PageSize;
-            // 开场自动选中首条：不展开详情（详情默认关闭，由用户点击/键选控制）
-            _suppressExpansion = true;
             ApplyFilter();
             if (initialIndex >= 0 && initialIndex < _displayItems.Count)
             {
                 CommitList.SelectedIndex = initialIndex;
                 CommitList.ScrollIntoView(_displayItems[initialIndex]);
+                // 开场默认选中首条并展开其详情（lazygit 行为：选中谁展开谁）
+                if (_displayItems[initialIndex] is { HasDetail: true } first)
+                    SetExpanded(first.Sha);
             }
-            _suppressExpansion = false;
         }
 
         Loaded += (_, _) =>
@@ -220,11 +219,9 @@ public partial class GitHistoryPickerWindow : FluentWindow
         }
     }
 
-    // 用户点击/键选新条目 → 展开新条目详情、收起旧的；开场自动选中不展开
+    // 用户点击/键选新条目 → 展开新条目详情、收起旧的（无详情的条目全收）
     private void CommitList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressExpansion)
-            return;
         if (CommitList.SelectedItem is not CommitEntry entry)
             return;
         SetExpanded(entry.HasDetail ? entry.Sha : null);

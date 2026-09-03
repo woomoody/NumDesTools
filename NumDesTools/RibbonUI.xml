@@ -75,7 +75,7 @@
                                                 <button id="ExcelConflictGit" label="解决Git冲突" imageMso="ResolveConflict" onAction='OnButtonClick' screentip='自动检测 Git 冲突的 xlsx，逐格选择保留哪一方' tag='解决Git冲突' />
                                                 <button id="ExcelConflictManual" label="手动两文件对比" imageMso="ReviewCompareTwoVersions" onAction='OnButtonClick' screentip='选择两个 xlsx 文件，逐格对比并选择合并结果' tag='手动两文件对比' />
                                                 <button id="ExcelConflictHistory" label="查看历史版本对比" imageMso="SourceControlShowHistory" onAction='OnButtonClick' screentip='浏览某个 xlsx 的 Git 提交历史，选历史版本与工作区或另一历史版本对比' tag='查看历史版本对比' />
-                                                <button id="ExcelConflictReapplyMerge" label="重新合并" imageMso="MergeAndCenter" onAction='OnButtonClick' screentip='选择一个 merge commit，把它来源边的变更重新合并到当前分支（对应 lazygit Shift+R「重新合并」，不自动提交）' tag='重新合并' />
+                                                <button id="ExcelConflictReapplyMerge" label="重新合并" imageMso="SourceControlGetLatestVersion" onAction='OnButtonClick' screentip='选择一个 merge commit，把它来源边的变更重新合并到当前分支（对应 lazygit Shift+R「重新合并」，不自动提交）' tag='重新合并' />
                                         </menu>
                                         <menu id='ActivityValidateMenuMain' label='验证活动&#13;' image='nd_验证活动菜单' size='large'>
                                                 <button id="ActivityTestAll" label="验证活动(全量)" screentip='验证所有活动配置表的跨表引用和字段规则' onAction='OnButtonClick' imageMso="DataValidation" tag='验证活动(全量)' />
