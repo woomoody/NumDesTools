@@ -11,7 +11,43 @@ namespace NumDesTools.UI;
 
 public partial class GitHistoryPickerWindow : FluentWindow
 {
-    public record CommitEntry(string Sha, string Display, string Author = "");
+    /// <summary>提交条目模型：Detail 非空才有可展开的详情行；IsExpanded 支持点击切换（INPC）。</summary>
+    public sealed class CommitEntry : System.ComponentModel.INotifyPropertyChanged
+    {
+        public CommitEntry(string sha, string display, string author = "", string detail = "")
+        {
+            Sha = sha;
+            Display = display;
+            Author = author;
+            Detail = detail;
+            HasDetail = !string.IsNullOrEmpty(detail);
+        }
+
+        public string Sha { get; }
+        public string Display { get; }
+        public string Author { get; }
+        public string Detail { get; }
+
+        /// <summary>详情行是否可展开（无详情的条目永远收起）。</summary>
+        public bool HasDetail { get; }
+
+        private bool _isExpanded;
+
+        /// <summary>详情是否展开；由窗口在用户点击/键选时设置，不做任何 Git 操作。</summary>
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (_isExpanded == value)
+                    return;
+                _isExpanded = value;
+                PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
+            }
+        }
+
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    }
 
     private readonly Func<int, int, List<CommitEntry>> _loadPage;
     private readonly List<CommitEntry> _allItems = [];
@@ -25,6 +61,10 @@ public partial class GitHistoryPickerWindow : FluentWindow
     // 调用方读结果
     public string? SelectedSha { get; private set; }
     public string? SelectedMode { get; private set; }
+
+    // 当前展开详情的条目 Sha；null=全部收起（含开场自动选中首条时）
+    private string? _expandedSha;
+    private bool _suppressExpansion;
 
     // mode: "working" | "another" | "ok"（仅第二个选择器用）
     private readonly IReadOnlyList<string> _modes;
@@ -50,6 +90,8 @@ public partial class GitHistoryPickerWindow : FluentWindow
         Height = screen.Height * 0.72;
 
         CommitList.ItemsSource = _displayItems;
+        CommitList.SelectionChanged += CommitList_SelectionChanged;
+        CommitList.PreviewMouseLeftButtonDown += CommitList_PreviewMouseLeftButtonDown;
 
         BuildButtons();
 
@@ -59,12 +101,15 @@ public partial class GitHistoryPickerWindow : FluentWindow
                 _allItems.Add(e);
             _loadedCount = preloaded.Count;
             _hasMore = preloaded.Count == PageSize;
+            // 开场自动选中首条：不展开详情（详情默认关闭，由用户点击/键选控制）
+            _suppressExpansion = true;
             ApplyFilter();
             if (initialIndex >= 0 && initialIndex < _displayItems.Count)
             {
                 CommitList.SelectedIndex = initialIndex;
                 CommitList.ScrollIntoView(_displayItems[initialIndex]);
             }
+            _suppressExpansion = false;
         }
 
         Loaded += (_, _) =>
@@ -173,6 +218,39 @@ public partial class GitHistoryPickerWindow : FluentWindow
             Confirm(_modes[0]);
             e.Handled = true;
         }
+    }
+
+    // 用户点击/键选新条目 → 展开新条目详情、收起旧的；开场自动选中不展开
+    private void CommitList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressExpansion)
+            return;
+        if (CommitList.SelectedItem is not CommitEntry entry)
+            return;
+        SetExpanded(entry.HasDetail ? entry.Sha : null);
+    }
+
+    // 点击已选中条目 → 切换详情开/关（toggle）；点击未选中条目走默认选择流程
+    private void CommitList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var source = e.OriginalSource as DependencyObject;
+        while (source != null && source is not ListBoxItem)
+            source = System.Windows.Media.VisualTreeHelper.GetParent(source);
+        if (source is not ListBoxItem listBoxItem || listBoxItem.Content is not CommitEntry entry)
+            return;
+
+        if (!listBoxItem.IsSelected)
+            return; // 未选中：让默认选择流程走，SelectionChanged 里展开
+
+        SetExpanded(entry.IsExpanded ? null : entry.Sha);
+        e.Handled = true;
+    }
+
+    private void SetExpanded(string? sha)
+    {
+        _expandedSha = sha;
+        foreach (var item in _allItems)
+            item.IsExpanded = item.HasDetail && item.Sha == sha;
     }
 
     private void CommitList_MouseDoubleClick(object sender, MouseButtonEventArgs e)

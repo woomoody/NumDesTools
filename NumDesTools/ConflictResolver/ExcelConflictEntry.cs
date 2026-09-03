@@ -120,6 +120,117 @@ public static class ExcelConflictEntry
         }
     }
 
+    // ── 重新合并（lazygit「重新合并」Shift+R 的 ribbon 入口）──────────────────
+
+    /// <summary>diff-tree 状态字母转中文标记（未知字母原样返回）。</summary>
+    private static string StatusLabel(string status) =>
+        status switch
+        {
+            "M" => "改",
+            "A" => "增",
+            "D" => "删",
+            "R" => "移",
+            _ => status,
+        };
+
+    /// <summary>
+    /// Ribbon「重新合并」入口：先选一个 merge commit，再把它来源边（parent2 相对
+    /// merge-base）的变更重新合并到当前分支。后续处理与 lazygit Shift+R 脚本一致：
+    /// 成功只留在暂存区不自动提交；产生冲突则保留 MERGE_HEAD 交人工解决。
+    /// </summary>
+    public static void OpenGitReapplyMerge()
+    {
+        var gitRoot = ResolveGitRootFromActiveWorkbook() ?? AppServices.Config.Git.RootPath;
+        if (string.IsNullOrEmpty(gitRoot) || !Directory.Exists(gitRoot))
+        {
+            System.Windows.MessageBox.Show(
+                "未配置 GitRootPath，请在 NumDesToolsConfig.json 中设置。",
+                "提示"
+            );
+            return;
+        }
+
+        var merges = MergeReapply.ListMergeCommits(gitRoot);
+        if (merges.Count == 0)
+        {
+            System.Windows.MessageBox.Show("当前分支找不到可重新合并的 merge commit。", "重新合并");
+            return;
+        }
+
+        var entries = merges
+            .Select(m =>
+            {
+                // 详情行（lazygit Shift+R 样式）：合并双方 M1/M2 + 重放将带入的变更文件。
+                // 文件清单语义 = 相对第一父（M¹..M²），即「重新合并」实际重放的内容，
+                // 与 lazygit/git show 的结合 diff（仅冲突解决手改，干净合入时为空）不同。
+                var parents = MergeReapply.ListMergeParents(gitRoot, m.Sha);
+                var files = MergeReapply.ListMergeCommitFiles(gitRoot, m.Sha);
+                var lines = new List<string>();
+                if (parents.Count == 2)
+                {
+                    lines.Add($"M1  {parents[0].ShortSha}  {parents[0].Subject}");
+                    lines.Add($"M2  {parents[1].ShortSha}  {parents[1].Subject}");
+                }
+                if (files.Count > 0)
+                {
+                    lines.Add($"── 合并带入（重放内容，{files.Count} 个文件）");
+                    lines.AddRange(files.Select(f => $"{StatusLabel(f.Status)}  {f.Path}"));
+                }
+                return new GitHistoryPickerWindow.CommitEntry(
+                    m.Sha,
+                    $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
+                    m.Author,
+                    string.Join("\n", lines)
+                );
+            })
+            .ToList();
+        var picker = new GitHistoryPickerWindow(
+            "选择要重新合并的 merge commit",
+            (_, _) => [],
+            ["ok"],
+            entries
+        );
+        if (picker.ShowDialog() != true || picker.SelectedSha == null)
+            return;
+
+        (MergeReapplyStatus Status, string Message) result;
+        try
+        {
+            result = MergeReapply.Reapply(gitRoot, picker.SelectedSha);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"重新合并失败：{ex.Message}", "错误");
+            return;
+        }
+
+        switch (result.Status)
+        {
+            case MergeReapplyStatus.ReappliedClean:
+                System.Windows.MessageBox.Show(
+                    result.Message
+                        + "\n\n完成检查后手动 git commit；若包含 xlsx 冲突，请使用菜单里的「解决Git冲突」。",
+                    "重新合并"
+                );
+                break;
+            case MergeReapplyStatus.Conflicts:
+                // 与 lazygit Shift+R 一致：冲突状态保留（MERGE_HEAD/index），交人工解决
+                if (
+                    System.Windows.MessageBox.Show(
+                        result.Message + "\n\n是否立即打开冲突解决管理器？",
+                        "重新合并",
+                        System.Windows.MessageBoxButton.YesNo,
+                        System.Windows.MessageBoxImage.Question
+                    ) == System.Windows.MessageBoxResult.Yes
+                )
+                    RunConflictManager(gitRoot, AppServices.Config.Git.SkipHashFiles);
+                break;
+            default:
+                System.Windows.MessageBox.Show(result.Message, "重新合并");
+                break;
+        }
+    }
+
     /// 从当前活动工作簿路径或 GitRootPath 推算 Excel 文件扫描根目录。
     /// 策略：沿当前工作簿路径向上找名为 "Excels" 的祖先目录；
     ///       若找不到，则沿 GitRootPath 向上找；
@@ -853,9 +964,9 @@ public static class ExcelConflictEntry
         src.CopyTo(dst);
     }
 
-    // git 可执行文件路径（延迟查找，缓存结果）
+    // git 可执行文件路径（延迟查找，缓存结果）；MergeReapply 共用
     private static string? _gitExe;
-    private static string GitExe => _gitExe ??= FindGitExe();
+    internal static string GitExe => _gitExe ??= FindGitExe();
 
     private static string FindGitExe()
     {

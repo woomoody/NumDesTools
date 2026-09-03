@@ -1,0 +1,195 @@
+using NumDesTools.ConflictResolver;
+
+namespace NumDesTools.Tests;
+
+/// <summary>
+/// 「重新合并」（MergeReapply）核心逻辑测试：临时 git 仓库构造真实 merge 场景，
+/// 验证四种结果状态与工作区副作用（MERGE_HEAD / index / 暂存区）。
+/// </summary>
+public class MergeReapplyTests : IDisposable
+{
+    private readonly string _repoPath;
+
+    public MergeReapplyTests()
+    {
+        _repoPath = Path.Combine(Path.GetTempPath(), $"MergeReapplyTests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_repoPath);
+        Git("init -b main");
+        Git("config user.name test");
+        Git("config user.email test@test.local");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_repoPath, true);
+        }
+        catch
+        {
+            // 临时目录残留不影响测试结果
+        }
+    }
+
+    [Fact]
+    public void Reapply_AfterMergeClean_ReportsUpToDate()
+    {
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+
+        var (status, _) = MergeReapply.Reapply(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapplyStatus.UpToDate, status);
+        Assert.False(File.Exists(Path.Combine(_repoPath, ".git", "MERGE_HEAD")));
+    }
+
+    [Fact]
+    public void Reapply_WhenSourceDiffOverwrittenByMain_ReportsConflicts()
+    {
+        // merge 之后 main 覆盖了 feature 改的同一行 → 重放来源差异必然冲突
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: "main-override");
+        var headBefore = Git("rev-parse HEAD").Trim();
+
+        var (status, message) = MergeReapply.Reapply(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapplyStatus.Conflicts, status);
+        Assert.Contains(mergeSha[..8], message);
+
+        // 冲突状态保留：MERGE_HEAD 在，index 里 a.txt 是冲突条目，HEAD 未动
+        Assert.True(File.Exists(Path.Combine(_repoPath, ".git", "MERGE_HEAD")));
+        using var repo = new LibGit2Sharp.Repository(_repoPath);
+        Assert.NotNull(repo.Index.Conflicts["a.txt"]);
+        Assert.Equal(headBefore, Git("rev-parse HEAD").Trim());
+    }
+
+    [Fact]
+    public void Reapply_WhenSourceDiffRevertedOnMain_ReappliesCleanlyWithoutCommit()
+    {
+        // merge 之后 main 把 a.txt 手动改回 base 原文 → 重放把 feature 变更干净地带回来
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: "base");
+        var headBefore = Git("rev-parse HEAD").Trim();
+
+        var (status, _) = MergeReapply.Reapply(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapplyStatus.ReappliedClean, status);
+
+        // 工作区文件恢复 feature 内容，变更留暂存区，未产生新提交，MERGE_HEAD 已清理
+        Assert.Equal("feature", File.ReadAllText(Path.Combine(_repoPath, "a.txt")).Trim());
+        Assert.Contains("a.txt", Git("diff --cached --name-only"));
+        Assert.False(File.Exists(Path.Combine(_repoPath, ".git", "MERGE_HEAD")));
+        Assert.Equal(headBefore, Git("rev-parse HEAD").Trim());
+    }
+
+    [Fact]
+    public void Reapply_WithNonMergeCommitHash_IsRejectedWithoutSideEffects()
+    {
+        Commit("a.txt", "base", "initial");
+        var plainSha = Commit("a.txt", "changed", "plain commit");
+
+        var (status, message) = MergeReapply.Reapply(_repoPath, plainSha);
+
+        Assert.Equal(MergeReapplyStatus.Rejected, status);
+        Assert.Contains("不是 merge commit", message);
+        Assert.False(File.Exists(Path.Combine(_repoPath, ".git", "MERGE_HEAD")));
+        Assert.Equal(plainSha, Git("rev-parse HEAD").Trim());
+    }
+
+    [Fact]
+    public void Reapply_WithDirtyWorktree_IsRejected()
+    {
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+        File.WriteAllText(Path.Combine(_repoPath, "untracked.tmp"), "dirty");
+
+        var (status, message) = MergeReapply.Reapply(_repoPath, mergeSha);
+
+        Assert.Equal(MergeReapplyStatus.Rejected, status);
+        Assert.Contains("工作区不干净", message);
+        Assert.False(File.Exists(Path.Combine(_repoPath, ".git", "MERGE_HEAD")));
+    }
+
+    [Fact]
+    public void ListMergeCommits_ReturnsMergesOnly()
+    {
+        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+        Commit("a.txt", "after-merge", "plain after merge");
+
+        var merges = MergeReapply.ListMergeCommits(_repoPath);
+
+        Assert.Contains(merges, m => m.Sha == mergeSha);
+    }
+
+    // ── 场景构造 ─────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 构造：base 提交（a.txt=BaseLine + b.txt）→ feature 分支改 a.txt=FeatureLine
+    /// → main merge --no-ff（产生双父 merge commit）→ main 可选把 a.txt 写成 LineAfterMerge。
+    /// 返回 merge commit 的 SHA（必在当前分支历史中）。
+    /// </summary>
+    private string BuildMergedHistory(string FeatureLine, string? LineAfterMerge)
+    {
+        Commit("a.txt", "base", "initial a");
+        Commit("b.txt", "b-content", "initial b");
+
+        Git("checkout -b feature");
+        Commit("a.txt", FeatureLine, "feature changes a");
+
+        Git("checkout main");
+        var mergeSha = CommitMerge("merge feature");
+
+        if (LineAfterMerge != null)
+            Commit("a.txt", LineAfterMerge, "main rewrites a after merge");
+
+        return mergeSha;
+    }
+
+    /// <summary>写入文件后 git add + commit，返回 commit SHA。</summary>
+    private string Commit(string file, string content, string message)
+    {
+        File.WriteAllText(Path.Combine(_repoPath, file), content + Environment.NewLine);
+        Git($"add \"{file}\"");
+        Git($"commit -m \"{message}\"");
+        return Git("rev-parse HEAD").Trim();
+    }
+
+    /// <summary>merge --no-ff 产生双父提交（当前分支为 main，合并 feature）。</summary>
+    private string CommitMerge(string message)
+    {
+        Git($"merge --no-ff --no-edit -m \"{message}\" feature");
+        return Git("rev-parse HEAD").Trim();
+    }
+
+    private string Git(string arguments) => RunGitText(arguments);
+
+    private string RunGitText(string arguments)
+    {
+        var (exitCode, stdout, stderr) = RunGit(arguments);
+        if (exitCode != 0)
+            throw new InvalidOperationException(
+                $"git {arguments} 失败（{exitCode}）：{stderr.Trim()}"
+            );
+        return stdout;
+    }
+
+    private (int ExitCode, string Stdout, string Stderr) RunGit(string arguments)
+    {
+        using var proc = new System.Diagnostics.Process
+        {
+            StartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "git",
+                Arguments = arguments,
+                WorkingDirectory = _repoPath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
+            },
+        };
+        proc.Start();
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(30_000);
+        return (proc.ExitCode, stdout, stderr);
+    }
+}

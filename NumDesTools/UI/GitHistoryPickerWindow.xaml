@@ -11,6 +11,10 @@
     ExtendsContentIntoTitleBar="True"
     Foreground="{DynamicResource TextFillColorPrimaryBrush}">
 
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
+
     <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -45,7 +49,6 @@
                  Grid.Row="1"
                  FontFamily="Consolas" FontSize="11"
                  BorderThickness="0"
-                 DisplayMemberPath="Display"
                          Background="{DynamicResource LayerFillColorDefaultBrush}"
                          Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
@@ -57,6 +60,21 @@
                  MouseDoubleClick="CommitList_MouseDoubleClick"
                  KeyDown="CommitList_KeyDown"
                  ScrollViewer.ScrollChanged="CommitList_ScrollChanged">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel>
+                        <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+                        <!-- 详情默认收起：点击选中展开，再点同一行收起（toggle） -->
+                        <TextBlock
+                            Margin="16,2,0,0"
+                            Text="{Binding Detail}"
+                            FontSize="10"
+                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                            TextWrapping="Wrap"
+                            Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}" />
+                    </StackPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
             <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem">
                     <Setter Property="Padding" Value="6,2"/>

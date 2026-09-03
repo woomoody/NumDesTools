@@ -408,6 +408,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             ["ExcelConflictGit"] = _ => ExcelConflictEntry.OpenGitConflict(),
             ["ExcelConflictManual"] = _ => ExcelConflictEntry.OpenManualCompare(),
             ["ExcelConflictHistory"] = _ => ExcelConflictEntry.OpenGitHistory(),
+            ["ExcelConflictReapplyMerge"] = _ => ExcelConflictEntry.OpenGitReapplyMerge(),
             ["HelpButton"] = _ => new NumDesTools.UI.HelpWindow().Show(),
             ["CellHistoryTipButton"] = _ => CellHistoryTip_Toggle(),
             ["ThemeSystem"] = _ => SetTheme(NumDesTools.UI.ThemeService.ThemeMode.System),
