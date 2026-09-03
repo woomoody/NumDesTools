@@ -262,6 +262,11 @@ public static class ExcelConflictEntry
                             m.Author,
                             BuildMergeDetail(gitRoot, m.Sha, relation)
                         )
+                        {
+                            // 丢弃型（结果==主分支侧）整条标红，一眼识别
+                            IsHighlighted =
+                                relation == MergeReapply.MergeTreeRelation.SameAsFirstParent,
+                        }
                     );
                 }
                 if (batch.Count < ScanBatchSize)

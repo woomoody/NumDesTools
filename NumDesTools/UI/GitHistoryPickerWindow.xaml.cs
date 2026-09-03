@@ -48,6 +48,9 @@ public partial class GitHistoryPickerWindow : FluentWindow
         /// <summary>详情行是否可展开（无详情的条目永远收起）。</summary>
         public bool HasDetail => !string.IsNullOrEmpty(Detail);
 
+        /// <summary>异常条目标记（如丢弃型合并）：列表以红色前景突出显示。</summary>
+        public bool IsHighlighted { get; init; }
+
         private bool _isExpanded;
 
         /// <summary>详情是否展开；由窗口在用户点击/键选时设置，不做任何 Git 操作。</summary>

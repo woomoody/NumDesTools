@@ -63,7 +63,18 @@
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <StackPanel>
-                        <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <!-- 丢弃型合并整条标红，一眼识别 -->
+                                        <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
+                                            <Setter Property="Foreground" Value="#FFD32F2F" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <!-- 详情默认收起：点击选中展开，再点同一行收起（toggle） -->
                         <TextBlock
                             Margin="16,2,0,0"
