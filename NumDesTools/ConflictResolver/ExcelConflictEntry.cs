@@ -221,8 +221,9 @@ public static class ExcelConflictEntry
     private const int ScanBatchSize = 20;
 
     /// <summary>
-    /// merge commit 扫描器：按批次扫描 merge commits，逐条用 tree 关系判定
+    /// merge commit 扫描器：按批次扫描 merge commits，批量解析双父 tree 后内存判定
     /// 是否"值得重放"（丢弃型/部分采纳型），完全采纳来源变更的正常合并被剔除。
+    /// 每批仅 2 次 git 进程（log + log --no-walk），异常条目另加 2 次（merge-base+diff-tree）。
     /// 窗口保证串行调用（LoadNextPage 的 _isLoading 防重入），无需加锁。
     /// </summary>
     private sealed class MergeCommitScanner(string gitRoot)
@@ -249,18 +250,39 @@ public static class ExcelConflictEntry
                 }
                 _scanCursor += batch.Count;
                 scanned += batch.Count;
+
+                // 批量解析全部双父的 tree 与说明（单次 log --no-walk）
+                var parents = MergeReapply.ResolveParents(
+                    gitRoot,
+                    batch.SelectMany(m => new[] { m.Parent1Sha, m.Parent2Sha })
+                );
+
                 foreach (var m in batch)
                 {
-                    var relation = MergeReapply.GetMergeTreeRelation(gitRoot, m.Sha);
+                    if (
+                        !parents.TryGetValue(m.Parent1Sha, out var p1)
+                        || !parents.TryGetValue(m.Parent2Sha, out var p2)
+                    )
+                        continue;
+                    var relation = MergeReapply.JudgeMergeRelation(
+                        m.TreeSha,
+                        p1.TreeSha,
+                        p2.TreeSha
+                    );
                     // 完全采纳来源变更（结果==M²）：来源已在当前分支，重放无意义 → 不列
                     if (relation == MergeReapply.MergeTreeRelation.SameAsSecondParent)
                         continue;
+                    var files = MergeReapply.GetSourceSideFiles(
+                        gitRoot,
+                        m.Parent1Sha,
+                        m.Parent2Sha
+                    );
                     found.Add(
                         new GitHistoryPickerWindow.CommitEntry(
                             m.Sha,
                             $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
                             m.Author,
-                            BuildMergeDetail(gitRoot, m.Sha, relation)
+                            BuildMergeDetail(m, p1, p2, relation, files)
                         )
                         {
                             // 丢弃型（结果==主分支侧）整条标红，一眼识别
@@ -282,9 +304,11 @@ public static class ExcelConflictEntry
     /// 与 git show 的结合 diff 语义不同，后者对丢弃型合并显示为空）。
     /// </summary>
     private static string BuildMergeDetail(
-        string gitRoot,
-        string sha,
-        MergeReapply.MergeTreeRelation relation
+        MergeReapply.MergeCommitInfo merge,
+        MergeReapply.ParentInfo parent1,
+        MergeReapply.ParentInfo parent2,
+        MergeReapply.MergeTreeRelation relation,
+        List<(string Status, string Path)> files
     )
     {
         var lines = new List<string>();
@@ -292,23 +316,16 @@ public static class ExcelConflictEntry
             lines.Add(
                 "⚠ 丢弃型合并：结果与主分支侧完全一致，来源变更当时被全部丢弃——重新合并会把它们带回来"
             );
-        else if (relation == MergeReapply.MergeTreeRelation.SameAsSecondParent)
-            lines.Add("完全采纳了来源侧变更。");
 
-        var parents = MergeReapply.ListMergeParents(gitRoot, sha);
-        var files = MergeReapply.ListMergeCommitFiles(gitRoot, sha);
-        if (parents.Count == 2)
-        {
-            lines.Add($"M1  {parents[0].ShortSha}  {parents[0].Subject}");
-            lines.Add($"M2  {parents[1].ShortSha}  {parents[1].Subject}");
-        }
+        lines.Add($"M1  {parent1.Sha[..8]}  {parent1.Subject}");
+        lines.Add($"M2  {parent2.Sha[..8]}  {parent2.Subject}");
         if (files.Count > 0)
         {
             lines.Add($"── 将被重放的来源变更（{files.Count} 个文件）");
             lines.AddRange(files.Select(f => $"{StatusLabel(f.Status)}  {f.Path}"));
         }
-        if (lines.Count == 0)
-            lines.Add("该合并未引入文件变更。");
+        if (files.Count == 0)
+            lines.Add("来源侧无文件变更。");
         lines.Add("· 再次点击本条目可收起详情");
         return string.Join("\n", lines);
     }

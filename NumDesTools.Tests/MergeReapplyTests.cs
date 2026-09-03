@@ -139,12 +139,41 @@ public class MergeReapplyTests : IDisposable
     }
 
     [Fact]
+    public void JudgeMergeRelation_MapsTreeEqualityToRelation()
+    {
+        // 纯内存判定：结果 tree 与哪个父一致就是哪种关系
+        Assert.Equal(
+            MergeReapply.MergeTreeRelation.SameAsFirstParent,
+            MergeReapply.JudgeMergeRelation("treeA", "treeA", "treeB")
+        );
+        Assert.Equal(
+            MergeReapply.MergeTreeRelation.SameAsSecondParent,
+            MergeReapply.JudgeMergeRelation("treeB", "treeA", "treeB")
+        );
+        Assert.Equal(
+            MergeReapply.MergeTreeRelation.CustomMerge,
+            MergeReapply.JudgeMergeRelation("treeC", "treeA", "treeB")
+        );
+    }
+
+    [Fact]
     public void GetMergeTreeRelation_CleanMerge_ReportsSameAsSecondParent()
     {
         // 干净合入（无冲突解决手改）：结果 tree == M² 的 tree → 完全采纳
         var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
 
-        var relation = MergeReapply.GetMergeTreeRelation(_repoPath, mergeSha);
+        var info = Assert.Single(MergeReapply.ListMergeCommits(_repoPath, skip: 0, limit: 10));
+        Assert.Equal(mergeSha, info.Sha);
+        var parents = MergeReapply.ResolveParents(
+            _repoPath,
+            new[] { info.Parent1Sha, info.Parent2Sha }
+        );
+
+        var relation = MergeReapply.JudgeMergeRelation(
+            info.TreeSha,
+            parents[info.Parent1Sha].TreeSha,
+            parents[info.Parent2Sha].TreeSha
+        );
 
         Assert.Equal(MergeReapply.MergeTreeRelation.SameAsSecondParent, relation);
     }
@@ -163,13 +192,24 @@ public class MergeReapplyTests : IDisposable
         Git("merge --no-ff --no-edit -X ours -m \"merge feature keeping ours\" feature");
         var mergeSha = Git("rev-parse HEAD").Trim();
 
-        var relation = MergeReapply.GetMergeTreeRelation(_repoPath, mergeSha);
+        var info = Assert.Single(MergeReapply.ListMergeCommits(_repoPath, skip: 0, limit: 10));
+        Assert.Equal(mergeSha, info.Sha);
+        var parents = MergeReapply.ResolveParents(
+            _repoPath,
+            new[] { info.Parent1Sha, info.Parent2Sha }
+        );
+
+        var relation = MergeReapply.JudgeMergeRelation(
+            info.TreeSha,
+            parents[info.Parent1Sha].TreeSha,
+            parents[info.Parent2Sha].TreeSha
+        );
 
         Assert.Equal(MergeReapply.MergeTreeRelation.SameAsFirstParent, relation);
     }
 
     [Fact]
-    public void ListMergeCommitFiles_DiscardMerge_ListsOnlySourceSideChanges()
+    public void GetSourceSideFiles_DiscardMerge_ListsOnlySourceSideChanges()
     {
         // 丢弃型场景 + 来源侧多文件：列表必须只列 merge-base..M² 的来源变更，
         // 不混入主分支自己的变更（bomb.txt）与反向标记
@@ -183,9 +223,10 @@ public class MergeReapplyTests : IDisposable
         Commit("a.txt", "main-overwrite", "main changes a (conflict source)");
         Commit("bomb.txt", "bomb", "main adds bomb");
         Git("merge --no-ff --no-edit -X ours -m \"merge feature keeping ours\" feature");
-        var mergeSha = Git("rev-parse HEAD").Trim();
+        var parent1 = Git("rev-parse HEAD^1").Trim();
+        var parent2 = Git("rev-parse HEAD^2").Trim();
 
-        var files = MergeReapply.ListMergeCommitFiles(_repoPath, mergeSha);
+        var files = MergeReapply.GetSourceSideFiles(_repoPath, parent1, parent2);
 
         // 来源侧真实变更 = merge-base..M²：a.txt 与 Item.txt；
         // 主分支自己的 bomb.txt 不出现
@@ -196,11 +237,13 @@ public class MergeReapplyTests : IDisposable
     }
 
     [Fact]
-    public void ListMergeCommitFiles_CleanMerge_ListsSourceSideChanges()
+    public void GetSourceSideFiles_CleanMerge_ListsSourceSideChanges()
     {
-        var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+        BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
+        var parent1 = Git("rev-parse HEAD^1").Trim();
+        var parent2 = Git("rev-parse HEAD^2").Trim();
 
-        var files = MergeReapply.ListMergeCommitFiles(_repoPath, mergeSha);
+        var files = MergeReapply.GetSourceSideFiles(_repoPath, parent1, parent2);
 
         Assert.Contains(files, f => f.Path == "a.txt" && f.Status == "M");
     }

@@ -199,114 +199,88 @@ internal static class MergeReapply
         }
     }
 
-    /// <summary>
-    /// 分页列出当前分支的 merge commits（跳过 skip 条、取 limit 条），
-    /// 供「重新合并」选择列表流式加载；读取失败返回空列表。
-    /// </summary>
-    public static List<(
+    /// <summary>「重新合并」选择列表的 merge commit 条目信息（一次 log 命令批量获取）。</summary>
+    public sealed record MergeCommitInfo(
         string Sha,
+        string TreeSha,
+        string Parent1Sha,
+        string Parent2Sha,
         string ShortSha,
         string Date,
         string Author,
         string Message
-    )> ListMergeCommits(string gitRoot, int skip, int limit)
+    );
+
+    /// <summary>
+    /// 分页列出当前分支的 merge commits（跳过 skip 条、取 limit 条），
+    /// 一条 log 命令同时拿到 sha/tree/双父/元数据，供「重新合并」选择列表流式加载；
+    /// 读取失败返回空列表。
+    /// </summary>
+    public static List<MergeCommitInfo> ListMergeCommits(string gitRoot, int skip, int limit)
     {
         var output = RunGit(
             gitRoot,
-            $"log --merges --first-parent --format=\"%H|%ai|%an|%s\" --skip={skip} --max-count={limit}",
+            $"log --merges --first-parent --format=\"%H|%T|%P|%ai|%an|%s\" --skip={skip} --max-count={limit}",
             out var code
         );
         if (code != 0)
             return [];
-        var result = new List<(string, string, string, string, string)>();
+        var result = new List<MergeCommitInfo>();
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.Trim().Split('|', 4);
-            if (parts.Length < 4 || parts[0].Length < 8)
+            var parts = line.Trim().Split('|', 6);
+            if (parts.Length < 6 || parts[0].Length < 8)
                 continue;
             var sha = parts[0].Trim();
-            var date = parts[1].Trim();
-            var author = parts[2].Trim();
-            var message = parts[3].Trim();
-            result.Add((sha, sha[..8], date.Length >= 16 ? date[..16] : date, author, message));
+            var parents = parts[2].Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parents.Length != 2)
+                continue; // log --merges 恒为双父，防御非双父
+            result.Add(
+                new MergeCommitInfo(
+                    sha,
+                    parts[1].Trim(),
+                    parents[0],
+                    parents[1],
+                    sha[..8],
+                    parts[3].Trim().Length >= 16 ? parts[3].Trim()[..16] : parts[3].Trim(),
+                    parts[4].Trim(),
+                    parts[5].Trim()
+                )
+            );
         }
         return result;
     }
 
+    /// <summary>父提交信息（sha/tree/说明），批量解析供详情拼接与 tree 关系判定。</summary>
+    public sealed record ParentInfo(string Sha, string TreeSha, string Subject);
+
     /// <summary>
-    /// 列出 merge commit 的两个父提交（[0]=第一父=主分支侧合并前提交，
-    /// [1]=第二父=被合并侧提交，即重放的来源），供选择列表展示合并双方；
-    /// 非 merge commit 或读取失败返回空列表。
+    /// 批量解析一批 commit 的 tree 与说明——单次 log --no-walk 进程，
+    /// 避免逐条 rev-parse（每条 3 次 git 的旧方式扫描 50 条要 200 次进程）。
     /// </summary>
-    public static List<(string Sha, string ShortSha, string Subject)> ListMergeParents(
+    public static Dictionary<string, ParentInfo> ResolveParents(
         string gitRoot,
-        string sha
+        IEnumerable<string> shas
     )
     {
-        var parentsLine = RunGit(gitRoot, $"rev-list --parents -n 1 {sha}", out var code);
-        if (code != 0)
-            return [];
-        var tokens = parentsLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != 3)
-            return [];
-
+        var unique = shas.Distinct().ToList();
+        var result = new Dictionary<string, ParentInfo>(StringComparer.Ordinal);
+        if (unique.Count == 0)
+            return result;
         var output = RunGit(
             gitRoot,
-            $"log --no-walk --format=\"%H|%s\" {tokens[1]} {tokens[2]}",
-            out code
+            $"log --no-walk --format=\"%H|%T|%s\" {string.Join(' ', unique)}",
+            out var code
         );
         if (code != 0)
-            return [];
-        var result = new List<(string, string, string)>();
+            return result;
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = line.Trim().Split('|', 2);
-            if (parts.Length < 2 || parts[0].Length < 8)
+            var parts = line.Trim().Split('|', 3);
+            if (parts.Length < 3 || parts[0].Length < 8)
                 continue;
             var parentSha = parts[0].Trim();
-            result.Add((parentSha, parentSha[..8], parts[1].Trim()));
-        }
-        // rev-list 顺序为 sha P1 P2；log --no-walk 输出顺序与传入顺序一致，按传入顺序对齐
-        return result;
-    }
-
-    /// <summary>
-    /// 列出 merge commit 来源侧的真实变更（merge-base..M² 的 diff），
-    /// 即「重新合并」实际重放的内容——注意不能用 diff-tree -m：它对 merge 输出的是
-    /// 与各父的对比，对"丢弃型合并"（M==M¹）会混入反向标记与主分支自身的变更。
-    /// 非 merge commit 或读取失败返回空列表。
-    /// </summary>
-    public static List<(string Status, string Path)> ListMergeCommitFiles(
-        string gitRoot,
-        string sha
-    )
-    {
-        var parentsLine = RunGit(gitRoot, $"rev-list --parents -n 1 {sha}", out var code);
-        if (code != 0)
-            return [];
-        var tokens = parentsLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != 3)
-            return []; // 非双父 merge，无来源侧变更可列
-
-        var baseOutput = RunGit(gitRoot, $"merge-base {tokens[1]} {tokens[2]}", out code);
-        if (code != 0)
-            return [];
-        var mergeBase = baseOutput.Trim();
-
-        var output = RunGit(
-            gitRoot,
-            $"diff-tree --no-commit-id --name-status -r {mergeBase} {tokens[2]}",
-            out code
-        );
-        if (code != 0)
-            return [];
-        var result = new List<(string, string)>();
-        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = line.Trim().Split('\t', 2);
-            if (parts.Length < 2)
-                continue;
-            result.Add((parts[0].Trim(), parts[1].Trim()));
+            result[parentSha] = new ParentInfo(parentSha, parts[1].Trim(), parts[2].Trim());
         }
         return result;
     }
@@ -322,34 +296,54 @@ internal static class MergeReapply
 
         /// <summary>结果不等于任何一个父：有冲突解决手改（正常合并）。</summary>
         CustomMerge,
-
-        /// <summary>无法判定（读取失败）。</summary>
-        Unknown,
     }
 
-    /// <summary>判定 merge 结果 tree 与两个父 tree 的关系（丢弃型合并识别用）。</summary>
-    public static MergeTreeRelation GetMergeTreeRelation(string gitRoot, string sha)
+    /// <summary>纯内存判定 merge 结果 tree 与两个父 tree 的关系（无 git 调用）。</summary>
+    public static MergeTreeRelation JudgeMergeRelation(
+        string mergeTree,
+        string parent1Tree,
+        string parent2Tree
+    )
     {
-        var parentsLine = RunGit(gitRoot, $"rev-list --parents -n 1 {sha}", out var code);
-        if (code != 0)
-            return MergeTreeRelation.Unknown;
-        var tokens = parentsLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length != 3)
-            return MergeTreeRelation.Unknown;
-
-        var mergeTree = RunGit(gitRoot, $"rev-parse \"{sha}^{{tree}}\"", out code).Trim();
-        if (code != 0)
-            return MergeTreeRelation.Unknown;
-        var parent1Tree = RunGit(gitRoot, $"rev-parse \"{tokens[1]}^{{tree}}\"", out code).Trim();
-        var parent2Tree = RunGit(gitRoot, $"rev-parse \"{tokens[2]}^{{tree}}\"", out code).Trim();
-        if (code != 0)
-            return MergeTreeRelation.Unknown;
-
         if (mergeTree == parent1Tree)
             return MergeTreeRelation.SameAsFirstParent;
         if (mergeTree == parent2Tree)
             return MergeTreeRelation.SameAsSecondParent;
         return MergeTreeRelation.CustomMerge;
+    }
+
+    /// <summary>
+    /// 列出 merge commit 来源侧的真实变更（merge-base..M² 的 diff），
+    /// 即「重新合并」实际重放的内容——注意不能用 diff-tree -m：它对 merge 输出的是
+    /// 与各父的对比，对"丢弃型合并"（M==M¹）会混入反向标记与主分支自身的变更。
+    /// </summary>
+    public static List<(string Status, string Path)> GetSourceSideFiles(
+        string gitRoot,
+        string parent1Sha,
+        string parent2Sha
+    )
+    {
+        var baseOutput = RunGit(gitRoot, $"merge-base {parent1Sha} {parent2Sha}", out var code);
+        if (code != 0)
+            return [];
+        var mergeBase = baseOutput.Trim();
+
+        var output = RunGit(
+            gitRoot,
+            $"diff-tree --no-commit-id --name-status -r {mergeBase} {parent2Sha}",
+            out code
+        );
+        if (code != 0)
+            return [];
+        var result = new List<(string, string)>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.Trim().Split('\t', 2);
+            if (parts.Length < 2)
+                continue;
+            result.Add((parts[0].Trim(), parts[1].Trim()));
+        }
+        return result;
     }
 
     // ── git CLI 封装 ─────────────────────────────────────────────────────────
