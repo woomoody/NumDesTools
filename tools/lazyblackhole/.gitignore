@@ -1,0 +1,6 @@
+target/
+*.log
+blackhole_debug*.txt
+blackhole_presets.txt
+blackhole_advanced.cfg
+lazyblackhole.json
