@@ -11,7 +11,11 @@ namespace NumDesTools.UI;
 
 public partial class GitHistoryPickerWindow : FluentWindow
 {
-    /// <summary>提交条目模型：Detail 非空才有可展开的详情行；IsExpanded 支持点击切换（INPC）。</summary>
+    /// <summary>
+    /// 提交条目模型：Detail 非空才有可展开的详情行；Detail 允许延迟填充
+    /// （先给占位文本如"详情加载中…"，后台查完回填，INPC 自动刷新）。
+    /// IsExpanded 支持点击切换（INPC）。
+    /// </summary>
     public sealed class CommitEntry : System.ComponentModel.INotifyPropertyChanged
     {
         public CommitEntry(string sha, string display, string author = "", string detail = "")
@@ -20,16 +24,30 @@ public partial class GitHistoryPickerWindow : FluentWindow
             Display = display;
             Author = author;
             Detail = detail;
-            HasDetail = !string.IsNullOrEmpty(detail);
         }
 
         public string Sha { get; }
         public string Display { get; }
         public string Author { get; }
-        public string Detail { get; }
+
+        private string _detail = "";
+
+        /// <summary>详情文本；null 表示"尚未开始加载"（可在 DetailNeeded 回调里后台补载）。</summary>
+        public string Detail
+        {
+            get => _detail;
+            set
+            {
+                if (_detail == value)
+                    return;
+                _detail = value ?? string.Empty;
+                PropertyChanged?.Invoke(this, new(nameof(Detail)));
+                PropertyChanged?.Invoke(this, new(nameof(HasDetail)));
+            }
+        }
 
         /// <summary>详情行是否可展开（无详情的条目永远收起）。</summary>
-        public bool HasDetail { get; }
+        public bool HasDetail => !string.IsNullOrEmpty(Detail);
 
         private bool _isExpanded;
 
@@ -56,7 +74,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
     private bool _isLoading;
     private bool _hasMore = true;
     private bool _filterLoading;
-    private const int PageSize = 30;
+    private readonly int _pageSize;
 
     // 调用方读结果
     public string? SelectedSha { get; private set; }
@@ -64,6 +82,15 @@ public partial class GitHistoryPickerWindow : FluentWindow
 
     // 当前展开详情的条目 Sha；null=全部收起
     private string? _expandedSha;
+
+    /// <summary>
+    /// 展开某条目且 Detail 尚未加载（null）时触发；回调方应后台查询并通过
+    /// entry.Detail 回填（INPC 自动刷新 UI）。
+    /// </summary>
+    public Action<CommitEntry>? DetailNeeded { get; set; }
+
+    /// <summary>拼接在状态栏后的列表操作提示（如"点击条目展开详情；再点一次收起"）。</summary>
+    public string? ListHint { get; set; }
 
     // mode: "working" | "another" | "ok"（仅第二个选择器用）
     private readonly IReadOnlyList<string> _modes;
@@ -73,7 +100,8 @@ public partial class GitHistoryPickerWindow : FluentWindow
         Func<int, int, List<CommitEntry>> loadPage,
         IReadOnlyList<string> modes,
         IReadOnlyList<CommitEntry>? preloaded = null,
-        int initialIndex = 0
+        int initialIndex = 0,
+        int pageSize = 30
     )
     {
         MahAppsHelper.EnsureInitialized();
@@ -83,6 +111,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
         Title = title;
         _loadPage = loadPage;
         _modes = modes;
+        _pageSize = pageSize;
 
         var screen = System.Windows.SystemParameters.WorkArea;
         Width = screen.Width * 0.65;
@@ -99,7 +128,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
             foreach (var e in preloaded)
                 _allItems.Add(e);
             _loadedCount = preloaded.Count;
-            _hasMore = preloaded.Count == PageSize;
+            _hasMore = preloaded.Count == _pageSize;
             ApplyFilter();
             if (initialIndex >= 0 && initialIndex < _displayItems.Count)
             {
@@ -180,7 +209,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
             List<CommitEntry> page;
             try
             {
-                page = _loadPage(skip, PageSize);
+                page = _loadPage(skip, _pageSize);
             }
             catch
             {
@@ -195,7 +224,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
                         foreach (var e in page)
                             _allItems.Add(e);
                         _loadedCount += page.Count;
-                        _hasMore = page.Count == PageSize;
+                        _hasMore = page.Count == _pageSize;
                         _isLoading = false;
                         ApplyFilter();
                     }
@@ -247,7 +276,15 @@ public partial class GitHistoryPickerWindow : FluentWindow
     {
         _expandedSha = sha;
         foreach (var item in _allItems)
+        {
             item.IsExpanded = item.HasDetail && item.Sha == sha;
+            // 展开但详情尚未加载（null 占位）→ 先给加载中占位，再通知调用方后台补载
+            if (item.IsExpanded && item.Detail == null)
+            {
+                item.Detail = "详情加载中…";
+                DetailNeeded?.Invoke(item);
+            }
+        }
     }
 
     private void CommitList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -315,9 +352,10 @@ public partial class GitHistoryPickerWindow : FluentWindow
         }
 
         var suffix = filtered.Count < _allItems.Count ? $"，筛选后 {filtered.Count} 条" : "";
-        StatusText.Text = _hasMore
+        var baseText = _hasMore
             ? $"已加载 {_loadedCount} 条{suffix}，滚动到底加载更多"
             : $"共 {_loadedCount} 条{suffix}，已全部加载";
+        StatusText.Text = string.IsNullOrEmpty(ListHint) ? baseText : $"{baseText}。 {ListHint}";
     }
 
     private void AuthorFilter_Changed(object sender, SelectionChangedEventArgs e)

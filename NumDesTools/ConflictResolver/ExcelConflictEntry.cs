@@ -150,7 +150,9 @@ public static class ExcelConflictEntry
             return;
         }
 
-        var merges = MergeReapply.ListMergeCommits(gitRoot);
+        // 流式加载：首屏只同步拉 5 条（秒开窗口），后续滚动触底后台分页；
+        // 详情（M1/M2 + 变更文件）在条目首次展开时才后台查询（占位"详情加载中…"）
+        var merges = MergeReapply.ListMergeCommits(gitRoot, skip: 0, limit: FirstPageSize);
         if (merges.Count == 0)
         {
             System.Windows.MessageBox.Show("当前分支找不到可重新合并的 merge commit。", "重新合并");
@@ -158,38 +160,36 @@ public static class ExcelConflictEntry
         }
 
         var entries = merges
-            .Select(m =>
-            {
-                // 详情行（lazygit Shift+R 样式）：合并双方 M1/M2 + 重放将带入的变更文件。
-                // 文件清单语义 = 相对第一父（M¹..M²），即「重新合并」实际重放的内容，
-                // 与 lazygit/git show 的结合 diff（仅冲突解决手改，干净合入时为空）不同。
-                var parents = MergeReapply.ListMergeParents(gitRoot, m.Sha);
-                var files = MergeReapply.ListMergeCommitFiles(gitRoot, m.Sha);
-                var lines = new List<string>();
-                if (parents.Count == 2)
-                {
-                    lines.Add($"M1  {parents[0].ShortSha}  {parents[0].Subject}");
-                    lines.Add($"M2  {parents[1].ShortSha}  {parents[1].Subject}");
-                }
-                if (files.Count > 0)
-                {
-                    lines.Add($"── 合并带入（重放内容，{files.Count} 个文件）");
-                    lines.AddRange(files.Select(f => $"{StatusLabel(f.Status)}  {f.Path}"));
-                }
-                return new GitHistoryPickerWindow.CommitEntry(
-                    m.Sha,
-                    $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
-                    m.Author,
-                    string.Join("\n", lines)
-                );
-            })
+            .Select(m => new GitHistoryPickerWindow.CommitEntry(
+                m.Sha,
+                $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
+                m.Author,
+                "详情加载中…"
+            ))
             .ToList();
         var picker = new GitHistoryPickerWindow(
             "选择要重新合并的 merge commit",
-            (_, _) => [],
+            (skip, size) => LoadMergeEntries(gitRoot, skip, size),
             ["ok"],
-            entries
-        );
+            entries,
+            pageSize: MergePageSize
+        )
+        {
+            DetailNeeded = entry =>
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    // 后台线程必须自行兜底异常，否则未捕获异常会拖垮整个 Excel 进程
+                    try
+                    {
+                        entry.Detail = BuildMergeDetail(gitRoot, entry.Sha);
+                    }
+                    catch (Exception ex)
+                    {
+                        entry.Detail = $"详情加载失败：{ex.Message}";
+                    }
+                }),
+            ListHint = "点击条目展开合并双方与变更文件详情；再点一次收起",
+        };
         if (picker.ShowDialog() != true || picker.SelectedSha == null)
             return;
 
@@ -229,6 +229,53 @@ public static class ExcelConflictEntry
                 System.Windows.MessageBox.Show(result.Message, "重新合并");
                 break;
         }
+    }
+
+    // 「重新合并」选择列表的流式参数：首屏 5 条秒开，滚动触底每次后台补 10 条
+    private const int FirstPageSize = 5;
+    private const int MergePageSize = 10;
+
+    /// <summary>分页拉取 merge commit 条目（详情占位，展开时才后台补载）。</summary>
+    private static List<GitHistoryPickerWindow.CommitEntry> LoadMergeEntries(
+        string gitRoot,
+        int skip,
+        int size
+    )
+    {
+        return MergeReapply
+            .ListMergeCommits(gitRoot, skip, size)
+            .Select(m => new GitHistoryPickerWindow.CommitEntry(
+                m.Sha,
+                $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
+                m.Author,
+                "详情加载中…"
+            ))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 拼接某 merge commit 的详情文本：合并双方 M1/M2 + 相对第一父（M¹..M²）的变更文件，
+    /// 即「重新合并」实际重放的内容（与 git show 的结合 diff 语义不同，后者干净合入时为空）。
+    /// </summary>
+    private static string BuildMergeDetail(string gitRoot, string sha)
+    {
+        var parents = MergeReapply.ListMergeParents(gitRoot, sha);
+        var files = MergeReapply.ListMergeCommitFiles(gitRoot, sha);
+        var lines = new List<string>();
+        if (parents.Count == 2)
+        {
+            lines.Add($"M1  {parents[0].ShortSha}  {parents[0].Subject}");
+            lines.Add($"M2  {parents[1].ShortSha}  {parents[1].Subject}");
+        }
+        if (files.Count > 0)
+        {
+            lines.Add($"── 合并带入（重放内容，{files.Count} 个文件）");
+            lines.AddRange(files.Select(f => $"{StatusLabel(f.Status)}  {f.Path}"));
+        }
+        if (lines.Count == 0)
+            lines.Add("该合并未引入文件变更。");
+        lines.Add("· 再次点击本条目可收起详情");
+        return string.Join("\n", lines);
     }
 
     /// 从当前活动工作簿路径或 GitRootPath 推算 Excel 文件扫描根目录。

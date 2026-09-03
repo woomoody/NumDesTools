@@ -200,8 +200,8 @@ internal static class MergeReapply
     }
 
     /// <summary>
-    /// 列出当前分支最近的 merge commits 供「重新合并」选择；
-    /// 读取失败返回空列表（调用方提示无可用 merge commit）。
+    /// 分页列出当前分支的 merge commits（跳过 skip 条、取 limit 条），
+    /// 供「重新合并」选择列表流式加载；读取失败返回空列表。
     /// </summary>
     public static List<(
         string Sha,
@@ -209,11 +209,11 @@ internal static class MergeReapply
         string Date,
         string Author,
         string Message
-    )> ListMergeCommits(string gitRoot, int limit = 30)
+    )> ListMergeCommits(string gitRoot, int skip, int limit)
     {
         var output = RunGit(
             gitRoot,
-            $"log --merges --first-parent --format=\"%H|%ai|%an|%s\" --max-count={limit}",
+            $"log --merges --first-parent --format=\"%H|%ai|%an|%s\" --skip={skip} --max-count={limit}",
             out var code
         );
         if (code != 0)

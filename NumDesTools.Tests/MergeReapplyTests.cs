@@ -112,9 +112,30 @@ public class MergeReapplyTests : IDisposable
         var mergeSha = BuildMergedHistory(FeatureLine: "feature", LineAfterMerge: null);
         Commit("a.txt", "after-merge", "plain after merge");
 
-        var merges = MergeReapply.ListMergeCommits(_repoPath);
+        var merges = MergeReapply.ListMergeCommits(_repoPath, skip: 0, limit: 30);
 
         Assert.Contains(merges, m => m.Sha == mergeSha);
+    }
+
+    [Fact]
+    public void ListMergeCommits_Skip_PaginatesWithoutOverlap()
+    {
+        // 两轮 merge：最新的是 merge feature2，更早的是 merge feature
+        var firstMergeSha = BuildMergedHistory(FeatureLine: "feature1", LineAfterMerge: null);
+        Git("checkout -b feature2");
+        Commit("c.txt", "c-content", "feature2 adds c");
+        Git("checkout main");
+        Git("merge --no-ff --no-edit -m \"merge feature2\" feature2");
+        var secondMergeSha = Git("rev-parse HEAD").Trim();
+        Assert.NotEqual(firstMergeSha, secondMergeSha);
+
+        var page0 = MergeReapply.ListMergeCommits(_repoPath, skip: 0, limit: 1);
+        var page1 = MergeReapply.ListMergeCommits(_repoPath, skip: 1, limit: 1);
+
+        Assert.Single(page0);
+        Assert.Single(page1);
+        Assert.Equal(secondMergeSha, page0[0].Sha); // --skip=0 取最新的 merge feature2
+        Assert.Equal(firstMergeSha, page1[0].Sha); // --skip=1 取更早的 merge feature1
     }
 
     // ── 场景构造 ─────────────────────────────────────────────────────────────
