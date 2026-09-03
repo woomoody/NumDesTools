@@ -151,7 +151,7 @@ public static class ExcelConflictEntry
         }
 
         // 流式加载：首屏只同步拉 5 条（秒开窗口），后续滚动触底后台分页；
-        // 详情（M1/M2 + 变更文件）在条目首次展开时才后台查询（占位"详情加载中…"）
+        // 每条条目在拉取时就同步带上详情（M1/M2 + 变更文件），展开即完整内容
         var merges = MergeReapply.ListMergeCommits(gitRoot, skip: 0, limit: FirstPageSize);
         if (merges.Count == 0)
         {
@@ -159,37 +159,15 @@ public static class ExcelConflictEntry
             return;
         }
 
-        var entries = merges
-            .Select(m => new GitHistoryPickerWindow.CommitEntry(
-                m.Sha,
-                $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
-                m.Author,
-                "详情加载中…"
-            ))
-            .ToList();
+        var entries = LoadMergeEntries(gitRoot, skip: 0, size: FirstPageSize);
         var picker = new GitHistoryPickerWindow(
             "选择要重新合并的 merge commit",
             (skip, size) => LoadMergeEntries(gitRoot, skip, size),
             ["ok"],
             entries,
-            pageSize: MergePageSize
-        )
-        {
-            DetailNeeded = entry =>
-                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    // 后台线程必须自行兜底异常，否则未捕获异常会拖垮整个 Excel 进程
-                    try
-                    {
-                        entry.Detail = BuildMergeDetail(gitRoot, entry.Sha);
-                    }
-                    catch (Exception ex)
-                    {
-                        entry.Detail = $"详情加载失败：{ex.Message}";
-                    }
-                }),
-            ListHint = "点击条目展开合并双方与变更文件详情；再点一次收起",
-        };
+            pageSize: MergePageSize,
+            listHint: "点击条目展开合并双方与变更文件详情；再点一次收起"
+        );
         if (picker.ShowDialog() != true || picker.SelectedSha == null)
             return;
 
@@ -235,7 +213,11 @@ public static class ExcelConflictEntry
     private const int FirstPageSize = 5;
     private const int MergePageSize = 10;
 
-    /// <summary>分页拉取 merge commit 条目（详情占位，展开时才后台补载）。</summary>
+    /// <summary>
+    /// 分页拉取 merge commit 条目；每条在拉取时就同步查好详情
+    /// （合并双方 M1/M2 + 相对第一父的变更文件，即「重新合并」实际重放的内容）。
+    /// 后台分页调用时不占 UI 线程。
+    /// </summary>
     private static List<GitHistoryPickerWindow.CommitEntry> LoadMergeEntries(
         string gitRoot,
         int skip,
@@ -248,7 +230,7 @@ public static class ExcelConflictEntry
                 m.Sha,
                 $"{m.ShortSha}  {m.Date}  {m.Author, -16}  {m.Message}",
                 m.Author,
-                "详情加载中…"
+                BuildMergeDetail(gitRoot, m.Sha)
             ))
             .ToList();
     }
