@@ -155,12 +155,13 @@ function Select-MergeEntry {
 
     $continueLabel = if ($Done) { "── 已扫到历史尽头（共 $Cursor 条合并）──" } else { "→ 继续加载更早的合并（已扫 $Cursor 条）" }
     $labels = @($Entries | ForEach-Object { $_.Label })
+    if (-not $Done) { $labels += $continueLabel }
     if (Get-Command fzf -ErrorAction SilentlyContinue) {
-        if (-not $Done) { $labels += $continueLabel }
         $picked = $labels | fzf --height=40% --reverse --prompt='选择要重新合并的 merge commit（Esc 退出）> '
         if ($LASTEXITCODE -ne 0 -or -not $picked) { return 'QUIT' }
         $picked = $picked.ToString()
-        if ($picked.StartsWith('──')) { return 'CONTINUE' }
+        # 整行匹配特殊项，避免解析文本（fzf 原样返回选中行，直接等值比较即可）
+        if ($picked -eq $continueLabel) { return 'CONTINUE' }
         # label 以两个空格分隔：tag | sha | date | author | message → 取第 2 列 sha
         return (($picked -split '  {1,}')[1].Trim())
     }
