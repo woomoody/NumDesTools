@@ -102,22 +102,24 @@ function Get-MergeKind {
     return 'partial'
 }
 
-function Get-AbnormalMerges {
-    param([string]$GitRoot, [int]$MaxMerges, [int]$Want)
+# 扫描一批合并（从 Cursor 向后，最多 MaxMerges 条，攒够 Want 条异常即停）；
+# 返回新发现条目 + 推进后的游标 + 是否已扫到历史尽头
+function Invoke-ScanBatch {
+    param([string]$GitRoot, [int]$Cursor, [int]$Want, [int]$MaxMerges)
 
     $found = @()
-    $cursor = 0
+    $c = $Cursor
     $scanned = 0
     $done = $false
     while ($found.Count -lt $Want -and $scanned -lt $MaxMerges -and -not $done) {
-        $batch = Get-MergeBatch -GitRoot $GitRoot -Skip $cursor -Count $script:ScanBatchSize
+        $batch = Get-MergeBatch -GitRoot $GitRoot -Skip $c -Count $script:ScanBatchSize
         if ($batch.Count -eq 0) {
             $done = $true
             break
         }
-        $cursor += $batch.Count
+        $c += $batch.Count
         $scanned += $batch.Count
-        Write-Host "已扫描 $scanned 条合并，发现 $($found.Count) 条异常..." -ForegroundColor DarkGray
+        Write-Host "已扫描 $c 条合并，累计发现 $($found.Count) 条异常..." -ForegroundColor DarkGray
 
         $parentMap = Resolve-ParentMap -GitRoot $GitRoot -ShaList (
             @($batch | ForEach-Object { @($_.P1, $_.P2) }) | ForEach-Object { $_ }
@@ -133,7 +135,6 @@ function Get-AbnormalMerges {
             if ($kind -ne 'discard') { continue }
             $found += [pscustomobject]@{
                 Sha   = $m.Sha
-                Tag   = '⚠丢弃'
                 Label = "⚠丢弃  {0}  {1}  {2}  {3}" -f $m.Sha.Substring(0, 8), $m.Date, $m.Author, $m.Message
             }
         }
@@ -141,30 +142,42 @@ function Get-AbnormalMerges {
             $done = $true
         }
     }
-    Write-Host "扫描完成：共 $scanned 条合并，其中 $($found.Count) 条值得重新合并。" -ForegroundColor Cyan
-    return ,@($found), $scanned
+    return [pscustomobject]@{
+        Found = $found
+        Cursor = $c
+        Done = $done
+    }
 }
 
-# TUI 选择：有 fzf 用 fzf（模糊搜索），否则编号列表 + 序号输入；返回选中条目的 sha
+# TUI 选择（循环友好）：返回 'CONTINUE'（继续加载更早的合并）/ 'QUIT' / 选中条目的 sha
 function Select-MergeEntry {
-    param([object[]]$Entries)
+    param([object[]]$Entries, [int]$Cursor, [bool]$Done)
 
+    $continueLabel = if ($Done) { "── 已扫到历史尽头（共 $Cursor 条合并）──" } else { "→ 继续加载更早的合并（已扫 $Cursor 条）" }
     $labels = @($Entries | ForEach-Object { $_.Label })
     if (Get-Command fzf -ErrorAction SilentlyContinue) {
-        $picked = $labels | fzf --height=40% --reverse --prompt='选择要重新合并的 merge commit> '
-        if ($LASTEXITCODE -ne 0 -or -not $picked) { return $null }
+        if (-not $Done) { $labels += $continueLabel }
+        $picked = $labels | fzf --height=40% --reverse --prompt='选择要重新合并的 merge commit（Esc 退出）> '
+        if ($LASTEXITCODE -ne 0 -or -not $picked) { return 'QUIT' }
+        $picked = $picked.ToString()
+        if ($picked.StartsWith('──')) { return 'CONTINUE' }
         # label 以两个空格分隔：tag | sha | date | author | message → 取第 2 列 sha
-        return (($picked.ToString() -split '  {1,}')[1].Trim())
+        return (($picked -split '  {1,}')[1].Trim())
     }
 
     for ($i = 0; $i -lt $labels.Count; $i++) {
         Write-Host ("[{0}] {1}" -f ($i + 1), $labels[$i])
     }
-    $answer = Read-Host "输入序号选择（回车取消）"
-    if (-not $answer) { return $null }
+    if (-not $Done) {
+        Write-Host ("[c] $continueLabel")
+    }
+    Write-Host "[q] 退出"
+    $answer = Read-Host "输入序号选择"
+    if ($answer -eq 'c' -and -not $Done) { return 'CONTINUE' }
+    if ($answer -eq 'q' -or -not $answer) { return 'QUIT' }
     $idx = 0
     if (-not [int]::TryParse($answer, [ref]$idx) -or $idx -lt 1 -or $idx -gt $Entries.Count) {
-        return $null
+        return 'QUIT'
     }
     return $Entries[$idx - 1].Sha
 }
@@ -189,28 +202,58 @@ try {
         $targetSha = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
     }
     else {
-        Write-Host "正在扫描合并提交，筛选丢弃型/部分采纳的异常合并..." -ForegroundColor Cyan
-        $scanResult = Get-AbnormalMerges -GitRoot $gitRoot -MaxMerges $script:FirstScanLimit -Want $script:FirstWant
-        $candidates = $scanResult[0]
-        $scannedCount = $scanResult[1]
-        if ($candidates.Count -eq 0) {
-            Stop-WithMessage "已扫描 $scannedCount 条合并，没有发现丢弃型/部分采纳的合并，无需重新合并。" 0
+        # 流式扫描 + 循环选择：首屏扫 100 条合并找丢弃型，用户可选 [c] 继续加载更早的历史
+        $cursor = 0
+        $scanDone = $false
+        $allFound = @()
+        $targetSha = $null
+
+        # 首屏：攒够 5 条异常或扫满 100 条合并即出列表
+        $r = Invoke-ScanBatch -GitRoot $gitRoot -Cursor $cursor -Want $script:FirstWant -MaxMerges $script:FirstScanLimit
+        $allFound += $r.Found
+        $cursor = $r.Cursor
+        $scanDone = $r.Done
+        while ($allFound.Count -eq 0 -and -not $scanDone) {
+            # 首屏一批内没有任何丢弃型且未扫到底 → 继续向后扫直到有发现或尽头
+            $r = Invoke-ScanBatch -GitRoot $gitRoot -Cursor $cursor -Want $script:FirstWant -MaxMerges $script:FirstScanLimit
+            $allFound += $r.Found
+            $cursor = $r.Cursor
+            $scanDone = $r.Done
+        }
+        if ($allFound.Count -eq 0) {
+            Stop-WithMessage "已扫描 $cursor 条合并，没有发现丢弃型合并，无需重新合并。" 0
         }
         if ($ListOnly) {
-            $candidates | ForEach-Object { Write-Host $_.Label }
+            $allFound | ForEach-Object { Write-Host $_.Label }
             exit 0
         }
-        $pickedSha = Select-MergeEntry -Entries $candidates
-        if (-not $pickedSha) {
-            Write-Host "已取消。" -ForegroundColor Yellow
-            exit 0
+
+        # 选择循环：选条目重放 / 继续加载更早历史 / 退出
+        while ($true) {
+            $picked = Select-MergeEntry -Entries $allFound -Cursor $cursor -Done $scanDone
+            if ($picked -eq 'QUIT') {
+                Write-Host "已取消。" -ForegroundColor Yellow
+                exit 0
+            }
+            if ($picked -eq 'CONTINUE') {
+                if ($scanDone) {
+                    Write-Host "已扫描到历史尽头，没有更多合并了。" -ForegroundColor Yellow
+                    continue
+                }
+                $r = Invoke-ScanBatch -GitRoot $gitRoot -Cursor $cursor -Want $script:FirstWant -MaxMerges $script:FirstScanLimit
+                $allFound += $r.Found
+                $cursor = $r.Cursor
+                $scanDone = $r.Done
+                continue
+            }
+            $targetSha = $picked
+            $mergeOutput = Invoke-GitText -Arguments @('rev-parse', '--verify', "$targetSha^{commit}")
+            if ($script:LastGitExitCode -ne 0) {
+                Stop-WithMessage "选中的对象不是有效 commit：$targetSha"
+            }
+            $targetSha = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
+            break
         }
-        $targetSha = $pickedSha
-        $mergeOutput = Invoke-GitText -Arguments @('rev-parse', '--verify', "$targetSha^{commit}")
-        if ($script:LastGitExitCode -ne 0) {
-            Stop-WithMessage "选中的对象不是有效 commit：$targetSha"
-        }
-        $targetSha = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
     }
 
     # ── 重放前置校验（重放才需要干净工作区，扫描阶段不要求）──────────────────
@@ -335,16 +378,6 @@ try {
     }
 
     if ($mergeWasStarted) {
-        $scannerPath = 'C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\NumDesTools.Scanner\bin\Debug\net9.0-windows\NumDesTools.Scanner.exe'
-        if (Test-Path -LiteralPath $scannerPath) {
-            Write-Host "尝试用 NumDesTools 做语义 no-op xlsx 解析（不改写真实差异）..." -ForegroundColor Cyan
-            & $scannerPath --conflict-semantic-noop --git-root $gitRoot
-            $semanticExitCode = $LASTEXITCODE
-            if ($semanticExitCode -ne 0 -and $semanticExitCode -ne 2) {
-                Write-Host "NumDesTools 语义 no-op 命令失败，保留原始冲突状态。" -ForegroundColor Yellow
-            }
-        }
-
         Write-Host "发生冲突：MERGE_HEAD 和 index 冲突状态已保留，请手动解决后 git add，再完成 merge。" -ForegroundColor Yellow
         Write-Host "文本冲突：编辑并移除冲突标记后 git add；xlsx/二进制冲突：用 Ctrl+X（WPF）或 X（TUI）检查并人工决定，绝不自动选择 ours/theirs。" -ForegroundColor Yellow
         Write-Host "解决全部冲突后运行 git commit 完成 merge；不要运行本脚本叠加第二个操作。" -ForegroundColor Yellow
@@ -361,11 +394,5 @@ finally {
             $cleanupOutput | Write-Host
             Write-Host "Warning: 临时 ref 未能按 expected hash 删除：$script:temporaryRef" -ForegroundColor Red
         }
-    }
-
-    # 让用户看清结果再返回 lazygit（terminal 模式下 lazygit 挂起，脚本退出即恢复）
-    if (-not [Console]::IsOutputRedirected) {
-        Write-Host "`n── 流程结束，按任意键返回 lazygit ──" -ForegroundColor Cyan
-        $null = [Console]::ReadKey($true)
     }
 }
