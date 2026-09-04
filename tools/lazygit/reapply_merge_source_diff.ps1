@@ -362,4 +362,10 @@ finally {
             Write-Host "Warning: 临时 ref 未能按 expected hash 删除：$script:temporaryRef" -ForegroundColor Red
         }
     }
+
+    # 让用户看清结果再返回 lazygit（terminal 模式下 lazygit 挂起，脚本退出即恢复）
+    if (-not [Console]::IsOutputRedirected) {
+        Write-Host "`n── 流程结束，按任意键返回 lazygit ──" -ForegroundColor Cyan
+        $null = [Console]::ReadKey($true)
+    }
 }
