@@ -168,10 +168,8 @@ public static class ExcelConflictEntry
             ["ok"],
             entries,
             pageSize: MergePageSize,
-            listHint: "列表只显示来源变更被丢弃/未完全进入当前分支的合并；点击条目展开详情，再点一次收起"
+            listHint: "列表只显示丢弃型合并（来源变更被全部丢弃、重放可找回）；点击条目展开详情，再点一次收起"
         );
-        if (picker.ShowDialog() != true || picker.SelectedSha == null)
-            return;
         if (picker.ShowDialog() != true || picker.SelectedSha == null)
             return;
 
@@ -269,8 +267,9 @@ public static class ExcelConflictEntry
                         p1.TreeSha,
                         p2.TreeSha
                     );
-                    // 完全采纳来源变更（结果==M²）：来源已在当前分支，重放无意义 → 不列
-                    if (relation == MergeReapply.MergeTreeRelation.SameAsSecondParent)
+                    // 只保留丢弃型（结果==M¹，来源变更被全部丢弃、值得重放）；
+                    // 完全采纳（重放无效果）与部分采纳（共享分支上冲突解决手改是常态，全是噪音）都不列
+                    if (relation != MergeReapply.MergeTreeRelation.SameAsFirstParent)
                         continue;
                     var files = MergeReapply.GetSourceSideFiles(
                         gitRoot,
@@ -286,8 +285,7 @@ public static class ExcelConflictEntry
                         )
                         {
                             // 丢弃型（结果==主分支侧）整条标红，一眼识别
-                            IsHighlighted =
-                                relation == MergeReapply.MergeTreeRelation.SameAsFirstParent,
+                            IsHighlighted = true,
                         }
                     );
                 }
