@@ -69,7 +69,10 @@ public partial class GitHistoryPickerWindow : FluentWindow
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     }
 
-    private readonly Func<int, int, List<CommitEntry>> _loadPage;
+    /// <summary>分页加载结果：条目 + 是否已扫到历史尽头（Done=true 后不再提供更多页）。</summary>
+    public sealed record LoadPageResult(IReadOnlyList<CommitEntry> Entries, bool Done);
+
+    private readonly Func<int, int, LoadPageResult> _loadPage;
     private readonly List<CommitEntry> _allItems = [];
     private readonly ObservableCollection<CommitEntry> _displayItems = [];
     private int _loadedCount;
@@ -77,6 +80,8 @@ public partial class GitHistoryPickerWindow : FluentWindow
     private bool _hasMore = true;
     private bool _filterLoading;
     private readonly int _pageSize;
+    private readonly bool _buttonDrivenLoading;
+    private Button? _loadMoreButton;
 
     // 调用方读结果
     public string? SelectedSha { get; private set; }
@@ -93,12 +98,13 @@ public partial class GitHistoryPickerWindow : FluentWindow
 
     public GitHistoryPickerWindow(
         string title,
-        Func<int, int, List<CommitEntry>> loadPage,
+        Func<int, int, LoadPageResult> loadPage,
         IReadOnlyList<string> modes,
         IReadOnlyList<CommitEntry>? preloaded = null,
         int initialIndex = 0,
         int pageSize = 30,
-        string? listHint = null
+        string? listHint = null,
+        bool buttonDrivenLoading = false
     )
     {
         MahAppsHelper.EnsureInitialized();
@@ -110,6 +116,7 @@ public partial class GitHistoryPickerWindow : FluentWindow
         _modes = modes;
         _pageSize = pageSize;
         ListHint = listHint;
+        _buttonDrivenLoading = buttonDrivenLoading;
 
         var screen = System.Windows.SystemParameters.WorkArea;
         Width = screen.Width * 0.65;
@@ -143,10 +150,11 @@ public partial class GitHistoryPickerWindow : FluentWindow
         Loaded += (_, _) =>
         {
             // 空列表直接加载；有首屏条目但不满一屏（如重新合并首屏 5 条）时自动续载，
-            // 直到列表可滚动（ScrollChanged 接管触底加载）或没有更多
+            // 直到列表可滚动（ScrollChanged 接管触底加载）或没有更多。
+            // 按钮驱动加载模式跳过（用户点「加载更多」推进）
             if (_allItems.Count == 0)
                 LoadNextPage();
-            else if (_hasMore && !_isLoading)
+            else if (_hasMore && !_isLoading && !_buttonDrivenLoading)
             {
                 var sv = FindScrollViewer(CommitList);
                 if (sv == null || sv.ScrollableHeight <= 0)
@@ -172,6 +180,21 @@ public partial class GitHistoryPickerWindow : FluentWindow
 
     private void BuildButtons()
     {
+        // 按钮驱动加载模式（如「重新合并」）：加载不靠滚动触底，靠这个按钮每次推进一批
+        if (_buttonDrivenLoading)
+        {
+            var loadBtn = new Button
+            {
+                Content = "加载更多",
+                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(14, 6, 14, 6),
+                Style = TryFindResource("MahApps.Styles.Button.Square") as Style,
+            };
+            loadBtn.Click += (_, _) => LoadNextPage();
+            ButtonPanel.Children.Add(loadBtn);
+            _loadMoreButton = loadBtn;
+        }
+
         foreach (var mode in _modes)
         {
             var m = mode;
@@ -224,18 +247,20 @@ public partial class GitHistoryPickerWindow : FluentWindow
             return;
         _isLoading = true;
         StatusText.Text = "加载中…";
+        if (_loadMoreButton != null)
+            _loadMoreButton.IsEnabled = false;
 
         int skip = _loadedCount;
         System.Threading.ThreadPool.QueueUserWorkItem(_ =>
         {
-            List<CommitEntry> page;
+            LoadPageResult result;
             try
             {
-                page = _loadPage(skip, _pageSize);
+                result = _loadPage(skip, _pageSize);
             }
             catch
             {
-                page = [];
+                result = new LoadPageResult([], true);
             }
 
             Dispatcher.BeginInvoke(
@@ -243,11 +268,19 @@ public partial class GitHistoryPickerWindow : FluentWindow
                 (System.Action)(
                     () =>
                     {
-                        foreach (var e in page)
+                        foreach (var e in result.Entries)
                             _allItems.Add(e);
-                        _loadedCount += page.Count;
-                        _hasMore = page.Count == _pageSize;
+                        _loadedCount += result.Entries.Count;
+                        // Done（扫到历史尽头/数据到底）→ 按钮驱动模式下也会停，
+                        // "加载更多"按钮同步禁用；中途异常（result.Done=true+空）同停
+                        _hasMore = !result.Done;
                         _isLoading = false;
+                        if (_loadMoreButton != null)
+                        {
+                            _loadMoreButton.IsEnabled = _hasMore;
+                            if (!_hasMore)
+                                _loadMoreButton.Content = "已扫到尽头";
+                        }
                         ApplyFilter();
                     }
                 )
@@ -257,6 +290,9 @@ public partial class GitHistoryPickerWindow : FluentWindow
 
     private void CommitList_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
+        // 按钮驱动加载模式：不做自动触底加载（用户点"加载更多"推进）
+        if (_buttonDrivenLoading)
+            return;
         if (e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 3)
             LoadNextPage();
     }
@@ -366,8 +402,9 @@ public partial class GitHistoryPickerWindow : FluentWindow
         }
 
         var suffix = filtered.Count < _allItems.Count ? $"，筛选后 {filtered.Count} 条" : "";
+        var loadHint = _buttonDrivenLoading ? "，点「加载更多」继续扫描" : "，滚动到底加载更多";
         var baseText = _hasMore
-            ? $"已加载 {_loadedCount} 条{suffix}，滚动到底加载更多"
+            ? $"已加载 {_loadedCount} 条{suffix}{loadHint}"
             : $"共 {_loadedCount} 条{suffix}，已全部加载";
         StatusText.Text = string.IsNullOrEmpty(ListHint) ? baseText : $"{baseText}。 {ListHint}";
     }

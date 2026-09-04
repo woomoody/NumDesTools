@@ -166,23 +166,15 @@ public static class ExcelConflictEntry
             "选择要重新合并的 merge commit",
             (skip, size) =>
             {
-                // 后台线程：循环扫描直到攒够一页或扫到历史尽头——
-                // 保证返回后 _hasMore 判定（条数==pageSize）语义正确，不会中途中断扫描
-                var found = new List<GitHistoryPickerWindow.CommitEntry>();
-                while (true)
-                {
-                    found.AddRange(
-                        scanner.ScanAbnormalMerges(want: size - found.Count, maxScan: 500)
-                    );
-                    if (scanner.ScanDone || found.Count >= size)
-                        break;
-                }
-                return found;
+                // 按钮驱动：每次点击扫 100 条合并，Done=已扫到历史尽头
+                var r = scanner.ScanAbnormalMerges(want: size, maxScan: 100);
+                return new GitHistoryPickerWindow.LoadPageResult(r, scanner.ScanDone);
             },
             ["ok"],
             entries,
             pageSize: MergePageSize,
-            listHint: "列表只显示丢弃型合并（来源变更被全部丢弃、重放可找回）；点击条目展开详情，再点一次收起"
+            listHint: "列表只显示丢弃型合并（来源变更被全部丢弃、重放可找回）；点击条目展开详情，再点一次收起",
+            buttonDrivenLoading: true
         );
         if (picker.ShowDialog() != true || picker.SelectedSha == null)
             return;
@@ -442,8 +434,14 @@ public static class ExcelConflictEntry
                 (string sha, string shortSha, string date, string author, string message) c
             ) => new(c.sha, $"{c.shortSha}  {c.date}  {c.author, -16}  {c.message}", c.author);
 
-            List<GitHistoryPickerWindow.CommitEntry> LoadPage(int skip, int size) =>
-                ReadGitLogForFile(gitRoot, relativePath, skip, size).Select(ToEntry).ToList();
+            GitHistoryPickerWindow.LoadPageResult LoadPage(int skip, int size)
+            {
+                var entries = ReadGitLogForFile(gitRoot, relativePath, skip, size)
+                    .Select(ToEntry)
+                    .ToList();
+                // 返回不足一页 = 该文件的提交历史已到底
+                return new GitHistoryPickerWindow.LoadPageResult(entries, entries.Count < size);
+            }
 
             // 循环：对比窗口取消后回到历史选择器
             while (true)
