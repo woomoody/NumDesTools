@@ -164,7 +164,21 @@ public static class ExcelConflictEntry
 
         var picker = new GitHistoryPickerWindow(
             "选择要重新合并的 merge commit",
-            (skip, size) => scanner.ScanAbnormalMerges(want: size, maxScan: 200),
+            (skip, size) =>
+            {
+                // 后台线程：循环扫描直到攒够一页或扫到历史尽头——
+                // 保证返回后 _hasMore 判定（条数==pageSize）语义正确，不会中途中断扫描
+                var found = new List<GitHistoryPickerWindow.CommitEntry>();
+                while (true)
+                {
+                    found.AddRange(
+                        scanner.ScanAbnormalMerges(want: size - found.Count, maxScan: 500)
+                    );
+                    if (scanner.ScanDone || found.Count >= size)
+                        break;
+                }
+                return found;
+            },
             ["ok"],
             entries,
             pageSize: MergePageSize,

@@ -142,10 +142,32 @@ public partial class GitHistoryPickerWindow : FluentWindow
 
         Loaded += (_, _) =>
         {
+            // 空列表直接加载；有首屏条目但不满一屏（如重新合并首屏 5 条）时自动续载，
+            // 直到列表可滚动（ScrollChanged 接管触底加载）或没有更多
             if (_allItems.Count == 0)
                 LoadNextPage();
+            else if (_hasMore && !_isLoading)
+            {
+                var sv = FindScrollViewer(CommitList);
+                if (sv == null || sv.ScrollableHeight <= 0)
+                    LoadNextPage();
+            }
             CommitList.Focus();
         };
+    }
+
+    private static ScrollViewer? FindScrollViewer(System.Windows.DependencyObject root)
+    {
+        if (root is ScrollViewer sv)
+            return sv;
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var found = FindScrollViewer(System.Windows.Media.VisualTreeHelper.GetChild(root, i));
+            if (found != null)
+                return found;
+        }
+        return null;
     }
 
     private void BuildButtons()
