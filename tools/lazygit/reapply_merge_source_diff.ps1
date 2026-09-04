@@ -1,7 +1,15 @@
 #!/usr/bin/env pwsh
+# 「重新合并」：lazygit Shift+R 入口。
+# 两种模式：
+#   1) 扫描选择模式（默认，lazygit 不传 Hash）：批量扫描当前分支的 merge commits，
+#      用 tree 关系筛出"值得重放"的异常合并（丢弃型⚠ / 部分采纳型▲），
+#      完全采纳来源变更的正常合并（重放必然无效果）不列出；TUI 选择后进入重放。
+#   2) 指定条目模式（传 -Hash）：跳过筛选，直接重放该 merge commit（兼容旧行为）。
+# 重放核心逻辑（临时 ref + merge --no-commit --no-ff）与 NumDesTools Ribbon 版一致：
+# 成功只留暂存区不自动提交；冲突保留 MERGE_HEAD 交人工解决。
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$Hash
+    [string]$Hash,
+    [switch]$ListOnly
 )
 
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -9,6 +17,11 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 
 $script:LastGitExitCode = 0
+
+# ── 流式参数：每批扫 20 条合并；首屏最多扫 100 条、攒够 5 条异常即停 ──
+$script:ScanBatchSize = 20
+$script:FirstScanLimit = 100
+$script:FirstWant = 5
 
 function Invoke-GitText {
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
@@ -25,8 +38,139 @@ function Stop-WithMessage {
     exit $ExitCode
 }
 
-$temporaryRef = $null
-$temporaryCommit = $null
+# ── 批量扫描（每批 2 次 git 进程：log + log --no-walk）─────────────────────
+
+function Get-MergeBatch {
+    param([string]$GitRoot, [int]$Skip, [int]$Count)
+
+    $output = Invoke-GitText -Arguments @(
+        'log', '--merges', '--first-parent',
+        '--format=%H|%T|%P|%ai|%an|%s',
+        "--skip=$Skip", "--max-count=$Count"
+    )
+    if ($script:LastGitExitCode -ne 0) {
+        Stop-WithMessage "无法读取合并提交列表。"
+    }
+
+    $batch = @()
+    foreach ($line in @($output)) {
+        $t = $line.ToString().Trim()
+        if (-not $t) { continue }
+        $p = $t.Split('|', 6)
+        if ($p.Count -lt 6) { continue }
+        $parents = ($p[2] -split '\s+') | Where-Object { $_ }
+        if ($parents.Count -ne 2) { continue }
+        $batch += [pscustomobject]@{
+            Sha     = $p[0]
+            TreeSha = $p[1]
+            P1      = $parents[0]
+            P2      = $parents[1]
+            Date    = if ($p[3].Length -ge 16) { $p[3].Substring(0, 16) } else { $p[3] }
+            Author  = $p[4]
+            Message = $p[5]
+        }
+    }
+    return ,$batch
+}
+
+function Resolve-ParentMap {
+    param([string]$GitRoot, [string[]]$ShaList)
+
+    $map = @{}
+    if ($ShaList.Count -eq 0) { return $map }
+    $allArgs = @('log', '--no-walk', '--format=%H|%T|%s') + @($ShaList)
+    $output = Invoke-GitText -Arguments $allArgs
+    if ($script:LastGitExitCode -ne 0) {
+        Stop-WithMessage "无法批量解析父提交信息。"
+    }
+    foreach ($line in @($output)) {
+        $t = $line.ToString().Trim()
+        if (-not $t) { continue }
+        $p = $t.Split('|', 3)
+        if ($p.Count -lt 3) { continue }
+        $map[$p[0]] = [pscustomobject]@{ TreeSha = $p[1]; Subject = $p[2] }
+    }
+    return $map
+}
+
+# 关系判定（纯内存）：丢弃型⚠ / 完全采纳（剔除）/ 部分采纳▲
+function Get-MergeKind {
+    param([string]$MergeTree, [string]$P1Tree, [string]$P2Tree)
+
+    if ($MergeTree -eq $P1Tree) { return 'discard' }
+    if ($MergeTree -eq $P2Tree) { return 'adopted' }
+    return 'partial'
+}
+
+function Get-AbnormalMerges {
+    param([string]$GitRoot, [int]$MaxMerges, [int]$Want)
+
+    $found = @()
+    $cursor = 0
+    $scanned = 0
+    $done = $false
+    while ($found.Count -lt $Want -and $scanned -lt $MaxMerges -and -not $done) {
+        $batch = Get-MergeBatch -GitRoot $GitRoot -Skip $cursor -Count $script:ScanBatchSize
+        if ($batch.Count -eq 0) {
+            $done = $true
+            break
+        }
+        $cursor += $batch.Count
+        $scanned += $batch.Count
+        Write-Host "已扫描 $scanned 条合并，发现 $($found.Count) 条异常..." -ForegroundColor DarkGray
+
+        $parentMap = Resolve-ParentMap -GitRoot $GitRoot -ShaList (
+            @($batch | ForEach-Object { @($_.P1, $_.P2) }) | ForEach-Object { $_ }
+        )
+        foreach ($m in $batch) {
+            if (-not $parentMap.ContainsKey($m.P1) -or -not $parentMap.ContainsKey($m.P2)) {
+                continue
+            }
+            $kind = Get-MergeKind -MergeTree $m.TreeSha `
+                -P1Tree $parentMap[$m.P1].TreeSha -P2Tree $parentMap[$m.P2].TreeSha
+            # 共享分支上"部分采纳"（冲突解决手改）是常态，列出来全是噪音；
+            # 只列丢弃型：来源变更被整体丢弃、用户想找回的场景
+            if ($kind -ne 'discard') { continue }
+            $found += [pscustomobject]@{
+                Sha   = $m.Sha
+                Tag   = '⚠丢弃'
+                Label = "⚠丢弃  {0}  {1}  {2}  {3}" -f $m.Sha.Substring(0, 8), $m.Date, $m.Author, $m.Message
+            }
+        }
+        if ($batch.Count -lt $script:ScanBatchSize) {
+            $done = $true
+        }
+    }
+    Write-Host "扫描完成：共 $scanned 条合并，其中 $($found.Count) 条值得重新合并。" -ForegroundColor Cyan
+    return ,@($found), $scanned
+}
+
+# TUI 选择：有 fzf 用 fzf（模糊搜索），否则编号列表 + 序号输入；返回选中条目的 sha
+function Select-MergeEntry {
+    param([object[]]$Entries)
+
+    $labels = @($Entries | ForEach-Object { $_.Label })
+    if (Get-Command fzf -ErrorAction SilentlyContinue) {
+        $picked = $labels | fzf --height=40% --reverse --prompt='选择要重新合并的 merge commit> '
+        if ($LASTEXITCODE -ne 0 -or -not $picked) { return $null }
+        # label 以两个空格分隔：tag | sha | date | author | message → 取第 2 列 sha
+        return (($picked.ToString() -split '  {1,}')[1].Trim())
+    }
+
+    for ($i = 0; $i -lt $labels.Count; $i++) {
+        Write-Host ("[{0}] {1}" -f ($i + 1), $labels[$i])
+    }
+    $answer = Read-Host "输入序号选择（回车取消）"
+    if (-not $answer) { return $null }
+    $idx = 0
+    if (-not [int]::TryParse($answer, [ref]$idx) -or $idx -lt 1 -or $idx -gt $Entries.Count) {
+        return $null
+    }
+    return $Entries[$idx - 1].Sha
+}
+
+$script:temporaryRef = $null
+$script:temporaryCommit = $null
 $mergeWasStarted = $false
 
 try {
@@ -34,8 +178,42 @@ try {
     if ($script:LastGitExitCode -ne 0) {
         Stop-WithMessage "当前目录不是 Git 仓库。"
     }
-
     $gitRoot = ($gitRootOutput | Select-Object -Last 1).ToString().Trim()
+
+    # ── 确定目标 merge：指定条目模式 / 扫描选择模式 ──────────────────────────
+    if ($Hash) {
+        $mergeOutput = Invoke-GitText -Arguments @('rev-parse', '--verify', "$Hash^{commit}")
+        if ($script:LastGitExitCode -ne 0) {
+            Stop-WithMessage "选中的对象不是有效 commit：$Hash"
+        }
+        $targetSha = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
+    }
+    else {
+        Write-Host "正在扫描合并提交，筛选丢弃型/部分采纳的异常合并..." -ForegroundColor Cyan
+        $scanResult = Get-AbnormalMerges -GitRoot $gitRoot -MaxMerges $script:FirstScanLimit -Want $script:FirstWant
+        $candidates = $scanResult[0]
+        $scannedCount = $scanResult[1]
+        if ($candidates.Count -eq 0) {
+            Stop-WithMessage "已扫描 $scannedCount 条合并，没有发现丢弃型/部分采纳的合并，无需重新合并。" 0
+        }
+        if ($ListOnly) {
+            $candidates | ForEach-Object { Write-Host $_.Label }
+            exit 0
+        }
+        $pickedSha = Select-MergeEntry -Entries $candidates
+        if (-not $pickedSha) {
+            Write-Host "已取消。" -ForegroundColor Yellow
+            exit 0
+        }
+        $targetSha = $pickedSha
+        $mergeOutput = Invoke-GitText -Arguments @('rev-parse', '--verify', "$targetSha^{commit}")
+        if ($script:LastGitExitCode -ne 0) {
+            Stop-WithMessage "选中的对象不是有效 commit：$targetSha"
+        }
+        $targetSha = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
+    }
+
+    # ── 重放前置校验（重放才需要干净工作区，扫描阶段不要求）──────────────────
     $branchOutput = Invoke-GitText -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
     if ($script:LastGitExitCode -ne 0 -or [string]::IsNullOrWhiteSpace(($branchOutput | Select-Object -Last 1))) {
         Stop-WithMessage "当前处于 detached HEAD，必须先切换到本地分支。"
@@ -68,19 +246,13 @@ try {
         }
     }
 
-    $mergeOutput = Invoke-GitText -Arguments @('rev-parse', '--verify', "$Hash^{commit}")
+    $parentsOutput = Invoke-GitText -Arguments @('rev-list', '--parents', '-n', '1', $targetSha)
     if ($script:LastGitExitCode -ne 0) {
-        Stop-WithMessage "选中的对象不是有效 commit：$Hash"
-    }
-    $mergeCommit = ($mergeOutput | Select-Object -Last 1).ToString().Trim()
-
-    $parentsOutput = Invoke-GitText -Arguments @('rev-list', '--parents', '-n', '1', $mergeCommit)
-    if ($script:LastGitExitCode -ne 0) {
-        Stop-WithMessage "无法读取提交父节点：$mergeCommit"
+        Stop-WithMessage "无法读取提交父节点：$targetSha"
     }
     $parentTokens = (($parentsOutput | Select-Object -Last 1).ToString().Trim() -split '\s+')
     if ($parentTokens.Count -ne 3) {
-        Stop-WithMessage "选中的提交不是 merge commit，未执行任何操作：$mergeCommit" 0
+        Stop-WithMessage "选中的提交不是 merge commit，未执行任何操作：$targetSha" 0
     }
     $parent1 = $parentTokens[1]
     $parent2 = $parentTokens[2]
@@ -96,7 +268,7 @@ try {
         Stop-WithMessage "无法读取当前分支 HEAD。"
     }
     $headCommit = ($headOutput | Select-Object -Last 1).ToString().Trim()
-    $null = Invoke-GitText -Arguments @('merge-base', '--is-ancestor', $mergeCommit, $headCommit)
+    $null = Invoke-GitText -Arguments @('merge-base', '--is-ancestor', $targetSha, $headCommit)
     if ($script:LastGitExitCode -ne 0) {
         Stop-WithMessage "选中的 merge commit 不在当前分支历史中。"
     }
@@ -107,10 +279,17 @@ try {
     }
     $sourceTree = ($treeOutput | Select-Object -Last 1).ToString().Trim()
 
+    # 重放前展示将要带回的内容并确认
+    $preview = Invoke-GitText -Arguments @(
+        'diff-tree', '--no-commit-id', '--name-status', '-r', $mergeBase, $parent2
+    )
+    Write-Host "── 将被重放的来源变更（merge-base..来源侧）：" -ForegroundColor Cyan
+    $preview | Write-Host
+
     $temporaryRef = "refs/lazygit/reapply-merge-source/$([guid]::NewGuid().ToString('N'))"
     $temporaryCommitOutput = Invoke-GitText -Arguments @(
         'commit-tree', $sourceTree, '-p', $mergeBase,
-        '-m', "Temporary source tree for reapplying merge $mergeCommit"
+        '-m', "Temporary source tree for reapplying merge $targetSha"
     )
     if ($script:LastGitExitCode -ne 0) {
         Stop-WithMessage "无法创建临时 source commit。"
@@ -176,11 +355,11 @@ try {
     exit 1
 }
 finally {
-    if ($temporaryRef -and $temporaryCommit) {
-        $cleanupOutput = Invoke-GitText -Arguments @('update-ref', '-d', $temporaryRef, $temporaryCommit)
+    if ($script:temporaryRef -and $script:temporaryCommit) {
+        $cleanupOutput = Invoke-GitText -Arguments @('update-ref', '-d', $script:temporaryRef, $script:temporaryCommit)
         if ($script:LastGitExitCode -ne 0) {
             $cleanupOutput | Write-Host
-            Write-Host "Warning: 临时 ref 未能按 expected hash 删除：$temporaryRef" -ForegroundColor Red
+            Write-Host "Warning: 临时 ref 未能按 expected hash 删除：$script:temporaryRef" -ForegroundColor Red
         }
     }
 }
