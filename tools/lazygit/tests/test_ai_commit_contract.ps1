@@ -10,4 +10,22 @@ if ($text -notmatch '\$env:LITELLM_API_KEY') {
 if ($text -match 'ANTHROPIC_AUTH_TOKEN|settings\.json|claudeSettings') {
     throw 'ai_commit.ps1 must not read Claude token fallbacks'
 }
+# 失败时必须打印 AI 原始输出，便于定位格式问题（2026-09-04 报错排查）
+if ($text -notmatch 'AI raw output') {
+    throw 'ai_commit.ps1 must log AI raw output on failure'
+}
+# 格式校验失败必须自动重试，而不是直接报错退出
+if ($text -notmatch 'for \(\$attempt = 1; \$attempt -le \$maxAttempts') {
+    throw 'ai_commit.ps1 must retry on invalid AI output format'
+}
+# 重试上限与失败提示必须一致
+if ($text -notmatch 'maxAttempts = 3' -or $text -notmatch '已重试 3 次') {
+    throw 'ai_commit.ps1 retry limit must be 3 and error message must match'
+}
+if ($text -notmatch 'gpt-5\.6-luna') {
+    throw 'ai_commit.ps1 must define gpt-5.6-luna as fallback model'
+}
+if ($text -notmatch 'DeepSeek.*不可用.*切换备用模型') {
+    throw 'ai_commit.ps1 must report DeepSeek fallback clearly'
+}
 Write-Output 'AI commit contract passed.'

@@ -10,13 +10,13 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$LITELLM_URL = "https://litellm.solotopia.net/v1/chat/completions"
+$LITELLM_URL = if ($env:LITELLM_URL) { $env:LITELLM_URL } else { "https://litellm.solotopia.net/v1/chat/completions" }
 $LITELLM_KEY = $env:LITELLM_API_KEY
 if (-not $LITELLM_KEY) {
     Write-Error "未找到 LITELLM_API_KEY，请先配置本机用户环境变量。"
     exit 1
 }
-$MODEL = "deepseek-v4-flash"
+$MODEL = "deepseek-v4-flash-0731"
 
 # 1. 获取 diff
 function Get-ChangedFiles($staged) {
@@ -60,7 +60,7 @@ if (-not $diff) {
     exit 0
 }
 
-# 截断超长 diff（deepseek-v4-flash 上下文有限）
+# 截断超长 diff
 if ($diff.Length -gt 30000) {
     $diff = $diff.Substring(0, 30000) + "`n... (truncated)"
 }
@@ -82,54 +82,80 @@ git diff:
 $diff
 "@
 
-$body = @{
-    model = $MODEL
-    messages = @(@{ role = "user"; content = $prompt })
-    max_tokens = 2000  # deepseek-v4-flash 是 reasoning 模型，reasoning_tokens 占配额，200 太少会 content 空
-} | ConvertTo-Json -Depth 5
+# 生成消息（带重试），返回 @{ ok; msg; diag }；diag 由调用方在脚本层打印，避免污染返回流
+function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 3) {
+    $diag = @()
+    $body = @{
+        model = $model
+        messages = @(@{ role = "user"; content = $prompt })
+        max_tokens = 2000
+    } | ConvertTo-Json -Depth 5
 
-try {
-    $resp = Invoke-RestMethod -Uri $LITELLM_URL -Method POST `
-        -Headers @{ "Authorization" = "Bearer $LITELLM_KEY"; "Content-Type" = "application/json" } `
-        -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
-    $msg = $resp.choices[0].message.content
-    if (-not $msg) { throw "Model returned empty content" }
-    $msg = $msg.Trim()
-} catch {
-    Write-Output "AI generation failed: $_"
-    exit 1
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            $resp = Invoke-RestMethod -Uri $LITELLM_URL -Method POST `
+                -Headers @{ "Authorization" = "Bearer $LITELLM_KEY"; "Content-Type" = "application/json" } `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+            $raw = $resp.choices[0].message.content
+            if (-not $raw) { throw "Model returned empty content" }
+            $raw = $raw.Trim()
+            $diag += "AI raw output (attempt $attempt): $raw"
+        } catch {
+            $diag += "AI generation failed (attempt $attempt): $_"
+            continue
+        }
+
+        # 逐行清洗：剥代码围栏/引号/加粗/常见前缀，再找结构化标题
+        $lines = @($raw -split "`r?`n" | ForEach-Object {
+            $_.Trim() -replace '^```(?:text|plaintext|md|markdown)?\s*', '' -replace '\s*```$', '' -replace '^[#>*\-]+\s*', '' -replace '^["\''`]+', '' -replace '["\''`]+$', ''
+        } | Where-Object { $_ })
+        $subject = $lines | Where-Object { $_ -match '^【AI生成】(feat|fix|refactor|chore|docs|style|perf|test)【[^】]+】\S.*$' } | Select-Object -First 1
+        if (-not $subject) {
+            $subject = $lines | Where-Object { $_ -match '^【AI生成】' } | Select-Object -First 1
+            if (-not $subject) {
+                $diag += "AI output missing structured title (attempt $attempt), retrying..."
+                continue
+            }
+            if ($attempt -lt $maxAttempts) {
+                $diag += "AI title malformed (attempt $attempt), retrying... raw: $subject"
+                continue
+            }
+            $diag += "AI title malformed but keeping last attempt output."
+        }
+        if ($subject.Length -gt 120) {
+            $diag += "AI title too long ($($subject.Length) chars, attempt $attempt), retrying..."
+            continue
+        }
+
+        $subjectIndex = [array]::IndexOf($lines, $subject)
+        $messageLines = $lines[$subjectIndex..($lines.Count - 1)]
+        $fullMsg = @($messageLines[0])
+        if ($messageLines.Count -gt 1) {
+            $fullMsg += ""
+            $fullMsg += $messageLines[1..($messageLines.Count - 1)]
+        }
+        return @{ ok = $true; msg = ($fullMsg -join "`n"); diag = $diag; model = $model }
+    }
+    return @{ ok = $false; msg = $null; diag = $diag; model = $model }
 }
 
-if (-not $msg) {
-    Write-Output "AI returned empty message"
-    exit 1
+$result = Get-AiCommitMessage -model $MODEL -diff $diff
+foreach ($d in $result.diag) { Write-Output $d }
+if (-not $result.ok) {
+    $fallbackModel = "gpt-5.6-luna"
+    Write-Warning "DeepSeek（$MODEL）不可用，已重试 3 次；切换备用模型 $fallbackModel。"
+    $result = Get-AiCommitMessage -model $fallbackModel -diff $diff
+    foreach ($d in $result.diag) { Write-Output $d }
+    if (-not $result.ok) {
+        Write-Error "AI 生成失败：DeepSeek 与备用模型均已重试 3 次仍无法得到结构化标题（详见上方 AI raw output）。"
+        exit 1
+    }
 }
+$fullMsg = $result.msg
+$subject = ($fullMsg -split "`n")[0]
 
-# 3. 清理并校验提交信息
-$lines = @($msg -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$subjectIndex = $lines.IndexOf(($lines | Where-Object { $_ -match '^【AI生成】' } | Select-Object -First 1))
-if ($subjectIndex -lt 0) {
-    Write-Error 'AI 输出缺少结构化标题：请使用【AI生成】类型【范围】更改内容描述'
-    exit 1
-}
-
-$messageLines = $lines[$subjectIndex..($lines.Count - 1)]
-$subject = $messageLines[0] -replace '^```(?:text|plaintext)?\s*', '' -replace '\s*```$', ''
-$subject = $subject.Trim('"', "'").Trim()
-$subjectPattern = '^【AI生成】(feat|fix|refactor|chore|docs|style|perf|test)【[^】]+】\S.*$'
-if ($subject -notmatch $subjectPattern -or $subject.Length -gt 120) {
-    Write-Error "AI 标题格式无效：$subject"
-    exit 1
-}
-
-$bodyLines = @($messageLines | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^```' })
-$fullMsg = @($subject)
-if ($bodyLines.Count -gt 0) {
-    $fullMsg += ""
-    $fullMsg += $bodyLines
-}
 $messageFile = Join-Path $env:TEMP ("lazygit-ai-commit-{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
-Set-Content -LiteralPath $messageFile -Value ($fullMsg -join "`r`n") -Encoding utf8
+Set-Content -LiteralPath $messageFile -Value ($fullMsg -replace "`n", "`r`n") -Encoding utf8
 Write-Output "Commit message: $subject"
 
 git commit -F $messageFile
