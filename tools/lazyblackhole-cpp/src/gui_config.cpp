@@ -126,7 +126,7 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
     glfwWindowHint(GLFW_DECORATED, GL_TRUE);
     glfwWindowHint(GLFW_RESIZABLE, GL_TRUE);
 
-    GLFWwindow* win = glfwCreateWindow(1150, 760, "Black Hole Config", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1400, 900, "Black Hole Config", nullptr, nullptr);
     if (!win) return true;
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
@@ -137,8 +137,8 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
     io.IniFilename = nullptr;
     ImGui::StyleColorsDark();
     static const ImWchar ranges[] = { 0x0020, 0x00FF, 0x4E00, 0x9FFF, 0 };
-    ImGui::GetStyle().ScaleAllSizes(1.25f);
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 20.0f, nullptr, ranges);
+    ImGui::GetStyle().ScaleAllSizes(2.0f);
+    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 34.0f, nullptr, ranges);
     io.Fonts->Build();
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -164,14 +164,19 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
+        // 内容尺寸跟随 OS 窗口，拖动窗口可缩放布局
+        int dispW, dispH;
+        glfwGetFramebufferSize(win, &dispW, &dispH);
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(1150, 760));
+        ImGui::SetNextWindowSize(ImVec2((float)dispW, (float)dispH));
         ImGui::Begin("黑洞设置", nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar);
 
-        // Left panel: preset list + mode
-        ImGui::BeginChild("left", ImVec2(260, 560), true);
+        // Left panel: preset list + mode（宽度约 1/3，高度撑满）
+        float panelW = ImGui::GetWindowWidth() / 3.0f;
+        float panelH = ImGui::GetWindowHeight() - ImGui::GetFrameHeightWithSpacing() * 2.5f;
+        ImGui::BeginChild("left", ImVec2(panelW, panelH), true);
         ImGui::TextColored(ImVec4(0.4f,0.7f,1.0f,1.0f), "轮播预设");
 
         // Mode
@@ -286,9 +291,9 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
         }
         ImGui::EndChild();
 
-        // Right panel: edit selected preset
+        // Right panel: edit selected preset（占据剩余宽度）
         ImGui::SameLine();
-        ImGui::BeginChild("right", ImVec2(620, 560), true);
+        ImGui::BeginChild("right", ImVec2(ImGui::GetWindowWidth() - panelW - ImGui::GetStyle().WindowPadding.x * 2.0f, panelH), true);
 
         DiskPreset& p = cfg.presets[selPreset];
         char pname[64];
@@ -342,8 +347,8 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
         // Bottom bar
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::SetCursorPosX(350);
-        if (ImGui::Button("启  动", ImVec2(180, 45))) {
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() * 0.5f - 200.0f);
+        if (ImGui::Button("启  动", ImVec2(360, 90))) {
             cfg.confirmed = true;
             done = true;
         }

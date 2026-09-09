@@ -62,7 +62,7 @@ internal sealed class BreakReminderController : IDisposable
                     new System.Action(CloseBlackhole),
                     new System.Action(ConfigureBlackhole)
                 );
-                _window.Closed += (_, _) => _window = null;
+                _window.Closed += (_, _) => OnPromptWindowClosed();
                 _window.Show();
             }
 
@@ -73,6 +73,10 @@ internal sealed class BreakReminderController : IDisposable
     private void Tick(object? state)
     {
         if (_disposed)
+            return;
+
+        // 提示窗口打开期间暂停计时；窗口关闭后才重新累计/触发下一轮
+        if (_window != null)
             return;
 
         var now = DateTime.UtcNow;
@@ -213,6 +217,29 @@ internal sealed class BreakReminderController : IDisposable
         {
             PluginLog.Write($"[BreakReminder] blackhole start failed: {ex}");
         }
+    }
+
+    // 提示窗口关闭（用户点 X 或窗口被关闭）时：停黑洞、清倒计时、重置计时并开始下一轮
+    private void OnPromptWindowClosed()
+    {
+        _window = null;
+        if (_disposed)
+            return;
+
+        StopProcess(_blackholeProcess, "blackhole");
+        CloseBlackholeJob();
+        _promptTimer?.Stop();
+        _promptTimer = null;
+        _promptRemainingSeconds = 0;
+        _blackholeProcess = null;
+        _blackholeRunning = false;
+        lock (_gate)
+        {
+            _triggered = false;
+            _foregroundTracker.Reset();
+            _lastTickUtc = DateTime.UtcNow;
+        }
+        PluginLog.Write("[BreakReminder] prompt window closed; blackhole stopped, timer restarted");
     }
 
     private void CloseBlackhole()
