@@ -19,7 +19,7 @@
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="14" />
             <TextBlock Text="Ctrl+Alt+Shift+B 打开控制窗口"
                        Foreground="{DynamicResource AccentFillColorDefaultBrush}" FontSize="13" />
-            <TextBlock Text="提示至少显示 30 秒；点击‘立即进入黑洞’可跳过等待"
+            <TextBlock x:Name="CountdownText"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12"
                        Margin="0,6,0,0" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">

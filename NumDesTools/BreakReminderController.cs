@@ -24,6 +24,7 @@ internal sealed class BreakReminderController : IDisposable
     private BreakReminderWindow? _window;
     private IntPtr _blackholeJob = IntPtr.Zero;
     private System.Windows.Threading.DispatcherTimer? _promptTimer;
+    private int _promptRemainingSeconds;
     private bool _triggered;
     private bool _blackholeRunning;
     private bool _disposed;
@@ -115,12 +116,20 @@ internal sealed class BreakReminderController : IDisposable
                 return;
 
             _window.SetTriggered(false);
+            _promptRemainingSeconds = 30;
+            _window.SetCountdown(_promptRemainingSeconds);
             _promptTimer?.Stop();
             _promptTimer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromSeconds(30),
+                Interval = TimeSpan.FromSeconds(1),
             };
-            _promptTimer.Tick += (_, _) => EnterBlackhole();
+            _promptTimer.Tick += (_, _) =>
+            {
+                _promptRemainingSeconds--;
+                _window?.SetCountdown(_promptRemainingSeconds);
+                if (_promptRemainingSeconds <= 0)
+                    EnterBlackhole();
+            };
             _promptTimer.Start();
         });
     }
@@ -128,6 +137,8 @@ internal sealed class BreakReminderController : IDisposable
     private void EnterBlackhole()
     {
         _promptTimer?.Stop();
+        _promptTimer = null;
+        _promptRemainingSeconds = 0;
         lock (_gate)
         {
             _triggered = true;
@@ -214,6 +225,8 @@ internal sealed class BreakReminderController : IDisposable
         StopProcess(_blackholeProcess, "blackhole");
         CloseBlackholeJob();
         _promptTimer?.Stop();
+        _promptTimer = null;
+        _promptRemainingSeconds = 0;
         _blackholeProcess = null;
         _blackholeRunning = false;
         lock (_gate)
@@ -400,6 +413,7 @@ internal sealed class BreakReminderController : IDisposable
         _timer?.Dispose();
         _timer = null;
         _promptTimer?.Stop();
+        _promptRemainingSeconds = 0;
         _promptTimer = null;
         StopProcess(_configProcess, "config");
         StopProcess(_blackholeProcess, "blackhole");

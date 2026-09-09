@@ -33,8 +33,16 @@ public partial class BreakReminderWindow : System.Windows.Window
             ? $"{threshold.TotalSeconds:0.###} 秒"
             : $"{threshold.TotalSeconds:0.###} 秒";
 
+    internal void SetCountdown(int remainingSeconds)
+    {
+        CountdownText.Text = remainingSeconds > 0
+            ? $"{remainingSeconds}s 后进入黑洞（倒计时）"
+            : "即将进入黑洞";
+    }
+
     internal void SetTriggered(bool triggered)
     {
+        CountdownText.Text = triggered ? "黑洞已启动" : "";
         EnterButton.Visibility = triggered
             ? System.Windows.Visibility.Collapsed
             : System.Windows.Visibility.Visible;

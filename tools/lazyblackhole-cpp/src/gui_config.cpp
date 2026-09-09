@@ -126,7 +126,7 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
     glfwWindowHint(GLFW_DECORATED, GL_TRUE);
     glfwWindowHint(GLFW_RESIZABLE, GL_TRUE);
 
-    GLFWwindow* win = glfwCreateWindow(900, 620, "Black Hole Config", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(1150, 760, "Black Hole Config", nullptr, nullptr);
     if (!win) return true;
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
@@ -137,7 +137,8 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
     io.IniFilename = nullptr;
     ImGui::StyleColorsDark();
     static const ImWchar ranges[] = { 0x0020, 0x00FF, 0x4E00, 0x9FFF, 0 };
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 16.0f, nullptr, ranges);
+    ImGui::GetStyle().ScaleAllSizes(1.25f);
+    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 20.0f, nullptr, ranges);
     io.Fonts->Build();
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -164,7 +165,7 @@ bool GUI_ShowConfigPanel(BlackholeConfig& cfg) {
         ImGui::NewFrame();
 
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(900, 620));
+        ImGui::SetNextWindowSize(ImVec2(1150, 760));
         ImGui::Begin("黑洞设置", nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar);
