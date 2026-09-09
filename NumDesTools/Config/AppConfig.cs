@@ -13,6 +13,7 @@ public class AppConfig(GlobalVariable store)
     public PathConfig Paths { get; } = new(store);
     public AiPromptConfig AiPrompts { get; } = new(store);
     public AgentConfig Agent { get; } = new(store);
+    public BreakReminderConfig BreakReminder { get; } = new(store);
 
     public void Save() => store.SaveConfig();
 

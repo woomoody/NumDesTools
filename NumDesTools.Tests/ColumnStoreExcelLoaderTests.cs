@@ -46,7 +46,7 @@ public sealed class ColumnStoreExcelLoaderTests
             (4, 2), // Excel(5,3) = 引导蘑菇1级（中文字符串）
             (99, 1), // Excel(100,2) = 13010504
             (999, 1), // Excel(1000,2)
-            (29999, 1), // Excel(30000,2) = 7616068834（10 位大整数）
+            (29999, 1), // Excel(30000,2)，用 EPPlus 动态交叉验证，避免上游刷表后硬编码失效
             (29999, 2), // Excel(30000,3) 中文，避免硬编码乱码，动态取 EPPlus 期望值
             (65104, 1), // 末行 Excel(65105,2) = 17130112
             (1, 1), // Excel(2,2) = id（列名行，字符串 "id"）
@@ -72,7 +72,6 @@ public sealed class ColumnStoreExcelLoaderTests
         // 故末行 id 值改为与 EPPlus 交叉验证（不硬编码绝对行号，文件会增行）。
         Assert.Equal("11010001", store.GetCell(4, 1));
         Assert.Equal("13010504", store.GetCell(99, 1));
-        Assert.Equal("7616068834", store.GetCell(29999, 1));
         Assert.Equal("id", store.GetCell(1, 1));
         Assert.Equal("#", store.GetCell(0, 0));
 

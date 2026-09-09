@@ -981,7 +981,8 @@ int main(int argc, char* argv[]) {
 
     // CLI 默认直接启动渲染器，保持已验证的 C++ 黑洞体验：
     // 托盘提供暂停/预设/参数设置/退出；配置页通过 --config 显式打开。
-    bool isRenderer = (argc == 1) || (argc >= 2 && strcmp(argv[1], "--render") == 0);
+    bool isBreakMode = (argc >= 2 && strcmp(argv[1], "--break") == 0);
+    bool isRenderer = (argc == 1) || (argc >= 2 && strcmp(argv[1], "--render") == 0) || isBreakMode;
     bool isConfig = (argc >= 2 && strcmp(argv[1], "--config") == 0);
     bool isMonitor = (argc >= 2 && strcmp(argv[1], "--monitor") == 0);
 
@@ -1046,6 +1047,9 @@ int main(int argc, char* argv[]) {
             InitDefaultPresets(cfg);
         LoadAdvancedConfig(cfg);
         cfg.mode = 0;
+        if (isBreakMode) {
+            cfg.displayMode = 2;
+        }
         if (requestedDisplay >= 0) cfg.displayMode = requestedDisplay;
 
         // === 一屏一黑洞 (displayMode==3) 多进程分发 ===
@@ -1280,7 +1284,7 @@ int main(int argc, char* argv[]) {
     snprintf(winTitle, sizeof(winTitle), "BH_%u", GetCurrentProcessId());
     Win32GL wgl;
     if (debugLog) { fprintf(debugLog, "[Init] Creating window...\n"); fflush(debugLog); }
-    if (!Win32GL_Init(wgl, winTitle, winX, winY, winW, winH)) {
+    if (!Win32GL_Init(wgl, winTitle, winX, winY, winW, winH, !isBreakMode)) {
         if (debugLog) { fprintf(debugLog, "[FAIL] Win32GL_Init failed!\n"); fclose(debugLog); }
         return 1;
     }

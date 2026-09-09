@@ -52,4 +52,49 @@ public class GlobalVariableTests
         Assert.True(File.Exists(path));
         File.Delete(path);
     }
+
+    [Fact]
+    public void BreakReminderThreshold_DefaultsTo2700Seconds()
+    {
+        var path = TmpPath("test_break_reminder_default.json");
+        if (File.Exists(path))
+            File.Delete(path);
+
+        var gv = new GlobalVariable(path);
+
+        Assert.Equal("2700", gv.Value["BreakReminderThresholdSeconds"]);
+        Assert.Equal(TimeSpan.FromSeconds(2700), new AppConfig(gv).BreakReminder.Threshold);
+
+        File.Delete(path);
+    }
+
+    [Fact]
+    public void BreakReminderThreshold_InvalidValue_FallsBackToProductionDefault()
+    {
+        var path = TmpPath("test_break_reminder_invalid.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "{\"BreakReminderThresholdSeconds\":\"not-a-number\"}");
+
+        var gv = new GlobalVariable(path);
+
+        Assert.Equal(2700, new AppConfig(gv).BreakReminder.ThresholdSeconds);
+
+        File.Delete(path);
+    }
+
+    [Theory]
+    [InlineData("0.5", 0.5)]
+    [InlineData("1.5", 1.5)]
+    public void BreakReminderThreshold_SupportsDecimalSeconds(string value, double expectedSeconds)
+    {
+        var path = TmpPath($"test_break_reminder_{value.Replace('.', '_')}.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $"{{\"BreakReminderThresholdSeconds\":\"{value}\"}}");
+
+        var gv = new GlobalVariable(path);
+
+        Assert.Equal(expectedSeconds, new AppConfig(gv).BreakReminder.Threshold.TotalSeconds, 3);
+
+        File.Delete(path);
+    }
 }

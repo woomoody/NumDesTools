@@ -23,7 +23,8 @@ constexpr int WIN32GL_RECORDING_HOTKEY_ID = 0x4248;
 
 // 初始化：创建全屏无边框窗口 + WGL OpenGL 3.3 兼容上下文
 // x,y = 窗口目标位置（Show 时移到该坐标），width/height = 0 表示用主显示器分辨率
-bool Win32GL_Init(Win32GL& wgl, const char* title, int x, int y, int width, int height);
+bool Win32GL_Init(Win32GL& wgl, const char* title, int x, int y, int width, int height,
+                  bool enableTray = true);
 
 // 交换帧缓冲
 void Win32GL_SwapBuffers(Win32GL& wgl);

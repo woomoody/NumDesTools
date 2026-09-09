@@ -163,6 +163,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
     //右键事件
     private ExcelRightClickMenuManager _menuManager;
     private CellSelectChangePro? _cellSelectChangePro;
+    private static BreakReminderController? _breakReminderController;
 
     //构造函数初始化
     public NumDesAddIn()
@@ -636,12 +637,20 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         //添加快捷键触发,可以自定义快捷键，例如： Ctrl+Alt+L
         App.OnKey("^%l", "ShowDnaLog");
 
+        // 休息提醒：仅 git user.name 严格为 cent 的环境启用；阈值来自 NumDesGlobalKey.json。
+        _breakReminderController = new BreakReminderController(Config);
+        _breakReminderController.Start();
+        App.OnKey("^%+b", "BreakReminderControl");
+
         // 授权验证：放在所有注册完成之后，验证失败只锁按钮不杀进程
         _authorized = CheckRes();
     }
 
     void IExcelAddIn.AutoClose()
     {
+        _breakReminderController?.Dispose();
+        _breakReminderController = null;
+
         try
         {
             ExcelIndex.ExcelIndexManager.Instance.Stop();
@@ -664,6 +673,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
         //解除快捷键触发，例如： Ctrl+Alt+L
         App.OnKey("^%l");
+        App.OnKey("^%+b");
 
         ReleaseComObjects();
     }

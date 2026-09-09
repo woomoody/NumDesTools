@@ -268,7 +268,8 @@ static LRESULT CALLBACK WGLWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 // ---- 公开 API ----
 
-bool Win32GL_Init(Win32GL& wgl, const char* title, int x, int y, int width, int height) {
+bool Win32GL_Init(Win32GL& wgl, const char* title, int x, int y, int width, int height,
+                  bool enableTray) {
     wgl.active = false;
     wgl.targetX = x;
     wgl.targetY = y;
@@ -417,8 +418,10 @@ bool Win32GL_Init(Win32GL& wgl, const char* title, int x, int y, int width, int 
     state->newWidth    = width;
     state->newHeight   = height;
     SetWindowLongPtrW(wgl.hwnd, GWLP_USERDATA, (LONG_PTR)state);
-    if (!CreateRendererTray(state)) {
-        fprintf(stderr, "[Win32GL] renderer tray creation failed: %lu\n", GetLastError());
+    if (enableTray) {
+        if (!CreateRendererTray(state)) {
+            fprintf(stderr, "[Win32GL] renderer tray creation failed: %lu\n", GetLastError());
+        }
     }
 
     // 12. 注册会话通知（用于锁屏时主动退出）

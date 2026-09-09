@@ -69,7 +69,7 @@
                                     <Style.Triggers>
                                         <!-- 丢弃型合并整条标红，一眼识别 -->
                                         <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
-                                            <Setter Property="Foreground" Value="#FFD32F2F" />
+                                            <Setter Property="Foreground" Value="{DynamicResource OursTextBrush}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>

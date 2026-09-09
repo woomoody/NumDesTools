@@ -42,6 +42,7 @@ namespace NumDesTools.Config
             // log retention days configurable
             { "LogRetentionDays", "30" },
             { "GitRootPath", "" },
+            { "BreakReminderThresholdSeconds", "2700" }, // 单位为秒；支持小数，例如1.5=1.5秒
             { "ConflictSkipHashFiles", "true" },
             { "CellHistoryTipText", "谁的锅：关闭" },
             { "ThemeMode", "System" }, // System/Light/Dark，主题切换持久化

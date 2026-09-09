@@ -1,0 +1,482 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using ExcelDna.Integration;
+
+namespace NumDesTools;
+
+internal sealed class BreakReminderController : IDisposable
+{
+    private const string EligibleGitUser = "cent";
+    private const string BlackholeExePath =
+        @"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\lazyblackhole-cpp\build\blackhole.exe";
+
+    private readonly AppConfig _config;
+    private readonly ForegroundTimeTracker _foregroundTracker = new();
+    private readonly object _gate = new();
+    private System.Threading.Timer? _timer;
+    private DateTime _lastTickUtc;
+    private Process? _blackholeProcess;
+    private Process? _configProcess;
+    private BreakReminderWindow? _window;
+    private IntPtr _blackholeJob = IntPtr.Zero;
+    private System.Windows.Threading.DispatcherTimer? _promptTimer;
+    private bool _triggered;
+    private bool _blackholeRunning;
+    private bool _disposed;
+    internal BreakReminderController(AppConfig config)
+    {
+        _config = config;
+    }
+
+    internal void Start()
+    {
+        if (!IsEligibleGitUser())
+            return;
+
+        var threshold = _config.BreakReminder.Threshold;
+        _lastTickUtc = DateTime.UtcNow;
+        _timer = new System.Threading.Timer(Tick, null, 1000, 1000);
+        PluginLog.Write(
+            $"[BreakReminder] enabled for git user '{EligibleGitUser}', threshold={threshold}"
+        );
+    }
+
+    internal void ShowControl()
+    {
+        if (!IsEligibleGitUser() || _disposed)
+            return;
+
+        RunOnWpfDispatcher(() =>
+        {
+            if (_window == null)
+            {
+                _window = new BreakReminderWindow(
+                    _config.BreakReminder.Threshold,
+                    _triggered,
+                    new System.Action(EnterBlackhole),
+                    new System.Action(CloseBlackhole),
+                    new System.Action(ConfigureBlackhole)
+                );
+                _window.Closed += (_, _) => _window = null;
+                _window.Show();
+            }
+
+            BringWindowToFront(_window);
+        });
+    }
+
+    private void Tick(object? state)
+    {
+        if (_disposed)
+            return;
+
+        var now = DateTime.UtcNow;
+        var elapsed = now - _lastTickUtc;
+        _lastTickUtc = now;
+        if (elapsed < TimeSpan.Zero || elapsed > TimeSpan.FromSeconds(5))
+            elapsed = TimeSpan.FromSeconds(1);
+
+        lock (_gate)
+        {
+            if (_triggered)
+                return;
+
+            var reached = _foregroundTracker.Advance(
+                IsExcelForeground(),
+                elapsed,
+                _config.BreakReminder.Threshold
+            );
+            if (!reached)
+                return;
+
+            _triggered = true;
+        }
+
+        try
+        {
+            ExcelAsyncUtil.QueueAsMacro(TriggerBreakReminder);
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] queue trigger failed: {ex}");
+        }
+    }
+
+    private void TriggerBreakReminder()
+    {
+        ShowControl();
+        RunOnWpfDispatcher(() =>
+        {
+            if (_window == null)
+                return;
+
+            _window.SetTriggered(false);
+            _promptTimer?.Stop();
+            _promptTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(30),
+            };
+            _promptTimer.Tick += (_, _) => EnterBlackhole();
+            _promptTimer.Start();
+        });
+    }
+
+    private void EnterBlackhole()
+    {
+        _promptTimer?.Stop();
+        lock (_gate)
+        {
+            _triggered = true;
+        }
+        _window?.SetTriggered(true);
+        StartBlackhole();
+    }
+
+    private void AttachBlackholeToJob()
+    {
+        if (_blackholeProcess == null)
+            return;
+        _blackholeJob = CreateJobObject(IntPtr.Zero, null);
+        if (_blackholeJob == IntPtr.Zero)
+            return;
+        var info = new JobObjectExtendedLimitInformation
+        {
+            BasicLimitInformation = new JobObjectBasicLimitInformation
+            {
+                LimitFlags = JobObjectLimitKillOnJobClose,
+            },
+        };
+        if (!SetInformationJobObject(
+                _blackholeJob,
+                JobObjectExtendedLimitInformationClass,
+                ref info,
+                Marshal.SizeOf<JobObjectExtendedLimitInformation>())
+            || !AssignProcessToJobObject(_blackholeJob, _blackholeProcess.Handle))
+        {
+            CloseHandle(_blackholeJob);
+            _blackholeJob = IntPtr.Zero;
+        }
+    }
+
+    private void StartBlackhole()
+    {
+        if (_disposed || !File.Exists(BlackholeExePath))
+        {
+            PluginLog.Write($"[BreakReminder] blackhole executable not found: {BlackholeExePath}");
+            return;
+        }
+
+        if (_blackholeProcess is { HasExited: false })
+            return;
+
+        try
+        {
+            _blackholeProcess?.Dispose();
+            _blackholeProcess = Process.Start(new ProcessStartInfo
+            {
+                FileName = BlackholeExePath,
+                Arguments = "--break",
+                WorkingDirectory = Path.GetDirectoryName(BlackholeExePath)!,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+            AttachBlackholeToJob();
+            PluginLog.Write($"[BreakReminder] blackhole started pid={_blackholeProcess?.Id}");
+            _blackholeRunning = _blackholeProcess is { HasExited: false };
+            if (_window != null)
+            {
+                BringWindowToFront(_window);
+                var reminderWindow = _window;
+                _ = reminderWindow.Dispatcher.BeginInvoke(
+                    DispatcherPriority.ApplicationIdle,
+                    new System.Action(() => BringWindowToFront(reminderWindow))
+                );
+            }
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] blackhole start failed: {ex}");
+        }
+    }
+
+    private void CloseBlackhole()
+    {
+        RunOnWpfDispatcher(CloseBlackholeCore);
+    }
+
+    private void CloseBlackholeCore()
+    {
+        StopProcess(_blackholeProcess, "blackhole");
+        CloseBlackholeJob();
+        _promptTimer?.Stop();
+        _blackholeProcess = null;
+        _blackholeRunning = false;
+        lock (_gate)
+        {
+            _triggered = false;
+            _foregroundTracker.Reset();
+            _lastTickUtc = DateTime.UtcNow;
+        }
+        RunOnWpfDispatcher(() => _window?.SetTriggered(false));
+        PluginLog.Write("[BreakReminder] blackhole closed; timer reset");
+    }
+
+    private void CloseBlackholeJob()
+    {
+        if (_blackholeJob == IntPtr.Zero)
+            return;
+        CloseHandle(_blackholeJob);
+        _blackholeJob = IntPtr.Zero;
+    }
+
+    private void ConfigureBlackhole()
+    {
+        StopProcess(_blackholeProcess, "blackhole for config");
+        CloseBlackholeJob();
+        _blackholeProcess = null;
+
+        if (!File.Exists(BlackholeExePath))
+        {
+            PluginLog.Write($"[BreakReminder] config executable not found: {BlackholeExePath}");
+            return;
+        }
+
+        try
+        {
+            _configProcess = Process.Start(new ProcessStartInfo
+            {
+                FileName = BlackholeExePath,
+                Arguments = "--config",
+                WorkingDirectory = Path.GetDirectoryName(BlackholeExePath)!,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (_configProcess == null)
+                return;
+
+            var process = _configProcess;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    process.WaitForExit();
+                    process.Dispose();
+                }
+                finally
+                {
+                    _configProcess = null;
+                }
+
+                if (!_disposed && _triggered)
+                    RunOnWpfDispatcher(StartBlackhole);
+            });
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] config start failed: {ex}");
+        }
+    }
+
+    private bool IsEligibleGitUser()
+    {
+        try
+        {
+            var gitUserName = SvnGitTools.GetGitUserInfo().Name;
+            return BreakReminderEligibility.IsEligibleGitUser(gitUserName);
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] git user lookup failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool IsExcelForeground()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+            return false;
+
+        GetWindowThreadProcessId(foreground, out var processId);
+        return processId == (uint)Environment.ProcessId;
+    }
+
+    private static void RunOnWpfDispatcher(System.Action action)
+    {
+        try
+        {
+            NumDesTools.UI.MahAppsHelper.EnsureInitialized();
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher == null)
+            {
+                PluginLog.Write("[BreakReminder] WPF dispatcher unavailable");
+                return;
+            }
+            if (dispatcher.CheckAccess())
+                action();
+            else
+                dispatcher.Invoke(action);
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] WPF window dispatch failed: {ex}");
+        }
+    }
+
+    private const uint SwpNomove = 0x0002;
+    private const uint SwpNosize = 0x0001;
+    private const uint SwpShowwindow = 0x0040;
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private const int SwShow = 5;
+
+    private static void BringWindowToFront(System.Windows.Window window)
+    {
+        window.ShowInTaskbar = false;
+        window.Topmost = true;
+        if (!window.IsVisible)
+            window.Show();
+        window.Activate();
+        window.Focus();
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            SetWindowPos(
+                hwnd,
+                HwndTopmost,
+                0,
+                0,
+                0,
+                0,
+                SwpNomove | SwpNosize | SwpShowwindow
+            );
+            ShowWindow(hwnd, SwShow);
+            SetForegroundWindow(hwnd);
+            SetWindowPos(
+                hwnd,
+                HwndTopmost,
+                0,
+                0,
+                0,
+                0,
+                SwpNomove | SwpNosize | SwpShowwindow
+            );
+        }
+        window.Topmost = true;
+    }
+
+    private static void StopProcess(Process? process, string label)
+    {
+        if (process == null)
+            return;
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.CloseMainWindow();
+                if (!process.WaitForExit(2000))
+                    process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"[BreakReminder] stop {label} failed: {ex.Message}");
+        }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _timer?.Dispose();
+        _timer = null;
+        _promptTimer?.Stop();
+        _promptTimer = null;
+        StopProcess(_configProcess, "config");
+        StopProcess(_blackholeProcess, "blackhole");
+        CloseBlackholeJob();
+        _configProcess = null;
+        _blackholeProcess = null;
+        RunOnWpfDispatcher(() => _window?.Close());
+    }
+
+    private const int JobObjectExtendedLimitInformationClass = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicLimitInformation
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectExtendedLimitInformation
+    {
+        public JobObjectBasicLimitInformation BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string? name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr job,
+        int infoClass,
+        ref JobObjectExtendedLimitInformation info,
+        int length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint flags
+    );
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int command);
+}
