@@ -11,8 +11,10 @@ namespace NumDesTools;
 internal sealed class BreakReminderController : IDisposable
 {
     private const string EligibleGitUser = "cent";
-    private const string BlackholeExePath =
+    private const string DevBlackholeExePath =
         @"C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\lazyblackhole-cpp\build\blackhole.exe";
+
+    private string? _blackholeExePath;
 
     private readonly AppConfig _config;
     private readonly ForegroundTimeTracker _foregroundTracker = new();
@@ -204,11 +206,66 @@ internal sealed class BreakReminderController : IDisposable
         }
     }
 
+    // 黑洞 exe 解析顺序：
+    // ① 开发机：从 XLL 目录向上找仓库的 tools\lazyblackhole-cpp\build\blackhole.exe（调试版，配置存 tools）
+    // ② 分发机：我的文档 Documents\NumDesTools\Blackhole\blackhole.exe（正式版，配置存同目录）
+    // ③ 兜底：开发机固定路径
+    private string? ResolveBlackholeExePath()
+    {
+        if (_blackholeExePath != null)
+            return _blackholeExePath;
+
+        foreach (var candidate in EnumerateBlackholeCandidates())
+        {
+            if (File.Exists(candidate))
+            {
+                _blackholeExePath = candidate;
+                PluginLog.Write($"[BreakReminder] blackhole exe resolved: {candidate}");
+                return candidate;
+            }
+        }
+
+        PluginLog.Write("[BreakReminder] blackhole exe not found (tools / Documents / dev path all missing)");
+        return null;
+    }
+
+    private static IEnumerable<string> EnumerateBlackholeCandidates()
+    {
+        var dir = SafeXllDirectory();
+        for (var i = 0; i < 8 && dir != null; i++)
+        {
+            yield return Path.Combine(dir, "tools", "lazyblackhole-cpp", "build", "blackhole.exe");
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        yield return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "NumDesTools",
+            "Blackhole",
+            "blackhole.exe"
+        );
+
+        yield return DevBlackholeExePath;
+    }
+
+    private static string? SafeXllDirectory()
+    {
+        try
+        {
+            return Path.GetDirectoryName(ExcelDnaUtil.XllPath);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private void StartBlackhole()
     {
-        if (_disposed || !File.Exists(BlackholeExePath))
+        var exePath = ResolveBlackholeExePath();
+        if (_disposed || exePath == null)
         {
-            PluginLog.Write($"[BreakReminder] blackhole executable not found: {BlackholeExePath}");
+            PluginLog.Write("[BreakReminder] blackhole start aborted: exe not found");
             return;
         }
 
@@ -220,9 +277,9 @@ internal sealed class BreakReminderController : IDisposable
             _blackholeProcess?.Dispose();
             _blackholeProcess = Process.Start(new ProcessStartInfo
             {
-                FileName = BlackholeExePath,
+                FileName = exePath,
                 Arguments = "--break",
-                WorkingDirectory = Path.GetDirectoryName(BlackholeExePath)!,
+                WorkingDirectory = Path.GetDirectoryName(exePath)!,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
@@ -307,9 +364,10 @@ internal sealed class BreakReminderController : IDisposable
         CloseBlackholeJob();
         _blackholeProcess = null;
 
-        if (!File.Exists(BlackholeExePath))
+        var exePath = ResolveBlackholeExePath();
+        if (exePath == null)
         {
-            PluginLog.Write($"[BreakReminder] config executable not found: {BlackholeExePath}");
+            PluginLog.Write("[BreakReminder] config aborted: blackhole exe not found");
             return;
         }
 
@@ -317,9 +375,9 @@ internal sealed class BreakReminderController : IDisposable
         {
             _configProcess = Process.Start(new ProcessStartInfo
             {
-                FileName = BlackholeExePath,
+                FileName = exePath,
                 Arguments = "--config",
-                WorkingDirectory = Path.GetDirectoryName(BlackholeExePath)!,
+                WorkingDirectory = Path.GetDirectoryName(exePath)!,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
