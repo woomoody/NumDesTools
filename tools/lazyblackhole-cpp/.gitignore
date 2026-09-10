@@ -7,6 +7,8 @@ build/
 *.a
 *.lib
 blackhole_debug*.txt
+blackhole_presets.txt
+blackhole_advanced.txt
 runtime_stdout.txt
 runtime_stderr.txt
 run_stdout.txt
