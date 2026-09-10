@@ -25,6 +25,7 @@ internal sealed class BreakReminderController : IDisposable
     private IntPtr _blackholeJob = IntPtr.Zero;
     private System.Windows.Threading.DispatcherTimer? _promptTimer;
     private int _promptRemainingSeconds;
+    private DateTime _triggeredAtUtc;
     private bool _triggered;
     private bool _blackholeRunning;
     private bool _disposed;
@@ -49,7 +50,10 @@ internal sealed class BreakReminderController : IDisposable
     internal void ShowControl()
     {
         if (!IsEligibleGitUser() || _disposed)
+        {
+            PluginLog.Write($"[BreakReminder] ShowControl skipped: eligible={IsEligibleGitUserSafe()}, disposed={_disposed}");
             return;
+        }
 
         RunOnWpfDispatcher(() =>
         {
@@ -88,7 +92,16 @@ internal sealed class BreakReminderController : IDisposable
         lock (_gate)
         {
             if (_triggered)
+            {
+                // 看门狗：已触发但窗口迟迟没弹出来 → 复位重试，避免永久卡死
+                if (_window == null && (DateTime.UtcNow - _triggeredAtUtc).TotalSeconds > 15)
+                {
+                    _triggered = false;
+                    _foregroundTracker.Reset();
+                    PluginLog.Write("[BreakReminder] watchdog: triggered but window never shown; reset");
+                }
                 return;
+            }
 
             var reached = _foregroundTracker.Advance(
                 IsExcelForeground(),
@@ -99,8 +112,10 @@ internal sealed class BreakReminderController : IDisposable
                 return;
 
             _triggered = true;
+            _triggeredAtUtc = DateTime.UtcNow;
         }
 
+        PluginLog.Write("[BreakReminder] threshold reached; queueing prompt");
         try
         {
             ExcelAsyncUtil.QueueAsMacro(TriggerBreakReminder);
@@ -108,16 +123,28 @@ internal sealed class BreakReminderController : IDisposable
         catch (Exception ex)
         {
             PluginLog.Write($"[BreakReminder] queue trigger failed: {ex}");
+            lock (_gate)
+            {
+                _triggered = false;
+            }
         }
     }
 
     private void TriggerBreakReminder()
     {
+        PluginLog.Write("[BreakReminder] macro dispatched; showing prompt window");
         ShowControl();
         RunOnWpfDispatcher(() =>
         {
             if (_window == null)
+            {
+                PluginLog.Write("[BreakReminder] prompt window missing after ShowControl; requeueing");
+                lock (_gate)
+                {
+                    _triggered = false;
+                }
                 return;
+            }
 
             _window.SetTriggered(false);
             _promptRemainingSeconds = 30;
@@ -332,6 +359,18 @@ internal sealed class BreakReminderController : IDisposable
         catch (Exception ex)
         {
             PluginLog.Write($"[BreakReminder] git user lookup failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private bool IsEligibleGitUserSafe()
+    {
+        try
+        {
+            return BreakReminderEligibility.IsEligibleGitUser(SvnGitTools.GetGitUserInfo().Name);
+        }
+        catch
+        {
             return false;
         }
     }
