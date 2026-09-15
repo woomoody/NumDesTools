@@ -29,7 +29,7 @@ namespace NumDesTools.Config
             { "LiteLLMModel", "claude-sonnet-5" },
             {
                 "LiteLLMModelList",
-                "claude-sonnet-5,claude-opus-4-8,claude-opus-4-7,claude-haiku-4-5-20251001,gpt-5.5,gpt-5.4,gpt-5.4-mini,gpt-5.3-codex,gemini-3.1-pro-preview,gemini-2.5-pro,gemini-3-flash-preview,gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.1-flash-lite,gemini-3.1-flash-image-preview,gemini-3-pro-image-preview,kimi-k2.6,kimi-k2.7-code,qwen3.7-max,glm-5.1,glm-5,deepseek-v4-flash,deepseek-v4-pro"
+                "claude-sonnet-5,claude-opus-5,claude-opus-4-8,claude-opus-4-7,claude-haiku-4-5-20251001,gpt-5.5,gpt-5.6-luna,gpt-5.6-sol,gpt-5.6-terra,deepseek-v4-flash,deepseek-v4-pro,gemini-2.5-pro,gemini-2.5-flash,gemini-3.5-flash,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash,glm-5.3,glm-5.3-flash,glm-5.3-claude,glm-5.3-codex,glm-5.3-completion,glm-5.3-flash-claude,glm-5.3-flash-codex,glm-5.3-flash-completion,qwen3.8-max,kimi/kimi-k3"
             },
             {
                 "ChatSysContentExcelAss",
