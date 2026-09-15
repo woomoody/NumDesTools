@@ -149,6 +149,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
     public static CommandBarButton Btn;
     public static Application App = (Application)ExcelDnaUtil.Application;
     public static IRibbonUI CustomRibbon;
+    private static GitLogWindow? _gitLogWindow;
     private static AiChatTaskPanel _chatAiChatMenuCtp;
     private string _excelSeachStr = string.Empty;
 
@@ -410,12 +411,35 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             ["ExcelConflictManual"] = _ => ExcelConflictEntry.OpenManualCompare(),
             ["ExcelConflictHistory"] = _ => ExcelConflictEntry.OpenGitHistory(),
             ["ExcelConflictReapplyMerge"] = _ => ExcelConflictEntry.OpenGitReapplyMerge(),
+            ["GitLog"] = _ => OpenGitLog(),
             ["HelpButton"] = _ => new NumDesTools.UI.HelpWindow().Show(),
             ["CellHistoryTipButton"] = _ => CellHistoryTip_Toggle(),
             ["ThemeSystem"] = _ => SetTheme(NumDesTools.UI.ThemeService.ThemeMode.System),
             ["ThemeLight"] = _ => SetTheme(NumDesTools.UI.ThemeService.ThemeMode.Light),
             ["ThemeDark"] = _ => SetTheme(NumDesTools.UI.ThemeService.ThemeMode.Dark),
         };
+    }
+
+    private static void OpenGitLog()
+    {
+        if (_gitLogWindow is { } existingWindow)
+        {
+            if (!existingWindow.IsVisible)
+                existingWindow.Show();
+            existingWindow.Activate();
+            return;
+        }
+        var root =
+            SvnGitTools.FindGitRoot(AppServices.Config.Git.RootPath)
+            ?? AppServices.Config.Git.RootPath;
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        {
+            System.Windows.MessageBox.Show("未配置有效的 GitRootPath。", "GitLog");
+            return;
+        }
+        _gitLogWindow = new GitLogWindow(root);
+        _gitLogWindow.Closed += (_, _) => _gitLogWindow = null;
+        _gitLogWindow.Show();
     }
 
     private void SetTheme(NumDesTools.UI.ThemeService.ThemeMode mode)

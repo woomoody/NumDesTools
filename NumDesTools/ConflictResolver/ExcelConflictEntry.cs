@@ -32,7 +32,7 @@ public static class ExcelConflictEntry
     /// Scanner --conflict-manager 入口：全功能冲突管理器，不依赖 AppServices。
     /// gitRoot 由调用方从 cwd 向上找 .git 目录后传入。
     /// </summary>
-    internal static void RunConflictManager(string gitRoot, bool skipHash = true)
+    public static void RunConflictManager(string gitRoot, bool skipHash = true)
     {
         string? lastSelected = null;
 

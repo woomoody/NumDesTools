@@ -1,0 +1,86 @@
+<ui:FluentWindow x:Class="NumDesTools.UI.GitLogWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="GitLog" WindowState="Maximized" WindowStartupLocation="CenterScreen"
+    KeyDown="Window_KeyDown" WindowBackdropType="Mica" ExtendsContentIntoTitleBar="True"
+    Background="#FF1E1E1E" Foreground="#FFFFFFFF">
+    <Grid Background="#FF1E1E1E">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <ui:TitleBar Grid.Row="0" Title="GitLog" />
+        <Grid Grid.Row="1" Margin="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="420"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,8">
+                <CheckBox x:Name="CurrentToggle" Content="当前" IsChecked="True" Margin="0,0,10,0" Checked="FilterChanged" Unchecked="FilterChanged"/>
+                <CheckBox x:Name="LocalToggle" Content="本地" IsChecked="True" Margin="0,0,10,0" Checked="FilterChanged" Unchecked="FilterChanged"/>
+                <CheckBox x:Name="RemoteToggle" Content="远程" IsChecked="True" Margin="0,0,10,0" Checked="FilterChanged" Unchecked="FilterChanged"/>
+                <CheckBox x:Name="ReflogToggle" Content="reflog" IsChecked="True" Margin="0,0,10,0" Checked="FilterChanged" Unchecked="FilterChanged"/>
+                <CheckBox x:Name="UnreachableToggle" Content="不可达" IsChecked="True" Margin="0,0,10,0" Checked="FilterChanged" Unchecked="FilterChanged"/>
+                <TextBlock Text="分支/Ref" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                <ComboBox x:Name="RefSelector" Width="220" SelectedIndex="0" SelectionChanged="RefSelectionChanged" Margin="0,0,8,0"/>
+                <TextBox x:Name="FilterBox" Width="240" ToolTip="筛选 SHA、ref、作者或提交文本" TextChanged="FilterChanged" Margin="0,0,8,0"/>
+                <Button Content="刷新" Click="Refresh_Click" Padding="12,4"/>
+            </StackPanel>
+            <Grid Grid.Row="1">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid Margin="4,0,4,4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="82"/><ColumnDefinition Width="220"/><ColumnDefinition Width="150"/><ColumnDefinition Width="145"/><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="SHA" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Grid.Column="1" Text="分支/Ref" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Grid.Column="2" Text="提交人" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Grid.Column="3" Text="日期" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Grid.Column="4" Text="来源" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Grid.Column="5" Text="提交内容" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+                <ListBox x:Name="CommitList" Grid.Row="1" FontFamily="Consolas" BorderThickness="0" SelectionChanged="CommitList_SelectionChanged" KeyboardNavigation.TabNavigation="Continue">
+                    <ListBox.ItemTemplate><DataTemplate>
+                        <Grid Margin="4,3">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="82"/><ColumnDefinition Width="220"/><ColumnDefinition Width="150"/><ColumnDefinition Width="145"/><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding ShortSha}" FontWeight="Bold"/>
+                            <TextBlock Grid.Column="1" Text="{Binding RefText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="2" Text="{Binding Author}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="3" Text="{Binding AuthorDate, StringFormat={}{0:yyyy-MM-dd HH:mm}}"/>
+                            <TextBlock Grid.Column="4" Text="{Binding SourceText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="5" Text="{Binding Subject}" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </DataTemplate></ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+            <Grid Grid.Column="1" Grid.Row="1" Margin="16,0,0,0">
+                <Grid.RowDefinitions><RowDefinition Height="2*"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <TextBox x:Name="DetailsBox" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+                <Grid Grid.Row="1" Margin="0,10,0,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TextBlock x:Name="ChangedFilesStatusText" Text="选择提交以加载变更文件" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
+                    <ListBox x:Name="ChangedFilesList" Grid.Row="1" BorderThickness="0" FontFamily="Consolas">
+                        <ListBox.ItemTemplate><DataTemplate>
+                            <Grid Margin="2,2">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="58"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Status}" FontWeight="Bold"/>
+                                <TextBlock Grid.Column="1" Text="{Binding DisplayPath}" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </DataTemplate></ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+                <WrapPanel Grid.Row="2" Margin="0,8,0,0">
+                    <Button Content="复制 SHA" Click="CopySha_Click" Padding="10,4" Margin="0,0,6,0"/>
+                    <Button Content="创建恢复分支" Click="CreateBranch_Click" Padding="10,4" Margin="0,0,6,0"/>
+                    <Button Content="安全 Cherry-pick" Click="CherryPick_Click" Padding="10,4"/>
+                </WrapPanel>
+            </Grid>
+        </Grid>
+        <TextBlock x:Name="StatusText" Grid.Row="2" Padding="12,6" Foreground="#FFD0D0D0" Text="按时间倒序显示提交"/>
+        <Border x:Name="LoadingPlaceholder" Grid.RowSpan="3" Panel.ZIndex="10"
+                Background="#FF1E1E1E" Padding="32"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="GitLog" FontSize="26" FontWeight="SemiBold"
+                           Foreground="#FFFFFFFF" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="LoadingPlaceholderText" Margin="0,12,0,0"
+                           Foreground="#FFFFFFFF" TextAlignment="Center"
+                           TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</ui:FluentWindow>
