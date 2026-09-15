@@ -7,7 +7,7 @@ set "base_name=%~nx1"
 if /I "%base_name%"==".gitignore" goto text_diff
 if /I "%base_name%"==".gitattributes" goto text_diff
 for %%E in (%text_exts%) do if /I "%%E"=="%ext%" goto text_diff
-"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.6.5.0_x64__8wekyb3d8bbwe\pwsh.exe" -NoProfile -File "%~dp0lazygit-pager.ps1" %*
+pwsh -NoProfile -File "%~dp0lazygit-pager.ps1" %*
 exit /b %errorlevel%
 
 :text_diff
