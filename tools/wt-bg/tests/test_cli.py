@@ -294,6 +294,42 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
     assert "Avoid red and crowded themes" in captured["generation"]
 
 
+def test_daily_returns_failure_when_all_requested_generations_fail(
+    monkeypatch, tmp_path
+):
+    from wtbg import cli
+    from wtbg.store import StateStore
+
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (0, 2))
+    monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
+    monkeypatch.setattr(
+        cli,
+        "summarize_taste",
+        lambda *_: {
+            "search_keywords": [],
+            "gen_prompt": "quiet",
+            "negative_keywords": [],
+            "negative_prompt": "",
+        },
+    )
+    monkeypatch.setattr(
+        cli,
+        "generate_image",
+        lambda *_: (_ for _ in ()).throw(RuntimeError("provider failed")),
+    )
+
+    assert cli.cmd_daily() == 1
+    summary = StateStore(tmp_path / "state.json").load()["daily_runs"][-1]
+    assert summary["status"] == "generation_failed"
+    assert summary["requested_generation_count"] == 2
+    assert summary["completed_generation_count"] == 0
+    assert summary["failed_generation_count"] == 2
+    assert all("sk-" not in detail for detail in summary["provider_failures"])
+
+
 def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
     from wtbg import cli
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,7 +37,7 @@ from wtbg.backfill import (
     write_scan_report,
 )
 from wtbg.engine import RotationEngine
-from wtbg.generator import generate_image
+from wtbg.generator import DEFAULT_MODEL, generate_image
 from wtbg.library import download_image, scan_library, url_to_filename
 from wtbg.naming import describe_image
 from wtbg.phash import phash
@@ -187,6 +188,17 @@ def _persist(engine: RotationEngine) -> None:
     """Save state + stamp last_switch_at (only after a real switch: rotate/skip)."""
     state = engine.to_state()
     state["last_switch_at"] = _now_iso()
+    StateStore(STATE_PATH).save(state)
+
+
+def _safe_failure_detail(error: Exception) -> str:
+    detail = str(error)
+    detail = re.sub(r"Bearer\s+\S+", "Bearer <redacted>", detail, flags=re.IGNORECASE)
+    return re.sub(r"\bsk-[A-Za-z0-9_-]+", "sk-<redacted>", detail)
+
+
+def _append_daily_run(state: dict, summary: dict) -> None:
+    state.setdefault("daily_runs", []).append(summary)
     StateStore(STATE_PATH).save(state)
 
 
@@ -696,6 +708,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
     # 2. search pexels (spread across derived keywords)
     existing_hashes = _library_hashes()
     searched = 0
+    search_failures: list[str] = []
     for kw in keywords:
         if searched >= search_count:
             break
@@ -713,6 +726,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             )
         except Exception as ex:
             print(f"  ! search '{kw}': {ex}", file=sys.stderr)
+            search_failures.append(f"search:{_safe_failure_detail(ex)}")
             continue
         for fn in fns:
             if fn in taken:
@@ -747,11 +761,13 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
 
     # 3. generate AI images (by derived prompt)
     gen_done = 0
+    generation_failures: list[str] = []
     for _ in range(gen_count):
         try:
             fn = generate_image(gen_prompt, str(LIBRARY_DIR), API_KEY)
         except Exception as ex:
             print(f"  ! gen failed: {ex}", file=sys.stderr)
+            generation_failures.append(f"generation:{_safe_failure_detail(ex)}")
             continue
         # dedupe: reject if the generated image is too similar to existing
         try:
@@ -762,6 +778,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             new_hash, existing_hashes, DEDUPE_THRESHOLD
         ):
             print(f"  ~ skip [ai] {fn} (near-duplicate of existing)")
+            generation_failures.append("generation:near-duplicate")
             try:
                 (LIBRARY_DIR / fn).unlink()
             except Exception:
@@ -793,13 +810,35 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
         pending_new = state.setdefault("pending_new", [])
         pending_new.extend([n, tags] for n, tags in new_entries)
         StateStore(STATE_PATH).save(state)
+    failed_generations = gen_count - gen_done
+    if failed_generations:
+        status = "generation_failed" if gen_done == 0 else "partial_generation"
+    elif search_failures:
+        status = "search_failed"
+    else:
+        status = "full_success" if gen_count else "search_only_success"
+    state = StateStore(STATE_PATH).load()
+    _append_daily_run(
+        state,
+        {
+            "timestamp": _now_iso(),
+            "model": DEFAULT_MODEL,
+            "requested_generation_count": gen_count,
+            "completed_generation_count": gen_done,
+            "failed_generation_count": failed_generations,
+            "requested_search_count": search_count,
+            "completed_search_count": searched,
+            "status": status,
+            "provider_failures": [*generation_failures, *search_failures],
+        },
+    )
     _git_commit_lib(
         f"daily: +{len(new_entries)} ({searched} search + {gen_done} gen, pending 9am)"
     )
     print(
         f"+{len(new_entries)} new ({searched} search + {gen_done} gen), pending 9am activation"
     )
-    return 0
+    return int(status not in {"full_success", "search_only_success"})
 
 
 def cmd_reset_weights() -> int:

@@ -1,6 +1,6 @@
-from wtbg.taste import summarize_taste
-
 import json
+
+from wtbg.taste import _negative_keywords, summarize_taste, tier_tags
 
 
 class _FakeResp:
@@ -140,3 +140,46 @@ def test_summarize_taste_preserves_excluded_tags_as_negative_feedback(monkeypatc
     assert result["negative_keywords"] == ["mushrooms", "neon"]
     assert "mushrooms" in result["negative_prompt"]
     assert "neon" in captured["prompt"]
+
+
+def test_pending_images_do_not_graduate_or_create_negative_feedback():
+    state = {
+        "images": {
+            "pending-a.png": {
+                "pending": True,
+                "excluded": False,
+                "score": 4,
+                "tags": ["aurora"],
+            },
+            "pending-b.png": {
+                "pending": True,
+                "excluded": True,
+                "score": 0,
+                "tags": ["neon"],
+            },
+        }
+    }
+
+    assert "aurora" not in tier_tags(state)
+    assert "neon" not in _negative_keywords(state, tier_tags(state))
+
+
+def test_activated_images_resume_taste_learning():
+    state = {
+        "images": {
+            "active-a.png": {
+                "pending": False,
+                "excluded": False,
+                "score": 4,
+                "tags": ["aurora"],
+            },
+            "active-b.png": {
+                "pending": False,
+                "excluded": False,
+                "score": 4,
+                "tags": ["aurora"],
+            },
+        }
+    }
+
+    assert "aurora" in tier_tags(state)

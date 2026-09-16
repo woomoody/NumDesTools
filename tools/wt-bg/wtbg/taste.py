@@ -86,7 +86,7 @@ def _earned_tier_tags(state: dict) -> set[str]:
     counts: dict[str, int] = {}
     totals: dict[str, int] = {}
     for s in state.get("images", {}).values():
-        if s.get("excluded"):
+        if s.get("pending") or s.get("excluded"):
             continue
         score = s.get("score", 2)
         for tag in s.get("tags", []):
@@ -110,7 +110,7 @@ def _negative_keywords(state: dict, tiers: set[str]) -> list[str]:
     """排除图 tag → 负面词；档位 tag 永不入选；按排除次数取 top N。"""
     counts: Counter[str] = Counter()
     for s in state.get("images", {}).values():
-        if s.get("excluded", False):
+        if not s.get("pending", False) and s.get("excluded", False):
             for tag in s.get("tags", []):
                 if tag not in tiers:
                     counts[tag] += 1
@@ -139,7 +139,7 @@ def summarize_taste(
     # 活动图权重（score 加权）取 top tags，用于"避免构图重复"
     active_tags: list[str] = []
     for s in state.get("images", {}).values():
-        if s.get("excluded", False):
+        if s.get("pending", False) or s.get("excluded", False):
             continue
         weight = s.get("score", 2)
         if weight > 0:
