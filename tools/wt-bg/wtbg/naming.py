@@ -9,19 +9,28 @@ from __future__ import annotations
 import base64
 import json
 import re
+from io import BytesIO
 from pathlib import Path
 
 import requests
+from PIL import Image
 
 from wtbg.keys import request_with_fallback
 
 DEFAULT_BASE = "https://litellm.solotopia.net/v1"
-DEFAULT_MODEL = "gemini-2.5-pro"
+DEFAULT_MODEL = "gemini-3.1-pro-preview-customtools"
+_MAX_IMAGE_DIMENSION = 1024
+_JPEG_QUALITY = 82
 
-_MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+_MIME = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+}
 
 _PROMPT = (
-    'Describe this wallpaper image. Return ONLY JSON, no prose: '
+    "Describe this wallpaper image. Return ONLY JSON, no prose: "
     '{"slug":"2-4 lowercase hyphenated words describing the content",'
     '"tags":["3-5 lowercase single-word feature tags"]}'
 )
@@ -45,10 +54,16 @@ def describe_image(
     model: str = DEFAULT_MODEL,
 ) -> dict:
     """Return {'slug': str, 'tags': [str]} for the image at path."""
-    data = Path(path).read_bytes()
-    ext = Path(path).suffix.lstrip(".").lower()
-    mime = _MIME.get(ext, "image/png")
-    url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
+    with Image.open(path) as image:
+        image.thumbnail((_MAX_IMAGE_DIMENSION, _MAX_IMAGE_DIMENSION))
+        encoded = BytesIO()
+        image.convert("RGB").save(
+            encoded,
+            format="JPEG",
+            quality=_JPEG_QUALITY,
+            optimize=True,
+        )
+    url = f"data:image/jpeg;base64,{base64.b64encode(encoded.getvalue()).decode()}"
 
     def _call(k: str) -> requests.Response:
         return requests.post(
