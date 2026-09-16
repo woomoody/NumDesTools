@@ -16,7 +16,7 @@ if (-not $LITELLM_KEY) {
     Write-Error "未找到 LITELLM_API_KEY，请先配置本机用户环境变量。"
     exit 1
 }
-$MODEL = "deepseek-v4-flash-0731"
+$MODEL = "deepseek/deepseek-flash"
 
 # 1. 获取 diff
 function Get-ChangedFiles($staged) {
