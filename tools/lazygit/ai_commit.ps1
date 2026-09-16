@@ -16,7 +16,7 @@ if (-not $LITELLM_KEY) {
     Write-Error "未找到 LITELLM_API_KEY，请先配置本机用户环境变量。"
     exit 1
 }
-$MODEL = "deepseek/deepseek-flash"
+$MODEL = "glm-5.3-flash"
 
 # 1. 获取 diff
 function Get-ChangedFiles($staged) {
@@ -143,11 +143,11 @@ $result = Get-AiCommitMessage -model $MODEL -diff $diff
 foreach ($d in $result.diag) { Write-Output $d }
 if (-not $result.ok) {
     $fallbackModel = "gpt-5.6-luna"
-    Write-Warning "DeepSeek（$MODEL）不可用，已重试 3 次；切换备用模型 $fallbackModel。"
+    Write-Warning "主模型（$MODEL）不可用，已重试 3 次；切换备用模型 $fallbackModel。"
     $result = Get-AiCommitMessage -model $fallbackModel -diff $diff
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
-        Write-Error "AI 生成失败：DeepSeek 与备用模型均已重试 3 次仍无法得到结构化标题（详见上方 AI raw output）。"
+        Write-Error "AI 生成失败：主模型与备用模型均已重试 3 次仍无法得到结构化标题（详见上方 AI raw output）。"
         exit 1
     }
 }

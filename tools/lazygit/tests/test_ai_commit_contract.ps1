@@ -25,7 +25,10 @@ if ($text -notmatch 'maxAttempts = 3' -or $text -notmatch '已重试 3 次') {
 if ($text -notmatch 'gpt-5\.6-luna') {
     throw 'ai_commit.ps1 must define gpt-5.6-luna as fallback model'
 }
-if ($text -notmatch 'DeepSeek.*不可用.*切换备用模型') {
-    throw 'ai_commit.ps1 must report DeepSeek fallback clearly'
+if ($text -notmatch '主模型（.*）不可用.*切换备用模型') {
+    throw 'ai_commit.ps1 must report fallback clearly'
+}
+if ($text -notmatch '\$MODEL = "glm-5\.3-flash"') {
+    throw 'ai_commit.ps1 must use glm-5.3-flash as primary model'
 }
 Write-Output 'AI commit contract passed.'
