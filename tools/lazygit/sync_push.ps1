@@ -1,9 +1,9 @@
 #!/usr/bin/env pwsh
-# 同步远程：先 push，远端有新提交被拒绝则 pull --rebase 后重试 push
+# 同步远程：先 pull --rebase（拿到远端最新），成功后再 push
 # 自动检测：未 push commit 无 LFS 文件则跳过 LFS 检查（快 ~7s），有 LFS 则正常 push
 $ErrorActionPreference = "Continue"
 
-# fetch 刷新 remote-tracking（缩 pre-push LFS 扫描范围，issue #5505；有 LFS commit 也提速）
+# fetch 刷新 remote-tracking（缩 LFS 扫描范围；pull --rebase 自带 fetch，这里只为探测准确）
 Write-Output "Fetching origin (refresh remote-tracking)..."
 git fetch origin --quiet 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Output "fetch 失败，继续（LFS 扫描范围可能偏大）" }
@@ -29,23 +29,17 @@ if (-not $hasLfs) {
     Write-Output "Unpushed commits contain LFS files (or detection failed) → push with LFS check."
 }
 
-Write-Output "Pushing..."
-git push
+Write-Output "Pulling with rebase..."
+git pull --rebase
 if ($LASTEXITCODE -eq 0) {
-    Write-Output "Pushed successfully."
-} else {
-    Write-Output "Push rejected (exit $LASTEXITCODE), pulling with rebase..."
-    git pull --rebase
+    Write-Output "Pull --rebase OK, pushing..."
+    git push
     if ($LASTEXITCODE -eq 0) {
-        Write-Output "Rebase OK, retrying push..."
-        git push
-        if ($LASTEXITCODE -eq 0) {
-            Write-Output "Pushed successfully."
-        } else {
-            Write-Output "Push failed again (exit $LASTEXITCODE)."
-        }
+        Write-Output "Pushed successfully."
     } else {
-        Write-Output "Pull --rebase failed (exit $LASTEXITCODE, likely conflicts)."
-        Write-Output "Resolve conflicts then run: git rebase --continue && git push"
+        Write-Output "Push failed (exit $LASTEXITCODE, remote may have moved). Retry: git pull --rebase && git push"
     }
+} else {
+    Write-Output "Pull --rebase failed (exit $LASTEXITCODE, likely conflicts)."
+    Write-Output "Resolve conflicts then run: git rebase --continue && git push"
 }
