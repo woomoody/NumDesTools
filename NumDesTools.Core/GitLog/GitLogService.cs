@@ -364,6 +364,9 @@ public sealed class GitLogService(IGitCommandRunner runner)
                 .Where(fields => fields.Length == 3)
                 .Select(fields => new GitLogReflogEntry(fields[0], fields[1], fields[2]))
                 .Where(entry => entry.Sha.Length >= 8)
+                .Where(entry =>
+                    !entry.Selector.StartsWith("refs/notes/", StringComparison.OrdinalIgnoreCase)
+                )
                 .ToArray()
             ?? [];
         var provenance = entries
