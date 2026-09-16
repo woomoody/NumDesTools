@@ -278,10 +278,14 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
 
     def fake_generate(prompt, dest_dir, api_key):
         captured["generation"] = prompt
+        (tmp_path / "gen.png").write_bytes(b"image")
         return "gen.png"
 
     monkeypatch.setattr(cli, "search_pexels", fake_search)
     monkeypatch.setattr(cli, "generate_image", fake_generate)
+    monkeypatch.setattr(
+        cli, "describe_image", lambda *args: {"slug": "quiet", "tags": []}
+    )
 
     assert cli.cmd_daily() == 0
 
@@ -351,9 +355,13 @@ def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
 
     def fake_generate(*args):
         captured["gen"] = captured.get("gen", 0) + 1
+        (tmp_path / "gen.png").write_bytes(b"image")
         return "gen.png"
 
     monkeypatch.setattr(cli, "generate_image", fake_generate)
+    monkeypatch.setattr(
+        cli, "describe_image", lambda *args: {"slug": "quiet", "tags": []}
+    )
     monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
 
     assert cli.cmd_daily(8, 2) == 0
@@ -509,7 +517,15 @@ def test_daily_preserves_existing_pending_new_entries(monkeypatch, tmp_path):
             "negative_prompt": "",
         },
     )
-    monkeypatch.setattr(cli, "generate_image", lambda *args: "new.png")
+
+    def fake_generate(*args):
+        (library / "new.png").write_bytes(b"image")
+        return "new.png"
+
+    monkeypatch.setattr(cli, "generate_image", fake_generate)
+    monkeypatch.setattr(
+        cli, "describe_image", lambda *args: {"slug": "new", "tags": []}
+    )
     monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
     monkeypatch.setattr(cli, "phash", lambda _: "new-hash")
     monkeypatch.setattr(cli, "is_duplicate_of_library", lambda *_: False)
@@ -518,7 +534,7 @@ def test_daily_preserves_existing_pending_new_entries(monkeypatch, tmp_path):
 
     assert StateStore(state_path).load()["pending_new"] == [
         existing[0],
-        ["new.png", []],
+        ["new-ai.png", []],
     ]
 
 

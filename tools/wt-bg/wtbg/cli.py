@@ -709,6 +709,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
     existing_hashes = _library_hashes()
     searched = 0
     search_failures: list[str] = []
+    evaluation_failures: list[str] = []
     for kw in keywords:
         if searched >= search_count:
             break
@@ -753,6 +754,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
                 print(f"  + [web:{kw}] {new}")
             except Exception as ex:
                 print(f"  ! name {fn}, kept: {ex}", file=sys.stderr)
+                evaluation_failures.append(f"naming:{_safe_failure_detail(ex)}")
                 new, tags = fn, []
             new_entries.append((new, tags))
             searched += 1
@@ -791,6 +793,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             print(f"  + [ai] {new}")
         except Exception as ex:
             print(f"  ! name {fn}, kept: {ex}", file=sys.stderr)
+            evaluation_failures.append(f"naming:{_safe_failure_detail(ex)}")
             new, tags = fn, []
         new_entries.append((new, tags))
         gen_done += 1
@@ -813,6 +816,8 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
     failed_generations = gen_count - gen_done
     if failed_generations:
         status = "generation_failed" if gen_done == 0 else "partial_generation"
+    elif evaluation_failures:
+        status = "partial_evaluation"
     elif search_failures:
         status = "search_failed"
     else:
@@ -829,7 +834,11 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             "requested_search_count": search_count,
             "completed_search_count": searched,
             "status": status,
-            "provider_failures": [*generation_failures, *search_failures],
+            "provider_failures": [
+                *generation_failures,
+                *search_failures,
+                *evaluation_failures,
+            ],
         },
     )
     _git_commit_lib(
