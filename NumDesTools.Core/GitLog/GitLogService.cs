@@ -84,6 +84,10 @@ public sealed class GitProcessRunner(string gitExecutable = "git") : IGitCommand
 public sealed class GitLogService(IGitCommandRunner runner)
 {
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
+
+    // fsck --unreachable 在大仓库（如 M1Work/Public）可达数分钟，单独放宽；
+    // 超时只降级为警告，不中断加载（实测该仓库 >600s 未完成）。
+    private static readonly TimeSpan FsckTimeout = TimeSpan.FromMinutes(10);
     private const string LogFormat = "%H%x1f%P%x1f%aI%x1f%an%x1f%ae%x1f%s%x1e";
 
     public GitLogSnapshot Load(string repositoryRoot)
@@ -405,12 +409,24 @@ public sealed class GitLogService(IGitCommandRunner runner)
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
-        var output = await RunAsync(
-            root,
-            ["fsck", "--no-reflogs", "--unreachable", "--no-progress"],
-            warnings,
-            cancellationToken
-        );
+        string? output;
+        try
+        {
+            output = await RunAsync(
+                root,
+                ["fsck", "--no-reflogs", "--unreachable", "--no-progress"],
+                warnings,
+                cancellationToken,
+                FsckTimeout
+            );
+        }
+        catch (TimeoutException)
+        {
+            warnings.Add("不可达扫描超时，已跳过该来源；不影响已加载的提交");
+            yield break;
+        }
+        if (output is null)
+            yield break;
         var shas = GitLogParser.ParseUnreachableShas(output ?? string.Empty);
         foreach (var batch in BatchShas(shas, "show"))
         {
@@ -447,10 +463,16 @@ public sealed class GitLogService(IGitCommandRunner runner)
         string root,
         IReadOnlyList<string> arguments,
         List<string> warnings,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null
     )
     {
-        var result = await runner.RunAsync(root, arguments, CommandTimeout, cancellationToken);
+        var result = await runner.RunAsync(
+            root,
+            arguments,
+            timeout ?? CommandTimeout,
+            cancellationToken
+        );
         if (result.ExitCode != 0)
         {
             warnings.Add($"git {arguments[0]}：{result.StandardError.Trim()}");

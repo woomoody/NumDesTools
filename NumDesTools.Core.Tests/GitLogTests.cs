@@ -62,6 +62,27 @@ public sealed class GitLogTests
     }
 
     [Fact]
+    public async Task LoadAsync_FsckTimeoutSkipsUnreachableWithWarning()
+    {
+        var runner = new FailingFsckGitRunner();
+        var updates = new List<GitLogLoadUpdate>();
+        var shas = new List<string>();
+
+        await foreach (var update in new GitLogService(runner).LoadAsync("."))
+        {
+            updates.Add(update);
+            shas.AddRange(update.Snapshot.Commits.Select(commit => commit.Sha));
+        }
+
+        Assert.Contains(new string('a', 40), shas);
+        Assert.Contains(updates, update => update.Phase is GitLogLoadPhase.Completed);
+        Assert.Contains(
+            updates,
+            update => update.Snapshot.Warnings.Any(warning => warning.Contains("不可达"))
+        );
+    }
+
+    [Fact]
     public void Layout_DeduplicatesAndMergesSources()
     {
         var sha = new string('a', 40);
@@ -332,6 +353,40 @@ public sealed class GitLogTests
                     $"{new string('a', 40)}{GitLogParser.FieldSeparator}HEAD@{{0}}{GitLogParser.FieldSeparator}commit: real work",
                     $"{new string('b', 40)}{GitLogParser.FieldSeparator}refs/notes/textconv/xlsx@{{1}}{GitLogParser.FieldSeparator}update notes cache"
                 ),
+                "show" => string.Join(
+                    GitLogParser.RecordSeparator,
+                    arguments.Skip(4).Select(Record)
+                ),
+                _ => string.Empty,
+            };
+            return Task.FromResult(new GitCommandResult(0, output, string.Empty));
+        }
+    }
+
+    private sealed class FailingFsckGitRunner : IGitCommandRunner
+    {
+        private static string Record(string sha) =>
+            $"{sha}{GitLogParser.FieldSeparator}{GitLogParser.FieldSeparator}2026-01-02T03:04:05+08:00{GitLogParser.FieldSeparator}作者{GitLogParser.FieldSeparator}a@example.com{GitLogParser.FieldSeparator}提交{GitLogParser.RecordSeparator}";
+
+        public List<IReadOnlyList<string>> Commands { get; } = [];
+
+        public Task<GitCommandResult> RunAsync(
+            string repositoryRoot,
+            IReadOnlyList<string> arguments,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Commands.Add(arguments);
+            if (arguments[0] is "fsck")
+                throw new TimeoutException("Git 操作超时。");
+            var output = arguments[0] switch
+            {
+                "for-each-ref" => $"{new string('a', 40)}{GitLogParser.FieldSeparator}HEAD",
+                "log" => Record(new string('a', 40)),
+                "symbolic-ref" => "main",
+                "reflog" =>
+                    $"{new string('a', 40)}{GitLogParser.FieldSeparator}HEAD@{{0}}{GitLogParser.FieldSeparator}commit: real work",
                 "show" => string.Join(
                     GitLogParser.RecordSeparator,
                     arguments.Skip(4).Select(Record)
