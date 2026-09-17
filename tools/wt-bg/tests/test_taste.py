@@ -56,6 +56,7 @@ def test_summarize_taste_fallback_when_no_tags():
     assert "negative_keywords" in result
     assert "negative_prompt" in result
     assert len(result["search_keywords"]) > 0
+    assert result["fallback_reason"] == "no_active_tags"
 
 
 def test_summarize_taste_output_derives_negative_schema_from_excluded_tags(
@@ -183,3 +184,24 @@ def test_activated_images_resume_taste_learning():
     }
 
     assert "aurora" in tier_tags(state)
+
+
+def test_orphaned_images_do_not_affect_taste_learning():
+    state = {
+        "images": {
+            "missing.png": {
+                "orphaned": True,
+                "excluded": False,
+                "score": 4,
+                "tags": ["aurora"],
+            },
+            "missing-rejected.png": {
+                "orphaned": True,
+                "excluded": True,
+                "tags": ["neon"],
+            },
+        }
+    }
+
+    assert "aurora" not in tier_tags(state)
+    assert "neon" not in _negative_keywords(state, tier_tags(state))

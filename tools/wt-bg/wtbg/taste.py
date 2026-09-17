@@ -86,7 +86,7 @@ def _earned_tier_tags(state: dict) -> set[str]:
     counts: dict[str, int] = {}
     totals: dict[str, int] = {}
     for s in state.get("images", {}).values():
-        if s.get("pending") or s.get("excluded"):
+        if s.get("pending") or s.get("orphaned") or s.get("excluded"):
             continue
         score = s.get("score", 2)
         for tag in s.get("tags", []):
@@ -110,7 +110,11 @@ def _negative_keywords(state: dict, tiers: set[str]) -> list[str]:
     """排除图 tag → 负面词；档位 tag 永不入选；按排除次数取 top N。"""
     counts: Counter[str] = Counter()
     for s in state.get("images", {}).values():
-        if not s.get("pending", False) and s.get("excluded", False):
+        if (
+            not s.get("pending", False)
+            and not s.get("orphaned", False)
+            and s.get("excluded", False)
+        ):
             for tag in s.get("tags", []):
                 if tag not in tiers:
                     counts[tag] += 1
@@ -139,7 +143,11 @@ def summarize_taste(
     # 活动图权重（score 加权）取 top tags，用于"避免构图重复"
     active_tags: list[str] = []
     for s in state.get("images", {}).values():
-        if s.get("pending", False) or s.get("excluded", False):
+        if (
+            s.get("pending", False)
+            or s.get("orphaned", False)
+            or s.get("excluded", False)
+        ):
             continue
         weight = s.get("score", 2)
         if weight > 0:
@@ -154,7 +162,9 @@ def summarize_taste(
         return result
 
     if not active_tags:
-        return _fallback()
+        result = _fallback()
+        result["fallback_reason"] = "no_active_tags"
+        return result
 
     tiers_str = ", ".join(sorted(tiers))
     prompt = (
@@ -198,14 +208,18 @@ def summarize_taste(
         )
         m = re.search(r"\{.*\}", content, re.S)
         if not m:
-            return _fallback()
+            result = _fallback()
+            result["fallback_reason"] = "invalid_llm_json"
+            return result
         result = json.loads(m.group(0))
         result["gen_prompt"] = _with_skeleton(result.get("gen_prompt", ""))
         result["negative_keywords"] = negative_keywords
         result["negative_prompt"] = negative_prompt
         return result
     except (KeyError, TypeError, ValueError, requests.exceptions.RequestException):
-        return _fallback()
+        result = _fallback()
+        result["fallback_reason"] = "llm_request_failed"
+        return result
 
 
 def load_taste(path: str | Path) -> dict:
