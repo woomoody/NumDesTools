@@ -189,7 +189,7 @@ fn draw(f: &mut ratatui::Frame, data: &Value, tab: usize, selected: usize) {
             Constraint::Min(5),
             Constraint::Length(2),
         ])
-        .split(f.size());
+        .split(f.area());
     let daily = data.get("daily").and_then(Value::as_object);
     let all = daily
         .map(|x| range(x, None, Local::now().date_naive().to_string()))

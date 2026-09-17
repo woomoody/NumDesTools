@@ -57,7 +57,7 @@ fn run_core(
 
     while !matches!(stage, Stage::Quit) {
         terminal.draw(|f| {
-            let size = f.size();
+            let size = f.area();
             match &stage {
                 Stage::List => {
                     if tokens.is_empty() {
@@ -417,7 +417,7 @@ fn run_core(
 }
 
 fn render_footer(f: &mut ratatui::Frame, text: &str) {
-    let size = f.size();
+    let size = f.area();
     let footer = Paragraph::new(text).style(Style::default().fg(Color::DarkGray));
     let area = ratatui::layout::Rect {
         x: size.x,
