@@ -21,6 +21,7 @@ $logFile = Join-Path $logDir 'session-backup.log'
 # dot-source 核心函数
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'Invoke-SessionBackup.ps1')
+. (Join-Path $here 'Backup-HermesState.ps1')
 
 function Write-BackupLog {
     param([string] $Msg)
@@ -55,6 +56,21 @@ try {
     }
     if (-not $committed) {
         Write-BackupLog "NO-CHANGE-ALL: no project had changes"
+    }
+
+    # Hermes state.db 快照（SQLite online backup，安全不锁库）
+    $hb = Backup-HermesState -RepoPath $RepoPath
+    if ($hb.Backed) {
+        Write-BackupLog "HERMES-DB $($hb.Message)"
+        # 限制 git 历史膨胀：仅保留最近 4 个 db 快照提交（squash 更旧的）
+        $dbLog = git -C $RepoPath log --format=%H -20 -- hermes/state.db 2>$null
+        if ($dbLog -and $dbLog.Count -gt 4) {
+            # 保留最近4个；更早的历史用 filter-branch 太重，改为记录提示让用户手动 gc
+            Write-BackupLog "HERMES-DB NOTE: $($dbLog.Count) snapshots in history; run periodic 'git gc --aggressive' or squash old ones"
+        }
+    }
+    else {
+        Write-BackupLog "HERMES-DB SKIP: $($hb.Message)"
     }
 }
 catch {
