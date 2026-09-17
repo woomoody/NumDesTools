@@ -37,6 +37,41 @@ fn run_canonical() -> io::Result<()> {
     }
 }
 
+/// 把 canonical JSON 拷贝到 --out 指定路径（默认仓库快照位），让快照入库不再靠人肉拷贝。
+fn export_snapshot(out: Option<PathBuf>) -> io::Result<()> {
+    let src = canonical_json();
+    if !src.exists() {
+        return Err(io::Error::other(format!(
+            "canonical json not found: {}",
+            src.display()
+        )));
+    }
+    let dst = out.unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(r"..\..\NumDesTools.Tests\lazytoken_stats.json")
+    });
+    // 源与目标相同（开发机默认路径重合）时无事可做
+    if fs::canonicalize(&src)
+        .ok()
+        .zip(fs::canonicalize(&dst).ok())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false)
+    {
+        println!("already at target: {}", dst.display());
+        return Ok(());
+    }
+    fs::copy(&src, &dst).map(|_| ()).map_err(|e| {
+        io::Error::other(format!(
+            "copy {} -> {} failed: {}",
+            src.display(),
+            dst.display(),
+            e
+        ))
+    })?;
+    println!("exported: {}", dst.display());
+    Ok(())
+}
+
 fn n(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
@@ -139,9 +174,19 @@ fn render_table(
 }
 
 fn main() -> io::Result<()> {
-    if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("lazytoken - bat canonical stats TUI\n仅保留：总览、自然月汇总\nTab/←→ 切换 · ↑↓ 浏览 · Q/Esc 退出");
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "lazytoken - bat canonical stats TUI\n仅保留：总览、自然月汇总\nTab/←→ 切换 · ↑↓ 浏览 · Q/Esc 退出\n\n子命令:\n  export [--out <path>]  把 canonical JSON 快照导出到指定路径\n                         （默认: 仓库 NumDesTools.Tests/lazytoken_stats.json）"
+        );
         return Ok(());
+    }
+    if let Some(pos) = args.iter().position(|a| a == "export") {
+        let out = args
+            .get(pos + 2)
+            .filter(|_| args.get(pos + 1).map(|a| a == "--out").unwrap_or(false))
+            .map(PathBuf::from);
+        return export_snapshot(out);
     }
     run_canonical()?;
     let data: Value =
