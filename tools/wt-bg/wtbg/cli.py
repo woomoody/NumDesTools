@@ -147,9 +147,20 @@ def _elapsed_sec(last_iso: str | None, now: datetime | None = None) -> float | N
 
 def _engine() -> RotationEngine:
     state = StateStore(STATE_PATH).load()
-    eng = RotationEngine(state, scan_library(str(LIBRARY_DIR)))
+    image_ids = scan_library(str(LIBRARY_DIR))
+    eng = RotationEngine(state, image_ids)
     dirty = False
-    for image_id in list(eng.image_ids):
+    active_ids = set(image_ids)
+    for image_id in list(state.get("images", {})):
+        entry = state["images"][image_id]
+        if image_id not in active_ids:
+            if not entry.get("orphaned") or entry.get("pending"):
+                entry["orphaned"] = True
+                entry["pending"] = False
+                dirty = True
+        elif entry.pop("orphaned", None) is not None:
+            dirty = True
+    for image_id in image_ids:
         entry = eng.to_state().get("images", {}).get(image_id, {})
         if (
             entry.get("excluded")
@@ -698,6 +709,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
     gen_prompt = taste.get("gen_prompt") or GEN_PROMPT
     negative_keywords = taste.get("negative_keywords", [])
     negative_prompt = taste.get("negative_prompt", "")
+    taste_fallback_reason = taste.get("fallback_reason")
     if negative_prompt:
         gen_prompt = f"{gen_prompt}. {negative_prompt}."
     print(f"taste: kw={keywords} prompt={gen_prompt[:70]}...")
@@ -710,6 +722,7 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
     searched = 0
     search_failures: list[str] = []
     evaluation_failures: list[str] = []
+    taste_failures = [f"taste:{taste_fallback_reason}"] if taste_fallback_reason else []
     for kw in keywords:
         if searched >= search_count:
             break
@@ -818,8 +831,10 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
         status = "generation_failed" if gen_done == 0 else "partial_generation"
     elif evaluation_failures:
         status = "partial_evaluation"
-    elif search_failures:
+    elif search_failures or searched < search_count:
         status = "search_failed"
+    elif taste_failures:
+        status = "taste_fallback"
     else:
         status = "full_success" if gen_count else "search_only_success"
     state = StateStore(STATE_PATH).load()
@@ -838,6 +853,12 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
                 *generation_failures,
                 *search_failures,
                 *evaluation_failures,
+                *taste_failures,
+                *(
+                    [f"search:incomplete {searched}/{search_count}"]
+                    if searched < search_count
+                    else []
+                ),
             ],
         },
     )

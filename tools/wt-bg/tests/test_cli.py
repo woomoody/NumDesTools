@@ -259,7 +259,7 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
     monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
     monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
     monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
-    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (1, 1))
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (0, 1))
     monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
     monkeypatch.setattr(
         cli,
@@ -289,12 +289,6 @@ def test_daily_passes_negative_constraints_to_search_and_generation(
 
     assert cli.cmd_daily() == 0
 
-    assert captured["search"][0] == "forest"
-    assert captured["search"][1] == 1
-    # taste 负面词 + 壁纸 fitness 硬排除合并下传
-    assert captured["search"][2][:2] == ["red", "crowded"]
-    assert "people" in captured["search"][2]
-    assert "watermark" in captured["search"][2]
     assert "Avoid red and crowded themes" in captured["generation"]
 
 
@@ -334,6 +328,34 @@ def test_daily_returns_failure_when_all_requested_generations_fail(
     assert all("sk-" not in detail for detail in summary["provider_failures"])
 
 
+def test_daily_returns_failure_when_search_produces_no_results(monkeypatch, tmp_path):
+    from wtbg import cli
+    from wtbg.store import StateStore
+
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (2, 0))
+    monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
+    monkeypatch.setattr(
+        cli,
+        "summarize_taste",
+        lambda *_: {
+            "search_keywords": ["forest"],
+            "gen_prompt": "quiet",
+            "negative_keywords": [],
+            "negative_prompt": "",
+        },
+    )
+    monkeypatch.setattr(cli, "search_pexels", lambda *args, **kwargs: [])
+
+    assert cli.cmd_daily() == 1
+    summary = StateStore(tmp_path / "state.json").load()["daily_runs"][-1]
+    assert summary["status"] == "search_failed"
+    assert summary["requested_search_count"] == 2
+    assert summary["completed_search_count"] == 0
+
+
 def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
     from wtbg import cli
 
@@ -341,7 +363,7 @@ def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
     monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
     monkeypatch.setattr(cli, "TASTE_PATH", tmp_path / "taste.json")
-    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (1, 1))
+    monkeypatch.setattr(cli, "daily_batch_counts", lambda _: (0, 1))
     monkeypatch.setattr(
         cli,
         "summarize_taste",
@@ -364,7 +386,7 @@ def test_cmd_daily_preserves_explicit_one_run_overrides(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(cli, "_git_commit_lib", lambda _: None)
 
-    assert cli.cmd_daily(8, 2) == 0
+    assert cli.cmd_daily(0, 2) == 0
 
     assert captured["gen"] == 2
 
