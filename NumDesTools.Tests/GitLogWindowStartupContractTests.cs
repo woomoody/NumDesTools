@@ -9,12 +9,15 @@ public sealed class GitLogWindowStartupContractTests
     {
         var source = ReadRepositoryFile("NumDesTools", "UI", "GitLogWindow.xaml.cs");
 
+        // 行尾无关匹配（worktree/主仓 checkout 的 CRLF/LF 差异不应影响契约断言）
+        var normalized = source.Replace("\r\n", "\n");
+
         Assert.Contains(
             "Dispatcher.BeginInvoke(\n                DispatcherPriority.ContextIdle",
-            source,
+            normalized,
             StringComparison.Ordinal
         );
-        Assert.DoesNotContain("Loaded += (_, _) => Refresh();", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Loaded += (_, _) => Refresh();", normalized, StringComparison.Ordinal);
     }
 
     [Fact]
