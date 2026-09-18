@@ -108,6 +108,18 @@ Post-build 调用 `packFromBin\ReNamePack.bat`，把打包出的 XLL 重命名�
 - **不要为本项目新增 Python 生成 xlsx 的路径**。生成的文件结构不规范会触发 Excel 修复提示；xlsx 产物统一走 C# + EPPlus。
 - 需要更细的步骤或示例时：Claude 侧参考 `.claude/skills/xlsx-rw/SKILL.md`，Codex/plugin 侧参考 `.agents/plugins/plugins/numdestools-codex/skills/numdestools-xlsx-rw/SKILL.md`。
 
+### 代码组织规范
+
+- **partial 类新成员一律开新文件**，不往巨型文件里追加。当前警戒名单（只减不增）：
+  `NumDesAddIn.Buttons.cs`（3000+ 行）、`UI/AIAgentPanel.xaml.cs`（4000 行）、`PubMetToExcelFunc.cs`（2700 行）。
+  新按钮/新面板/新功能写成 `NumDesAddIn.Buttons.<功能名>.cs`、独立 UserControl，或独立 partial 文件。
+- **新配置只走 `AppConfig` 强类型分组类**（模式参考 `Config/BreakReminderConfig.cs`）：
+  在 `AppConfig` 挂属性 + 建 `XxxConfig(GlobalVariable store)` 分组类，`GlobalVariable.DefaultValue` 里加默认值条目；
+  不要在业务代码里直接 `GlobalValue.Value["Key"]` 裸取字符串。
+- **Rust 工具改完必须跑 `pwsh tools/deploy.ps1`** 统一部署到 `.local/bin` 并核对 SHA——不要手动散拷贝，
+  唯一部署真相是 `.local/bin`（scoop shims 禁放副本，孤儿 shim 已清理过一次）。
+- **canonical 统计快照入库用 `lazytoken export`**，不要手动拷贝 `NumDesTools.Tests/lazytoken_stats.json`。
+
 ### Secrets 与本地配置
 
 - 带 token、key、cookie、header 凭据的配置文件不得提交到仓库。
