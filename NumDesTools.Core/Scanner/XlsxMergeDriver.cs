@@ -31,6 +31,7 @@ public static class XlsxMergeDriver
     {
         public bool Success;
         public int AutoMergedCells;
+        public int BothSameCells;
         public int ConflictCells;
         public readonly List<string> Conflicts = new();
         public readonly List<string> Warnings = new();
@@ -74,17 +75,30 @@ public static class XlsxMergeDriver
 
         if (!result.Success)
         {
+            // 对齐 git merge 日志风格：CONFLICT 行让人一眼看出"这个文件没自动合掉"
             Console.Error.WriteLine(
-                $"[merge-driver] {repoPath}: {result.ConflictCells} 处冲突无法自动合并，回退 git binary 冲突流程"
+                $"CONFLICT (xlsx content): Merge conflict in {repoPath}"
+            );
+            Console.Error.WriteLine(
+                $"[merge-driver] {repoPath}: {result.ConflictCells} 处冲突无法自动合并，回退人工解决"
             );
             foreach (var c in result.Conflicts.Take(20))
                 Console.Error.WriteLine($"  conflict: {c}");
+            PluginLog.Write(
+                $"[MergeDriver] {repoPath}: 自动合并失败，回退人工（{result.ConflictCells} 处冲突）"
+            );
             return 1;
         }
 
+        // 对齐 git merge 日志风格：明确标识"git 视为二进制必冲突的文件被按内容自动合并了"
+        Console.WriteLine($"Auto-merging {repoPath}");
         Console.WriteLine(
-            $"[merge-driver] {repoPath}: 自动合并完成（{result.AutoMergedCells} 处采纳单边改动，"
-                + $"{result.ConflictCells} 处两边一致）"
+            $"[merge-driver] {repoPath}: 二进制冲突已按内容自动合并"
+                + $"（{result.AutoMergedCells} 处采纳单边改动，{result.BothSameCells} 处两边一致）"
+        );
+        PluginLog.Write(
+            $"[MergeDriver] {repoPath}: 二进制冲突自动解决（{result.AutoMergedCells} 处单边采纳，"
+                + $"{result.BothSameCells} 处双边一致）"
         );
         return 0;
     }
@@ -168,7 +182,7 @@ public static class XlsxMergeDriver
                     if (o == t)
                     {
                         mergedRow[f] = o; // 一致（含都改一样）
-                        if (o != a) result.ConflictCells++; // 统计"两边一致"仅展示用
+                        if (o != a) result.BothSameCells++; // 两边改成一样
                     }
                     else if (o == a)
                     {
