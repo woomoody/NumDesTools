@@ -35,45 +35,83 @@ NumDesTools.Scanner.exe --build-index C:\M1Work\Public\Excels
 配好后，`git merge` 遇到两边改同一张表时，Scanner 会按 key 列做单元格级三方合并：
 **一边改一边没改 → 自动采纳；两边改同一格子不同值 → 退出冲突流程（交给 §2 的冲突工具）**。
 
-### 仓库侧（每人一次性，或随仓库分发）
+> ⚠️ **安装器只负责写全局 driver 注册（第 3 步）。** 下面第 1、2 步是**每个仓库**的配置，
+> 安装器碰不到你的仓库，必须**手动做**。没做这两步，自动合并不会生效——
+> 表现为：pull/merge 时 xlsx 直接进冲突状态，或被全局 `xlsx-manual` 占位拦下（见 §1.1）。
 
-M1Work 配置仓库根目录的 `.gitattributes` 加两行：
+### 1.0 手动配置（每个仓库一次性，共 3 步）——以 `C:\M1Work\Public` 为例
+
+```bash
+cd C:\M1Work\Public
+
+:: 第 1 步：仓库声明 xlsx 用 Scanner 合并（覆盖全局的 xlsx-manual 占位）
+::   在 .gitattributes 末尾追加两行（没有该文件就新建）
+echo *.xlsx merge=xlsx>> .gitattributes
+echo *.xls  merge=xlsx>> .gitattributes
+git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
+
+:: 第 2 步：仓库合并策略（git 2.54+ 的 ort 策略对二进制文件不调用 custom driver，
+::          必须改 recursive 才生效——2026-09 实测）
+git config merge.strategy recursive
+
+:: 第 3 步（双击安装已自动完成；未装/重装时可手动验证）：
+::   全局注册 driver。注意路径必须用正斜杠！
+git config --global merge.xlsx.driver "C:/Users/<你>/AppData/Local/NumDesTools/Scanner/NumDesTools.Scanner.exe --merge-driver %O %A %B %P"
+git config --global merge.xlsx.name "xlsx 三方按 key 合并 (NumDesTools Scanner)"
+
+:: 验证：三样都齐才算配好
+git check-attr merge -- Excels/Tables/Item.xlsx
+::   期望输出: ... merge: xlsx   （如果是 merge: xlsx-manual → 第 1 步没生效）
+git config --get merge.strategy
+::   期望输出: recursive
+git config --global --get merge.xlsx.driver
+::   期望输出: C:/Users/.../Scanner.exe --merge-driver %O %A %B %P（正斜杠！）
+```
+
+> ⚠️ **路径必须正斜杠**：driver 命令经 POSIX shell 执行，反斜杠 `C:\Users` 会被当转义
+> 吃掉，driver 静默不执行（无任何报错，表現就是"没自动合并"）。双击安装写入的值已是
+> 正斜杠，如果你手动改过配置后失效，先查这里。
+>
+> ⚠️ **`merge.strategy=recursive` 是仓库级**配置（不加 `--global`），只影响本仓库。
+> git 修复 ort 对 binary + custom driver 的支持后可去掉。
+
+### 1.1 全局 `xlsx-manual` 占位与本配置的关系
+
+`~/.attributes_global`（git `core.attributesfile` 指向）里有历史配置：
 
 ```gitattributes
-*.xlsx merge=xlsx
-*.xls  merge=xlsx
+*.xlsx merge=xlsx-manual   # 当年定的"xlsx 冲突一律人工处理"占位
 ```
 
-并提交进仓库。再执行一条（**仓库级**配置，每个 clone 一次）：
+它对应 `merge.xlsx-manual.driver=false`——**永远失败、强制人工**。
+仓库 `.gitattributes` 里的 `merge=xlsx` 会**按路径优先级覆盖**它（仓库级 > 全局）。
+所以第 1 步做完后，`git check-attr` 必须显示 `merge: xlsx` 而不是 `xlsx-manual`；
+仍显示 xlsx-manual 说明 `.gitattributes` 没提交或路径大小写不一致。
 
-```bash
-git config merge.strategy recursive
-```
+### 1.2 SmartGit 用户注意
 
-> ⚠️ **为什么需要 merge.strategy=recursive**：git 2.54+ 默认的 ort 策略对二进制文件
-> **不调用** custom merge driver（2026-09 实测）；recursive 策略会正常调用。
-> 该配置只影响本仓库，其他仓库不受影响。等 ort 修复后可去掉。
+- SmartGit 执行 Pull(Merge) 前会**先 stash 本地未提交改动**；stash 失败（常见于文件被
+  Excel 占用锁定）会直接中止整个操作，**合并根本不会开始**——先提交或关掉 Excel 再 Pull。
+- SmartGit 使用的 git.exe 与命令行一致时配置通用；如果 SmartGit 内嵌了独立 git，
+  到 Settings → 确认它指向 `C:\Program Files\Git\bin\git.exe`，否则全局配置不生效。
 
-### 命令行/git bash 用户：完成上面两步即可，无额外配置。
-
-安装器已写好全局 driver 配置（等效于手动执行）：
-
-```bash
-git config --global merge.xlsx.driver "C:\Users\<你>\AppData\Local\NumDesTools\Scanner\NumDesTools.Scanner.exe --merge-driver %O %A %B %P"
-git config --global merge.xlsx.name "xlsx 三方按 key 合并 (NumDesTools Scanner)"
-```
+### 1.3 命令行/git bash 用户：完成 1.0 的三步即可，无额外配置。
 
 ### 懒人版汇总（新机器全流程）
 
 ```bash
-# 1. 双击 Scanner.exe（或右键→打开）——安装+注册
-# 2. 进配置仓库：
+# 1. 双击 Scanner.exe（或右键→打开）——安装+注册（全局 driver）
+# 2. 进配置仓库，做 1.0 的第 1、2 步（仓库 .gitattributes + merge.strategy）：
 cd C:\M1Work\Public
 echo *.xlsx merge=xlsx> .gitattributes
 echo *.xls  merge=xlsx>> .gitattributes
 git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
 git config merge.strategy recursive
-# 3. 完事。git pull/merge 遇 xlsx 改动自动合并
+# 3. 自检三件套（详见 §1.0 验证部分）：
+git check-attr merge -- Excels/Tables/Item.xlsx    # 期望 merge: xlsx
+git config --get merge.strategy                     # 期望 recursive
+git config --global --get merge.xlsx.driver         # 期望正斜杠路径
+# 4. 完事。git pull/merge 遇 xlsx 改动自动合并
 ```
 
 ---
@@ -136,41 +174,99 @@ VS Code 内置 merge editor 不识别 xlsx。冲突时用命令面板执行外�
 两者都已配置过 **xlsx diff 预览**（`~/.attributes_global` 里有 `*.xlsx diff=xlsx`，
 走 `xlsx_textconv.py`，diff 视图直接可读表格内容）——这部分**保持现状即可**。
 
-冲突合并：SmartGit → Preferences → **Tools → Conflict Solvers**：
+### 2.4 SmartGit / SourceTree
+
+两者都已配置过 **xlsx diff 预览**（`~/.attributes_global` 里有 `*.xlsx diff=xlsx`，
+走 `xlsx_textconv.py`，diff 视图直接可读表格内容）——这部分**保持现状即可**。
+
+冲突合并（实际验证过的两条路径，二选一）：
+
+**路径 A：git mergetool 注册（推荐，配置一次到处生效）**
+
+冲突发生时 GUI 调 `git mergetool`，git 按 `.gitattributes`/config 找工具。
+全局已注册（`~/.gitconfig`）：
+
+```bash
+[merge "xlsx-manual"]
+	# 占位：没有安装 Scanner 的机器，xlsx 冲突一律人工
+[mergetool "numdes"]
+	name = NumDesTools xlsx 冲突解决（WPF）
+	cmd = "C:/Users/cent/AppData/Local/NumDesTools/ConflictTool/NumDesTools.Scanner.exe" --conflict-gui "$LOCAL" "$REMOTE" "$BASE" --merged "$MERGED"
+	trustexitcode = true
+	keepbackup = false
+```
+
+命令行冲突时执行 `git mergetool --tool=numdes` 即弹 Scanner 的 WPF 三方对比窗口。
+SourceTree 中要让它生效：**Tools → Options → Diff → 合并工具下拉选 `numdes`**
+（当前选的是 SystemDefault，指向第三方 xlCompare 的 diff 脚本，见路径 B）。
+
+**路径 B：SourceTree 直接改配置文件（当前机器的历史配置）**
+
+SourceTree 的"合并工具"读写的就是全局 git config：
+
+```bash
+# 查当前（示例：曾指向 xlCompare 的 diff 脚本——只有两参数，不是合并工具）
+git config --global --get mergetool.sourcetree.cmd
+
+# 改成 Scanner 冲突 GUI（$LOCAL=我方 $REMOTE=对方 $BASE=祖先 $MERGED=输出）
+git config --global mergetool.sourcetree.cmd '"C:/Users/cent/AppData/Local/NumDesTools/ConflictTool/NumDesTools.Scanner.exe" --conflict-gui "$LOCAL" "$REMOTE" "$BASE" --merged "$MERGED"'
+git config --global mergetool.sourcetree.trustexitcode true
+git config --global mergetool.sourcetree.keepbackup false
+```
+
+改完重启 SourceTree，Options → Diff 里合并工具会显示新命令。
+**注意**：SourceTree Pull 前会先 stash 本地改动；xlsx 被 Excel 占用时 stash 失败，
+Pull 直接中止（表现为 `stash failed`，合并根本不会开始）——先提交或关闭 Excel。
+
+**路径 C：SmartGit** → Preferences → Tools → Conflict Solvers：
 
 | 项 | 值 |
 |---|---|
 | File Pattern | `*.xlsx` |
 | Command | `%X%` |
-| Arguments | `--conflict "${leftFile}" "${baseFile}" "${rightFile}" "${outputFile}"` |
+| Arguments | `--conflict-gui "${leftFile}" "${rightFile}" "${baseFile}"` |
 
-SourceTree → Tools → Options → **Diff** → External Merge Tool：
+### 2.5 Fork
+
+Fork 用**自带的内置 git**（`%LOCALAPPDATA%\Fork\gitInstance\<版本>\`，当前 2.50.1），
+但读的全局 `~/.gitconfig` 与系统一致，`mergetool` 配置通用。
+
+GUI 配置：Preferences → **Integration** → External Merge Tools → 点 `+` 添加：
 
 | 项 | 值 |
 |---|---|
-| Merge Command | `%X%` |
-| Arguments | `--conflict "$BASE" "$LOCAL" "$REMOTE" "$MERGED"` |
+| Name | `NumDesTools Scanner` |
+| Path | `C:\Users\cent\AppData\Local\NumDesTools\ConflictTool\NumDesTools.Scanner.exe` |
+| Arguments | `--conflict-gui "$LOCAL" "$REMOTE" "$BASE" --merged "$MERGED"` |
 
-### 2.5 Fork / GitKraken / Tower
+添加后在冲突文件的 merge 视图右上角工具下拉里选它。
+Fork 的工具列表还有内置预设（VS Code / Beyond Compare 等），都只适合文本文件，
+xlsx 不要选它们。
 
-均支持 per-extension external merge tool，模板相同，变量名各自文档为准：
-Fork 用 `$BASE/$LOCAL/$REMOTE/$MERGED`；GitKraken 用 `$BASE/$OURS/$THEIRS/$MERGED`。
-Arguments 统一格式：`--conflict <base> <ours/LOCAL> <theirs/REMOTE> <merged/输出>`。
+> Fork 自带 git 版本（2.50.1）与系统 git（2.54）是**两个独立实例**；
+> `merge.strategy=recursive` 仓库配置对两者都生效，但 Driver 注册（全局 config）也通用。
+
+### 2.6 GitKraken / Tower
+
+支持 per-extension external merge tool，模板同 Fork：
+GitKraken 用 `$BASE/$OURS/$THEIRS/$MERGED`，Arguments：
+`--conflict-gui "$OURS" "$THEIRS" "$BASE" --merged "$MERGED"`。
 
 ---
 
 ## 3. 变量名对照表（配 GUI 时抄这张）
 
-| GUI | 祖先 | 我方 | 对方 | 输出 |
-|---|---|---|---|---|
-| Scanner 参数顺序 | 第2个 | 第1个 | 第3个 | 第4个 |
-| TortoiseGit | `%base` | `%mine` | `%theirs` | `%merged` |
-| SourceTree | `$BASE` | `$LOCAL` | `$REMOTE` | `$MERGED` |
-| Fork | `$BASE` | `$LOCAL` | `$REMOTE` | `$MERGED` |
-| GitKraken | `$BASE` | `$OURS` | `$THEIRS` | `$MERGED` |
-| SmartGit | `${baseFile}` | `${leftFile}` | `${rightFile}` | `${outputFile}` |
+**Scanner `--conflict-gui` 参数顺序：`<ours> <theirs> [base] --merged <output>`**
+（ours 第 1、theirs 第 2、base 第 3 可选、输出用 `--merged` 指定）
 
-Scanner 参数固定顺序：`--conflict <ours> <base> <theirs> <output>`（ours 永远第一）。
+| GUI | 我方(ours) | 对方(theirs) | 祖先(base) | 输出 |
+|---|---|---|---|---|
+| git mergetool 惯例 | `$LOCAL` | `$REMOTE` | `$BASE` | `$MERGED` |
+| TortoiseGit | `%mine` | `%theirs` | `%base` | `%merged` |
+| SourceTree | `$LOCAL` | `$REMOTE` | `$BASE` | `$MERGED` |
+| Fork | `$LOCAL` | `$REMOTE` | `$BASE` | `$MERGED` |
+| GitKraken | `$OURS` | `$THEIRS` | `$BASE` | `$MERGED` |
+| SmartGit | `${leftFile}` | `${rightFile}` | `${baseFile}` | —（原位写回） |
 
 ---
 

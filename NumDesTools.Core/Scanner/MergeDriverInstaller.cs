@@ -33,6 +33,14 @@ public static class MergeDriverInstaller
             return Uninstall(purgeConfig: args.Contains("--purge-config"));
         if (args.Contains("--merge-driver-status"))
             return Status();
+        if (args.Contains("--version"))
+        {
+            Console.WriteLine(
+                "NumDesTools.Scanner (xlsx merge driver) 版本 "
+                    + typeof(MergeDriverInstaller).Assembly.GetName().Version?.ToString(3)
+            );
+            return 0;
+        }
         return 2;
     }
 
@@ -99,22 +107,62 @@ public static class MergeDriverInstaller
             "[install] 注意: git 2.54+ 默认 ort 策略对二进制文件不调用 custom driver，\n"
                 + "          需在配置仓库执行: git config merge.strategy recursive"
         );
+        Console.WriteLine(
+            "[install] 仓库侧 .gitattributes / merge.strategy 配置与验证方法，见 docs/scanner-git-gui-setup.md §1.0"
+        );
         return ok1 && ok2 ? 0 : 1;
     }
 
     private static int Uninstall(bool purgeConfig)
     {
+        var selfExe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName ?? "";
+        var runningFromInstallDir = !string.IsNullOrEmpty(selfExe)
+            && PathsEqual(selfExe, InstallExePath);
+
         if (Directory.Exists(InstallDir))
         {
-            try
+            if (runningFromInstallDir)
             {
-                Directory.Delete(InstallDir, recursive: true);
-                Console.WriteLine($"[uninstall] 已删除 {InstallDir}");
+                // 正从安装目录运行：Windows 不允许删除运行中的 exe。
+                // 先把自己挪到 %TEMP%，再用 cmd 延迟清掉安装目录。
+                var selfCopy = Path.Combine(Path.GetTempPath(), "NumDesScanner_uninstall_" + Guid.NewGuid().ToString("N")[..8] + ".exe");
+                try
+                {
+                    File.Copy(selfExe, selfCopy, overwrite: true);
+                }
+                catch (IOException ex)
+                {
+                    Console.Error.WriteLine($"[uninstall] 无法暂存自身（{ex.Message}），请手动删除 {InstallDir}");
+                    return 1;
+                }
+                var psi = new System.Diagnostics.ProcessStartInfo(
+                    "cmd.exe",
+                    $"/c ping -n 2 127.0.0.1 > nul & rd /s /q \"{InstallDir}\" & del /q \"{selfCopy}\""
+                )
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                };
+                System.Diagnostics.Process.Start(psi);
+                Console.WriteLine($"[uninstall] 安装目录将在 1 秒后删除（当前从该目录运行，已延迟）：{InstallDir}");
             }
-            catch (IOException ex)
+            else
             {
-                Console.Error.WriteLine($"[uninstall] 删除失败（可能正在运行）: {ex.Message}");
-                return 1;
+                try
+                {
+                    Directory.Delete(InstallDir, recursive: true);
+                    Console.WriteLine($"[uninstall] 已删除 {InstallDir}");
+                }
+                catch (IOException ex)
+                {
+                    Console.Error.WriteLine($"[uninstall] 删除失败（可能正在运行）: {ex.Message}");
+                    return 1;
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    Console.Error.WriteLine($"[uninstall] 删除失败（权限不足）: {ex.Message}");
+                    return 1;
+                }
             }
         }
         else
