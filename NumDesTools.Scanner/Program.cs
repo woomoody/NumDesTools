@@ -215,6 +215,14 @@ internal class Program
         if (args.Contains("--impact"))
             return ImpactAnalyzer.Run(args);
 
+        if (args.Contains("--merge-driver"))
+            return XlsxMergeDriver.Run(args);
+
+        if (args.Contains("--install-merge-driver")
+            || args.Contains("--uninstall-merge-driver")
+            || args.Contains("--merge-driver-status"))
+            return MergeDriverInstaller.Run(args);
+
         if (args.Contains("--validate"))
             return ConfigValidator.Run(args);
 
