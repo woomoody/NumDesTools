@@ -23,6 +23,12 @@ internal class Program
         Console.OutputEncoding = Encoding.UTF8;
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
 
+        // 使用授权（对齐插件 CheckRes：cent 超 20 天无提交需密码验证）。
+        // --version / --merge-driver-status 属于无副作用元操作，不设防。
+        bool isMeta = args.Contains("--version") || args.Contains("--merge-driver-status");
+        if (!isMeta && !GitUserAuth.EnsureAuthorized())
+            return 3;
+
         if (args.Contains("--conflict-gui"))
             return ConflictGui.Run(args);
 

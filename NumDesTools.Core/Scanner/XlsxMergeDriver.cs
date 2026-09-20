@@ -1,3 +1,4 @@
+using System.Text;
 using OfficeOpenXml;
 using NumDesTools.Scanner;
 
@@ -100,6 +101,8 @@ public static class XlsxMergeDriver
             $"[MergeDriver] {repoPath}: 二进制冲突自动解决（{result.AutoMergedCells} 处单边采纳，"
                 + $"{result.BothSameCells} 处双边一致）"
         );
+
+        AppendRepoLog(repoPath, result);
         return 0;
     }
 
@@ -318,6 +321,48 @@ public static class XlsxMergeDriver
         }
 
         pkg.Save();
+    }
+
+    /// <summary>
+    /// 把自动合并记录追加到仓库根 .xlsx-merge-log（随 merge commit 入库，git log 可查）。
+    /// 该文件应在 .gitattributes 里配 merge=union（行追加永不冲突）。
+    /// 任何失败静默吞掉——日志只是附属品，绝不能影响合并结果。
+    /// </summary>
+    private static void AppendRepoLog(string repoPath, MergeResult result)
+    {
+        try
+        {
+            // git 调 driver 时 cwd = 仓库顶层
+            var repoRoot = Directory.GetCurrentDirectory();
+            if (!Directory.Exists(Path.Combine(repoRoot, ".git")))
+                return; // 不在仓库顶层（罕见），跳过
+            var logPath = Path.Combine(repoRoot, ".xlsx-merge-log");
+            var line =
+                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {repoPath,-40} "
+                + $"单边采纳 {result.AutoMergedCells}, 双边一致 {result.BothSameCells}";
+            File.AppendAllText(logPath, line + Environment.NewLine, Encoding.UTF8);
+            GitSilentAdd(".xlsx-merge-log");
+        }
+        catch
+        {
+            // 日志失败不影响合并
+        }
+    }
+
+    private static void GitSilentAdd(string path)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo("git", $"add -- {path}")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                }
+            );
+            p?.WaitForExit(5000);
+        }
+        catch { }
     }
 
     private static string Trunc(string s) => s.Length <= 40 ? s : s[..40] + "…";
