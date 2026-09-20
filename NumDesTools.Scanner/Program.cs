@@ -209,6 +209,13 @@ internal class Program
         if (args.Contains("--search"))
             return SearchTui.Run(args);
 
+        if (args.Contains("--version"))
+        {
+            var asm = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            Console.WriteLine($"NumDesTools.Scanner v{asm?.ToString(3)}（xlsx merge driver / 冲突GUI / 影响面分析）");
+            return 0;
+        }
+
         if (args.Contains("--build-index"))
             return IndexBuilder.Run(args);
 

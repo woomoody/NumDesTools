@@ -33,14 +33,6 @@ public static class MergeDriverInstaller
             return Uninstall(purgeConfig: args.Contains("--purge-config"));
         if (args.Contains("--merge-driver-status"))
             return Status();
-        if (args.Contains("--version"))
-        {
-            Console.WriteLine(
-                "NumDesTools.Scanner (xlsx merge driver) 版本 "
-                    + typeof(MergeDriverInstaller).Assembly.GetName().Version?.ToString(3)
-            );
-            return 0;
-        }
         return 2;
     }
 
