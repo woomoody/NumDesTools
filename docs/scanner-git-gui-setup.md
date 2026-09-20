@@ -63,9 +63,11 @@ NumDesTools.Scanner.exe --build-index C:\M1Work\Public\Excels
 cd C:\M1Work\Public
 
 :: 第 1 步：仓库声明 xlsx 用 Scanner 合并（覆盖全局的 xlsx-manual 占位）
-::   在 .gitattributes 末尾追加两行（没有该文件就新建）
+::   在 .gitattributes 末尾追加三行（没有该文件就新建）
+::   第三行：driver 的自动合并记录文件 .xlsx-merge-log 用 union 策略（行追加永不冲突）
 echo *.xlsx merge=xlsx>> .gitattributes
 echo *.xls  merge=xlsx>> .gitattributes
+echo .xlsx-merge-log merge=union>> .gitattributes
 git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
 
 :: 第 2 步：仓库合并策略（git 2.54+ 的 ort 策略对二进制文件不调用 custom driver，
@@ -123,6 +125,7 @@ git config --global --get merge.xlsx.driver
 cd C:\M1Work\Public
 echo *.xlsx merge=xlsx> .gitattributes
 echo *.xls  merge=xlsx>> .gitattributes
+echo .xlsx-merge-log merge=union>> .gitattributes
 git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
 git config merge.strategy recursive
 # 3. 自检三件套（详见 §1.0 验证部分）：
