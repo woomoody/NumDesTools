@@ -48,93 +48,68 @@ NumDesTools.Scanner.exe --build-index C:\M1Work\Public\Excels
 
 ---
 
-## 1. 自动合并（merge driver）——让 git 自动合 xlsx
+## 1. 冲突自动解决（主推方案：--auto-resolve）
 
-配好后，`git merge` 遇到两边改同一张表时，Scanner 会按 key 列做单元格级三方合并：
-**一边改一边没改 → 自动采纳；两边改同一格子不同值 → 退出冲突流程（交给 §2 的冲突工具）**。
+**两条路线怎么选**：
 
-> ⚠️ **安装器只负责写全局 driver 注册（第 3 步）。** 下面第 1、2 步是**每个仓库**的配置，
-> 安装器碰不到你的仓库，必须**手动做**。没做这两步，自动合并不会生效——
-> 表现为：pull/merge 时 xlsx 直接进冲突状态，或被全局 `xlsx-manual` 占位拦下（见 §1.1）。
+| | 路线 A：`--auto-resolve`（本节，推荐） | 路线 B：merge driver（§附录） |
+|---|---|---|
+| 原理 | 冲突照旧产生（git 原生标注），事后一键解决 | 合并过程中直接拦掉可解的 |
+| 需要 .gitattributes / hook | 不需要（hook 可选） | 需要 |
+| 冲突文件可见性 | git 原生 UU/红感叹号 | 部分文件被静默合并 |
+| 与插件冲突窗口一致性 | 同源（BatchAutoResolve） | 独立实现 |
 
-### 1.0 手动配置（每个仓库一次性，共 3 步）——以 `C:\M1Work\Public` 为例
+**机制**：xlsx 是二进制，git merge/pull 时照旧产生冲突（SmartGit 红感叹号 / `git status` UU）——
+这是 git 原生标注，哪个文件冲突一目了然。然后运行一次：
+
+```bash
+Scanner.exe --auto-resolve
+```
+
+Scanner 对每个冲突的 xlsx 做**三方语义合并**（与 Excel 插件里「一键自动解决」同一套逻辑）：
+
+- **能自动解决的**（每处差异只有一边改过）→ 直接写回合并结果 + `git add`，
+  commit message 自动带一行 `解决冲突（NumDesTools）: <文件名>`
+- **有真冲突的**（同一格子两边都改了）→ **弹出 WPF 冲突窗口**逐格人工选择
+  （窗口里也有"一键"处理剩余可预选的格子）
+
+结果汇总：`自动解决 N，人工待处理 M`。解决完自己 commit 即可。
+
+### 1.0 手动使用（一次都不用配置）
+
+pull 后发现有冲突，随时手动跑：
 
 ```bash
 cd C:\M1Work\Public
-
-:: 第 1 步：仓库声明 xlsx 用 Scanner 合并（覆盖全局的 xlsx-manual 占位）
-::   在 .gitattributes 末尾追加两行（没有该文件就新建）
-echo *.xlsx merge=xlsx>> .gitattributes
-echo *.xls  merge=xlsx>> .gitattributes
-git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
-
-:: 第 2 步：仓库合并策略（git 2.54+ 的 ort 策略对二进制文件不调用 custom driver，
-::          必须改 recursive 才生效——2026-09 实测）
-git config merge.strategy recursive
-
-:: 第 3 步（双击安装已自动完成；未装/重装时可手动验证）：
-::   全局注册 driver。注意路径必须用正斜杠！
-git config --global merge.xlsx.driver "C:/Users/<你>/AppData/Local/NumDesTools/Scanner/NumDesTools.Scanner.exe --merge-driver %O %A %B %P"
-git config --global merge.xlsx.name "xlsx 三方按 key 合并 (NumDesTools Scanner)"
-
-:: 验证：三样都齐才算配好
-git check-attr merge -- Excels/Tables/Item.xlsx
-::   期望输出: ... merge: xlsx   （如果是 merge: xlsx-manual → 第 1 步没生效）
-git config --get merge.strategy
-::   期望输出: recursive
-git config --global --get merge.xlsx.driver
-::   期望输出: C:/Users/.../Scanner.exe --merge-driver %O %A %B %P（正斜杠！）
+Scanner.exe --auto-resolve          # 交互式：自动解决 + 弹窗人工
+Scanner.exe --auto-resolve --quiet  # 静默：只自动解决，真冲突列出来不弹窗
 ```
 
-> ⚠️ **路径必须正斜杠**：driver 命令经 POSIX shell 执行，反斜杠 `C:\Users` 会被当转义
-> 吃掉，driver 静默不执行（无任何报错，表現就是"没自动合并"）。双击安装写入的值已是
-> 正斜杠，如果你手动改过配置后失效，先查这里。
->
-> ⚠️ **`merge.strategy=recursive` 是仓库级**配置（不加 `--global`），只影响本仓库。
-> git 修复 ort 对 binary + custom driver 的支持后可去掉。
+### 1.1 自动触发（post-merge hook，可选）
 
-### 1.1 全局 `xlsx-manual` 占位与本配置的关系
-
-`~/.attributes_global`（git `core.attributesfile` 指向）里有历史配置：
-
-```gitattributes
-*.xlsx merge=xlsx-manual   # 当年定的"xlsx 冲突一律人工处理"占位
-```
-
-它对应 `merge.xlsx-manual.driver=false`——**永远失败、强制人工**。
-仓库 `.gitattributes` 里的 `merge=xlsx` 会**按路径优先级覆盖**它（仓库级 > 全局）。
-所以第 1 步做完后，`git check-attr` 必须显示 `merge: xlsx` 而不是 `xlsx-manual`；
-仍显示 xlsx-manual 说明 `.gitattributes` 没提交或路径大小写不一致。
-
-### 1.2 SmartGit 用户注意
-
-- SmartGit 执行 Pull(Merge) 前会**先 stash 本地未提交改动**；stash 失败（常见于文件被
-  Excel 占用锁定）会直接中止整个操作，**合并根本不会开始**——先提交或关掉 Excel 再 Pull。
-- SmartGit 使用的 git.exe 与命令行一致时配置通用；如果 SmartGit 内嵌了独立 git，
-  到 Settings → 确认它指向 `C:\Program Files\Git\bin\git.exe`，否则全局配置不生效。
-
-### 1.3 命令行/git bash 用户：完成 1.0 的三步即可，无额外配置。
-
-### 懒人版汇总（新机器全流程）
+想让 pull 后**自动**跑一遍，在仓库里装 post-merge hook（每个 clone 一次）：
 
 ```bash
-# 1. 双击 Scanner.exe（或右键→打开）——安装+注册（全局 driver）
-# 2. 进配置仓库，做 1.0 的第 1、2 步（仓库 .gitattributes + merge.strategy）：
 cd C:\M1Work\Public
-echo *.xlsx merge=xlsx> .gitattributes
-echo *.xls  merge=xlsx>> .gitattributes
-git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
-git config merge.strategy recursive
-# 3. 自检三件套（详见 §1.0 验证部分）：
-git check-attr merge -- Excels/Tables/Item.xlsx    # 期望 merge: xlsx
-git config --get merge.strategy                     # 期望 recursive
-git config --global --get merge.xlsx.driver         # 期望正斜杠路径
-# 4. 完事。git pull/merge 遇 xlsx 改动自动合并
+cat > .git/hooks/post-merge <<'EOF'
+#!/bin/sh
+"C:/Users/cent/AppData/Local/NumDesTools/Scanner/NumDesTools.Scanner.exe" --auto-resolve --quiet
+EOF
+```
+
+`--quiet` 模式：能自动解的全部解决并 add；有真冲突的不弹窗（pull 是后台动作，
+弹窗会打断），只把文件名列出来提醒你人工处理。
+
+### 1.2 验证
+
+```bash
+git status --short   # UU = 冲突待处理（真冲突或还没跑 auto-resolve）
+Scanner.exe --merge-driver-status
 ```
 
 ---
 
-## 2. 冲突解决（合并失败后的人工工具）
+## 2. 冲突人工解决（WPF 窗口，--auto-resolve 会自动调起）
 
 自动合并搞不定的（两边改同一格子），git 回退成冲突状态。此时用 Scanner 的冲突 TUI：
 
@@ -186,11 +161,6 @@ customCommands:
 VS Code 内置 merge editor 不识别 xlsx。冲突时用命令面板执行外部工具：
 装 **External Diff/Merge** 类扩展，或直接在终端跑 §2.1 的手动三步。
 （VS Code 的 `git.mergeEditor` 对 xlsx 无效，不要指望内置。）
-
-### 2.4 SmartGit / SourceTree
-
-两者都已配置过 **xlsx diff 预览**（`~/.attributes_global` 里有 `*.xlsx diff=xlsx`，
-走 `xlsx_textconv.py`，diff 视图直接可读表格内容）——这部分**保持现状即可**。
 
 ### 2.4 SmartGit / SourceTree
 
@@ -319,3 +289,24 @@ NumDesTools.Scanner.exe --uninstall-merge-driver --purge-config
 ---
 
 *本文档随 NumDesTools 仓库维护；scanner 行为如有变更请同步更新 §0/§2。*
+
+---
+
+## 附录 A：merge driver 路线（可选，进阶）
+
+不想"事后解决"、想让 `git merge` 过程中**直接把可解的 xlsx 合掉**的机器可配这条路线。
+前提：双击安装 Scanner（全局 driver 注册）+ 仓库侧两步：
+
+```bash
+cd 仓库根
+echo *.xlsx merge=xlsx>> .gitattributes
+echo *.xls  merge=xlsx>> .gitattributes
+git add .gitattributes && git commit -m "chore: xlsx 用 Scanner 自动合并"
+git config merge.strategy recursive   # git 2.54 ort 不调 binary driver，必须 recursive
+```
+
+- driver 路径**必须正斜杠**（`C:/Users/...`），反斜杠会被 POSIX shell 吃掉导致静默失效
+- 未装 Scanner 的同事 pull 不受影响（git 静默回退 binary 冲突，行为同现状）
+- 兼容性说明：driver 的自动解决与 `--auto-resolve` 同一套三方语义，两边可共存
+  （driver 拦下可解的；剩余真冲突走 §2 人工流程）
+
