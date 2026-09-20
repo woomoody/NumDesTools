@@ -32,6 +32,9 @@ internal class Program
         if (args.Contains("--conflict-gui"))
             return ConflictGui.Run(args);
 
+        if (args.Contains("--auto-resolve"))
+            return AutoResolve.Run(args);
+
         if (args.Contains("--export-lua"))
         {
             var idx = Array.IndexOf(args, "--export-lua");
