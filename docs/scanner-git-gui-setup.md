@@ -30,6 +30,24 @@ NumDesTools.Scanner.exe --build-index C:\M1Work\Public\Excels
 
 ---
 
+## 0.5 为什么不能用插件 xll 代替 exe（FAQ）
+
+**Q：NumDesTools.xll 已经发到每个人 Excel 里了，git 能直接调它吗？省得再装 exe。**
+
+不能。PE 头实测 `Characteristics=0x2022`（DLL 标志位置位）——xll 是 **DLL**，不是 exe：
+
+1. **Windows 无法执行 DLL**。git spawn 子进程要的是带入口点的 exe；DLL 只能被宿主
+   进程 `LoadLibrary` 加载——xll 的宿主是 Excel，脱离 Excel 它就是一块死数据。
+2. **xll 的代码活在 Excel 进程里**（C API/COM/RTD 全是进程内调用）。而 git merge driver
+   需要：独立进程启动 → 读三个文件参数 → stdout 输出结果 → 退出码回报。两个运行时世界。
+3. 反过来同理：Scanner.exe 的合并/影响面逻辑**不依赖 Excel**，所以它能被 git、lazygit、
+   CI 任意调用——这正是拆成 exe 的原因。
+
+所以形态分工是：**xll 管 Excel 里的功能（ribbon/UDF/冲突GUI入口），exe 管 Excel 外的
+（git 合并/CLI 查询）**。exe 双击即装（§0），后续更新只是覆盖一个文件。
+
+---
+
 ## 1. 自动合并（merge driver）——让 git 自动合 xlsx
 
 配好后，`git merge` 遇到两边改同一张表时，Scanner 会按 key 列做单元格级三方合并：
