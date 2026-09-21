@@ -1,14 +1,15 @@
 using System.Collections.ObjectModel;
-using System.Threading.Tasks;
-using NumDesTools.AI;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using NumDesTools.AI;
 using NumDesTools.ConflictResolver;
 using Wpf.Ui.Controls;
 using Action = System.Action;
@@ -380,9 +381,10 @@ public partial class ExcelConflictWindow : FluentWindow
         if (rows.Count == 0)
             return;
 
+        if (!NumDesTools.Config.TypeSafeConfig.Enabled)
+            return; // XLL 尚未初始化或未配置 TypeSafe：保持旧行为
+
         var apiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey))
-            return; // 未配置 TypeSafe：保持旧行为（详情面板逐行 LLM 建议仍可用）
 
         var runId = ++_aiAdviceRunId;
         _ = Task.Run(async () =>
@@ -390,8 +392,11 @@ public partial class ExcelConflictWindow : FluentWindow
             List<ConflictAiAdvisor.RowAdvice> advices;
             try
             {
-                advices = await ConflictAiAdvisor.AdviseAsync(rows, apiKey,
-                    NumDesTools.Config.TypeSafeConfig.Endpoint);
+                advices = await ConflictAiAdvisor.AdviseAsync(
+                    rows,
+                    apiKey,
+                    NumDesTools.Config.TypeSafeConfig.Endpoint
+                );
             }
             catch (Exception ex)
             {
@@ -1486,10 +1491,22 @@ public partial class ExcelConflictWindow : FluentWindow
         if (row is null)
             return;
 
-        var apiKey = AppServices.Config.Llm.ApiKey;
+        var apiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            row.AiSuggestion = "未配置 API Key";
+            var configPath = new NumDesTools.Config.GlobalVariable().FilePath;
+            try
+            {
+                Process.Start(
+                    new ProcessStartInfo { FileName = configPath, UseShellExecute = true }
+                );
+                row.AiSuggestion = "已打开配置文件，请填写 LiteLLMApiKey";
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[AI] 打开配置文件失败: {ex.Message}");
+                row.AiSuggestion = $"请填写 LiteLLMApiKey：{configPath}";
+            }
             AiSuggestionText.Text = row.AiSuggestion;
             return;
         }
@@ -1505,7 +1522,10 @@ public partial class ExcelConflictWindow : FluentWindow
             try
             {
                 var advice = await ConflictAiAdvisor.AdviseAsync(
-                    new[] { row }, tsApiKey, NumDesTools.Config.TypeSafeConfig.Endpoint);
+                    new[] { row },
+                    tsApiKey,
+                    NumDesTools.Config.TypeSafeConfig.Endpoint
+                );
                 var a = advice.FirstOrDefault();
                 if (a != null)
                 {
@@ -1513,7 +1533,8 @@ public partial class ExcelConflictWindow : FluentWindow
                     {
                         "ours" => $"建议保留我方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
                         "theirs" => $"建议采用对方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
-                        "both" => $"两边互补，建议都要（{a.Probability:P0}，置信 {a.Confidence:P0}）",
+                        "both" =>
+                            $"两边互补，建议都要（{a.Probability:P0}，置信 {a.Confidence:P0}）",
                         _ => "无法判断，建议人工核对",
                     };
                     row.AiSuggestion = text;
