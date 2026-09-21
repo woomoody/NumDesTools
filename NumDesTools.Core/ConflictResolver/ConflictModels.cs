@@ -261,6 +261,18 @@ public class RowConflict : INotifyPropertyChanged
         }
     }
 
+    /// <summary>TypeSafe 批量判定结果（行头角标文本，如"AI:保留我的 85%"）</summary>
+    private string _aiAdvice = string.Empty;
+    public string AiAdvice
+    {
+        get => _aiAdvice;
+        set
+        {
+            _aiAdvice = value;
+            OnPropertyChanged();
+        }
+    }
+
     /// <summary>拖拽多选时的行选中状态（纯视觉，不持久化）</summary>
     private bool _isSelected;
     public bool IsSelected

@@ -221,12 +221,63 @@ public partial class ConflictRowItem : UserControl
         Render(rc);
     }
 
+    /// <summary>
+    /// TypeSafe AI 建议角标：行头 RowHashCols 末尾显示（如 "AI:保留我的 85%"）。
+    /// 文本空 → 移除角标；有文本 → 创建/更新。
+    /// </summary>
+    private Border? _aiBadgeBorder;
+
+    private void UpdateAiBadge(RowConflict rc)
+    {
+        var text = rc.AiAdvice;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            if (_aiBadgeBorder != null)
+            {
+                RowHashCols.Children.Remove(_aiBadgeBorder);
+                _aiBadgeBorder = null;
+            }
+            return;
+        }
+
+        if (_aiBadgeBorder == null)
+        {
+            _aiBadgeBorder = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Margin = new Thickness(8, 0, 0, 0),
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var createdTb = new System.Windows.Controls.TextBlock { FontSize = 10 };
+            _aiBadgeBorder.Child = createdTb;
+            RowHashCols.Children.Add(_aiBadgeBorder);
+        }
+
+        var isUncertain = text.Contains("需人工");
+        _aiBadgeBorder.Background = isUncertain
+            ? SemanticBrush("#4A2A00", "#FFE8C8")
+            : SemanticBrush("#1A3A5A", "#D8E8FF");
+        if (_aiBadgeBorder.Child is System.Windows.Controls.TextBlock badgeTb)
+        {
+            badgeTb.Text = text;
+            badgeTb.Foreground = isUncertain
+                ? SemanticBrush("#FFB860", "#A86000")
+                : SemanticBrush("#88B8FF", "#3A5AA8");
+        }
+    }
+
     private void OnRcPropertyChanged(
         object? sender,
         System.ComponentModel.PropertyChangedEventArgs e
     )
     {
-        if (e.PropertyName == nameof(RowConflict.IsSelected) && _currentRc != null)
+        // TypeSafe 批量判定结果到达 → 更新行头 AI 角标
+        if (e.PropertyName == nameof(RowConflict.AiAdvice) && _currentRc != null)
+        {
+            UpdateAiBadge(_currentRc);
+        }
+        else if (e.PropertyName == nameof(RowConflict.IsSelected) && _currentRc != null)
         {
             UpdateSelectionHighlight(_currentRc);
             DeSelectBtn.Visibility = _currentRc.IsSelected
@@ -323,6 +374,7 @@ public partial class ConflictRowItem : UserControl
         var isOnlyTheirs = rc.DiffType == RowDiffType.OnlyTheirs;
 
         UpdateSelectionHighlight(rc);
+        UpdateAiBadge(rc);
         DeSelectBtn.Visibility = rc.IsSelected ? Visibility.Visible : Visibility.Collapsed;
 
         BadgeBorder.Background =

@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Threading.Tasks;
+using NumDesTools.AI;
 using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -359,6 +361,67 @@ public partial class ExcelConflictWindow : FluentWindow
             ScrollToFirstConflictColumn();
         }
         ConflictList.LayoutUpdated += OnLayout;
+
+        if (sheetDiff != null)
+            StartAiBatchAdvice(sheetDiff);
+    }
+
+    /// <summary>
+    /// TypeSafe 批量 AI 建议：窗口打开/切换 sheet 时对 Modified 行一次性判定，
+    /// 结果异步写回每行的 AiAdvice（行头角标）。未配置 key / 失败时静默跳过。
+    /// </summary>
+    private int _aiAdviceRunId;
+
+    private void StartAiBatchAdvice(SheetDiff sheetDiff)
+    {
+        var rows = sheetDiff
+            .Rows.Where(r => r.DiffType == RowDiffType.Modified && r.Cells.Count > 0)
+            .ToList();
+        if (rows.Count == 0)
+            return;
+
+        var apiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
+        if (string.IsNullOrWhiteSpace(apiKey))
+            return; // 未配置 TypeSafe：保持旧行为（详情面板逐行 LLM 建议仍可用）
+
+        var runId = ++_aiAdviceRunId;
+        _ = Task.Run(async () =>
+        {
+            List<ConflictAiAdvisor.RowAdvice> advices;
+            try
+            {
+                advices = await ConflictAiAdvisor.AdviseAsync(rows, apiKey,
+                    NumDesTools.Config.TypeSafeConfig.Endpoint);
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[TypeSafe] 批量建议失败: {ex.Message}");
+                return;
+            }
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (runId != _aiAdviceRunId)
+                    return; // 用户已切换 sheet/重开列表，丢弃过期结果
+
+                var byKey = advices
+                    .GroupBy(a => (a.SheetName, a.RowKey))
+                    .ToDictionary(g => g.Key, g => g.First());
+                foreach (var row in rows)
+                {
+                    if (!byKey.TryGetValue((row.SheetName, row.RowKey), out var a))
+                        continue;
+
+                    row.AiAdvice = a.Choice switch
+                    {
+                        "ours" => $"AI:保留我的 {a.Probability:P0}",
+                        "theirs" => $"AI:用他的 {a.Probability:P0}",
+                        "both" => "AI:两边都要",
+                        _ => a.Confidence < 0.5 ? "AI:需人工" : $"AI:{a.Choice}",
+                    };
+                }
+            });
+        });
     }
 
     // VSCode 风格：折叠 = RowDefinition.Height 设为 28（标题栏高），展开 = 恢复记忆高度
@@ -1434,6 +1497,46 @@ public partial class ExcelConflictWindow : FluentWindow
         AiSuggestBtn.IsEnabled = false;
         AiSuggestionText.Text = "AI 思考中…";
         DetailHint.Text = string.Empty;
+
+        // TypeSafe Choice（已配置 key 时优先：结构化判定，替代自由文本 LLM）
+        var tsApiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
+        if (!string.IsNullOrWhiteSpace(tsApiKey))
+        {
+            try
+            {
+                var advice = await ConflictAiAdvisor.AdviseAsync(
+                    new[] { row }, tsApiKey, NumDesTools.Config.TypeSafeConfig.Endpoint);
+                var a = advice.FirstOrDefault();
+                if (a != null)
+                {
+                    var text = a.Choice switch
+                    {
+                        "ours" => $"建议保留我方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
+                        "theirs" => $"建议采用对方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
+                        "both" => $"两边互补，建议都要（{a.Probability:P0}，置信 {a.Confidence:P0}）",
+                        _ => "无法判断，建议人工核对",
+                    };
+                    row.AiSuggestion = text;
+                    row.AiAdvice = a.Choice switch
+                    {
+                        "ours" => $"AI:保留我的 {a.Probability:P0}",
+                        "theirs" => $"AI:用他的 {a.Probability:P0}",
+                        "both" => "AI:两边都要",
+                        _ => "AI:需人工",
+                    };
+                    AiSuggestionText.Text = text;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[TypeSafe] 单行建议失败，回退 LLM: {ex.Message}");
+            }
+            finally
+            {
+                AiSuggestBtn.IsEnabled = true;
+            }
+        }
 
         try
         {
