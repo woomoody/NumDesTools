@@ -213,6 +213,8 @@ public static class ConflictApplier
                         continue;
                     var colIdx = FindOrCreateHeaderCol(sheet, header, allCols);
                     CellValueNormalizer.ApplyTo(sheet.Cells[insertAt, colIdx], val?.ToString());
+                    if (insertAt > 4)
+                        PluginLog.Write($"[ApplierDiag] row{insertAt} [{header}] colIdx={colIdx} val={val}");
                 }
 
                 // InsertRow 使 insertAt 及之后的所有行号 +1，同步更新 keyToRow
