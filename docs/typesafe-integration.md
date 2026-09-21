@@ -18,7 +18,7 @@
 
 | # | 场景 | 原语 | 位置 |
 |---|---|---|---|
-| 1 | 冲突行"保留哪边"建议 | Choice(ours/theirs/both/uncertain) | 冲突窗口（ConflictAiAdvisor，批量并行） |
+| 1 | 冲突行"保留哪边"建议 | Choice(ours/theirs/both/uncertain) | 冲突窗口：**打开即自动批量判定**，行头亮角标（AI:保留我的 85% / AI:需人工）；详情面板"AI建议"按钮也优先走 Choice |
 | 2 | 校验告警后果分级 | Score(无影响→数据错误 4 级) | Scanner --validate（ValidationIssueAiGrader） |
 | 3 | AI 面板意图路由 | Choice(翻译/图片/分析/对话) + confidence 门限 | AutoModelRouter.RouteAsync（正则未命中时兜底） |
 | 4 | Scanner 日报预筛 | Noul(值得出摘要吗) | ReportGenerator.GenerateSummaryAsync（<0.3 跳过 LLM 调用） |
