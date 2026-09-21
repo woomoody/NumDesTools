@@ -82,41 +82,44 @@ git diff:
 $diff
 "@
 
-# TypeSafe Choice: 独立判定 commit 类型，与 LLM 输出不一致时修正标题
-# 返回修正后的 subject（API 未配置/调用失败时原样返回）
+# TypeSafe 式判定：独立判定 commit 类型，与 LLM 输出不一致时修正标题
+# 引擎复用 LiteLLM 网关（无需额外账号）；无 key 时跳过；失败静默不影响提交
 function Invoke-TypeSafeTypeCheck {
     param([string]$DiffText, [string]$Subject)
-    if (-not $env:TypeSafeApiKey) { return $Subject }
+    if (-not $LITELLM_KEY) { return $Subject }
     try {
+        $state = if ($DiffText.Length -gt 8000) { $DiffText.Substring(0, 8000) } else { $DiffText }
         $types = @("feat","fix","refactor","chore","docs","style","perf","test")
+        $judgePrompt = @"
+你是软件系统里的结构化判定器（judge）。根据 state 回答 questions。
+只输出一个 JSON 对象：{ "commit_type": { "choice": "...", "probabilities": {...}, "confidence": 0..1 } }
+规则：choice 必须是 options 之一；probabilities 给每个 option 的概率（0..1，总和约等于 1）；无法判断时概率均匀、confidence 低。
+state =（一段 git diff）
+$state
+questions = {"commit_type": {"type": "choice", "options": ["feat","fix","refactor","chore","docs","style","perf","test"], "instructions": {"note": "根据 git diff 判断这次改动的最主要类型：feat=新功能；fix=缺陷修复；refactor=重构不改行为；chore=构建/工具/依赖；docs=文档；style=格式；perf=性能；test=测试。"}}}
+"@
         $body = @{
-            state = if ($DiffText.Length -gt 8000) { $DiffText.Substring(0, 8000) } else { $DiffText }
-            model = "jev-latest"
-            questions = @{
-                commit_type = @{
-                    type = "choice"
-                    options = $types
-                    instructions = @{
-                        note = "根据 git diff 判断这次改动的最主要类型：feat=新功能；fix=缺陷修复；refactor=重构不改行为；chore=构建/工具/依赖；docs=文档；style=格式；perf=性能；test=测试。"
-                    }
-                }
-            }
-        } | ConvertTo-Json -Depth 8
-        $resp = Invoke-RestMethod -Uri "https://api.typesafe.ai/v1/systemone" `
-            -Method Post -ContentType "application/json" `
-            -Headers @{ Authorization = "Bearer $($env:TypeSafeApiKey)" } `
-            -Body $body -TimeoutSec 20
-        $jevType = $resp.answers.commit_type.choice
-        $conf = $resp.answers.commit_type.confidence
+            model = "deepseek-v4-flash"
+            messages = @(@{ role = "user"; content = $judgePrompt })
+            max_tokens = 300
+            temperature = 0
+        } | ConvertTo-Json -Depth 5
+        $resp = Invoke-RestMethod -Uri $LITELLM_URL -Method POST `
+            -Headers @{ "Authorization" = "Bearer $LITELLM_KEY"; "Content-Type" = "application/json" } `
+            -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+        $raw = ($resp.choices[0].message.content -replace '^```(?:json)?\s*', '' -replace '\s*```$', '').Trim()
+        $ans = ($raw | ConvertFrom-Json).commit_type
+        $jevType = $ans.choice
+        $conf = [double]$ans.confidence
         if ($jevType -and $conf -ge 0.6 -and $Subject -notmatch ('【' + $jevType + '】')) {
             $fixed = $Subject -replace '^【AI生成】[a-z]+】', ('【AI生成】' + $jevType + '】')
             if ($fixed -ne $Subject) {
-                Write-Output "[TypeSafe] type corrected: $jevType (confidence=$([math]::Round($conf,2)))"
+                Write-Output "[judge] type corrected: $jevType (confidence=$([math]::Round($conf,2)))"
                 return $fixed
             }
         }
     } catch {
-        # TypeSafe 失败不影响提交流程
+        # 判定失败不影响提交流程
     }
     return $Subject
 }

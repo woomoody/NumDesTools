@@ -458,7 +458,8 @@ internal class Program
                     summaryXlsx,
                     summaryApiKey,
                     summaryBaseUrl,
-                    TypeSafeConfig.ApiKey
+                    TypeSafeConfig.ApiKey,
+                    TypeSafeConfig.Endpoint
                 );
             Console.WriteLine($"\n[INFO] 缺陷分析文档：{docPath}");
 
@@ -498,7 +499,8 @@ internal class Program
                         summaryXlsx,
                         summaryApiKey,
                         summaryBaseUrl,
-                        TypeSafeConfig.ApiKey
+                        TypeSafeConfig.ApiKey,
+                        TypeSafeConfig.Endpoint
                     );
             }
             else

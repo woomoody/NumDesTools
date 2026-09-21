@@ -331,7 +331,7 @@ internal static class ReportGenerator
         return sb.ToString();
     }
 
-    internal static async Task GenerateSummaryAsync(string xlsxPath, string apiKey, string baseUrl, string? typeSafeApiKey = null)
+    internal static async Task GenerateSummaryAsync(string xlsxPath, string apiKey, string baseUrl, string? typeSafeApiKey = null, string? typeSafeEndpoint = null)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
