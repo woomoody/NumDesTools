@@ -109,7 +109,11 @@ Scanner.exe --merge-driver-status
 
 ---
 
-## 2. 冲突人工解决（WPF 窗口，--auto-resolve 会自动调起）
+## 2. 冲突人工解决（WPF 窗口，各 GUI 统一链路）
+
+**统一机制**：全局已注册 `git mergetool` 工具 `numdes`（= Scanner WPF 冲突窗口），并设为默认
+（`git config --global merge.tool numdes`）。任何 GUI 里对冲突文件触发"解决冲突/mergetool"
+都会弹同一个 Scanner WPF 窗口。各 GUI 入口见下。
 
 自动合并搞不定的（两边改同一格子），git 回退成冲突状态。此时用 Scanner 的冲突 TUI：
 
@@ -121,7 +125,12 @@ Scanner.exe --conflict <当前分支: ours文件> <合并基: base文件> <对�
 
 ### 2.1 命令行 git（含 lazygit）
 
-无需配置——冲突发生后手动起 TUI：
+**lazygit**：冲突文件上按 `M`（git mergetool）→ 直接弹 Scanner WPF 窗口
+（依赖全局 `merge.tool=numdes`，已配置）。解决完窗口关闭，lazygit 刷新即绿色。
+
+**命令行**：冲突后 `git mergetool` 一条命令。
+
+手动三步（不依赖任何配置时）：
 
 ```bash
 # 从 git 取三个版本
