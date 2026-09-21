@@ -82,6 +82,45 @@ git diff:
 $diff
 "@
 
+# TypeSafe Choice: 独立判定 commit 类型，与 LLM 输出不一致时修正标题
+# 返回修正后的 subject（API 未配置/调用失败时原样返回）
+function Invoke-TypeSafeTypeCheck {
+    param([string]$DiffText, [string]$Subject)
+    if (-not $env:TypeSafeApiKey) { return $Subject }
+    try {
+        $types = @("feat","fix","refactor","chore","docs","style","perf","test")
+        $body = @{
+            state = if ($DiffText.Length -gt 8000) { $DiffText.Substring(0, 8000) } else { $DiffText }
+            model = "jev-latest"
+            questions = @{
+                commit_type = @{
+                    type = "choice"
+                    options = $types
+                    instructions = @{
+                        note = "根据 git diff 判断这次改动的最主要类型：feat=新功能；fix=缺陷修复；refactor=重构不改行为；chore=构建/工具/依赖；docs=文档；style=格式；perf=性能；test=测试。"
+                    }
+                }
+            }
+        } | ConvertTo-Json -Depth 8
+        $resp = Invoke-RestMethod -Uri "https://api.typesafe.ai/v1/systemone" `
+            -Method Post -ContentType "application/json" `
+            -Headers @{ Authorization = "Bearer $($env:TypeSafeApiKey)" } `
+            -Body $body -TimeoutSec 20
+        $jevType = $resp.answers.commit_type.choice
+        $conf = $resp.answers.commit_type.confidence
+        if ($jevType -and $conf -ge 0.6 -and $Subject -notmatch ('【' + $jevType + '】')) {
+            $fixed = $Subject -replace '^【AI生成】[a-z]+】', ('【AI生成】' + $jevType + '】')
+            if ($fixed -ne $Subject) {
+                Write-Output "[TypeSafe] type corrected: $jevType (confidence=$([math]::Round($conf,2)))"
+                return $fixed
+            }
+        }
+    } catch {
+        # TypeSafe 失败不影响提交流程
+    }
+    return $Subject
+}
+
 # 生成消息（带重试），返回 @{ ok; msg; diag }；diag 由调用方在脚本层打印，避免污染返回流
 function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 3) {
     $diag = @()
@@ -122,6 +161,9 @@ function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 
             }
             $diag += "AI title malformed but keeping last attempt output."
         }
+        # TypeSafe Choice 二次校对 commit 类型（配置了 TypeSafeApiKey 才启用；失败静默跳过）
+        $subject = Invoke-TypeSafeTypeCheck -DiffText $diff -Subject $subject
+
         if ($subject.Length -gt 120) {
             $diag += "AI title too long ($($subject.Length) chars, attempt $attempt), retrying..."
             continue

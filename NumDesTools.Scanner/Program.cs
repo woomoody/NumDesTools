@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using System.Text;
 using NumDesTools.Activity;
+using NumDesTools.Config;
 using NumDesTools.ExcelToLua;
 using OfficeOpenXml;
 
@@ -456,7 +457,8 @@ internal class Program
                 await ReportGenerator.GenerateSummaryAsync(
                     summaryXlsx,
                     summaryApiKey,
-                    summaryBaseUrl
+                    summaryBaseUrl,
+                    TypeSafeConfig.ApiKey
                 );
             Console.WriteLine($"\n[INFO] 缺陷分析文档：{docPath}");
 
@@ -495,7 +497,8 @@ internal class Program
                     await ReportGenerator.GenerateSummaryAsync(
                         summaryXlsx,
                         summaryApiKey,
-                        summaryBaseUrl
+                        summaryBaseUrl,
+                        TypeSafeConfig.ApiKey
                     );
             }
             else
