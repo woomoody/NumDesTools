@@ -5,14 +5,18 @@ namespace NumDesTools.Tests;
 public class TypeSafeConfigTests
 {
     [Fact]
-    public void ApiKey_BeforeAppServicesInit_ReturnsEmpty()
+    public void ApiKey_BeforeAppServicesInit_ReadsSharedConfigWithoutThrowing()
     {
-        Assert.Equal(string.Empty, TypeSafeConfig.ApiKey);
+        var exception = Record.Exception(() => _ = TypeSafeConfig.ApiKey);
+
+        Assert.Null(exception);
     }
 
     [Fact]
-    public void Endpoint_BeforeAppServicesInit_ReturnsNull()
+    public void Endpoint_BeforeAppServicesInit_ReadsSharedConfigWithoutThrowing()
     {
-        Assert.Null(TypeSafeConfig.Endpoint);
+        var exception = Record.Exception(() => _ = TypeSafeConfig.Endpoint);
+
+        Assert.Null(exception);
     }
 }

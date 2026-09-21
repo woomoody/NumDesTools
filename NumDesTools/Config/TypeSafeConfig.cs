@@ -14,14 +14,12 @@ public static class TypeSafeConfig
     {
         get
         {
-            if (AppServices.GlobalValue is null || AppServices.Config is null)
-                return string.Empty;
+            var store = AppServices.GlobalValue ?? new GlobalVariable();
 
-            return
-                AppServices.GlobalValue.Value.GetValueOrDefault("TypeSafeApiKey", "")
-                    is { Length: > 0 } k
+            return store.Value.GetValueOrDefault("TypeSafeApiKey", "") is { Length: > 0 } k
                 ? k
-                : AppServices.Config.Llm.ApiKey;
+                : AppServices.Config?.Llm.ApiKey
+                    ?? store.Value.GetValueOrDefault("LiteLLMApiKey", "");
         }
     }
 
@@ -30,16 +28,14 @@ public static class TypeSafeConfig
     {
         get
         {
-            if (AppServices.GlobalValue is null || AppServices.Config is null)
-                return null;
+            var store = AppServices.GlobalValue ?? new GlobalVariable();
 
-            var explicitEp = AppServices.GlobalValue.Value.GetValueOrDefault(
-                "TypeSafeApiEndpoint",
-                ""
-            );
+            var explicitEp = store.Value.GetValueOrDefault("TypeSafeApiEndpoint", "");
             if (!string.IsNullOrWhiteSpace(explicitEp))
                 return explicitEp;
-            var baseUrl = AppServices.Config.Llm.ApiUrl;
+            var baseUrl =
+                AppServices.Config?.Llm.ApiUrl
+                ?? store.Value.GetValueOrDefault("LiteLLMApiUrl", "");
             return string.IsNullOrWhiteSpace(baseUrl) ? null : baseUrl;
         }
     }
