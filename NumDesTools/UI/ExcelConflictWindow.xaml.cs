@@ -1592,31 +1592,53 @@ public partial class ExcelConflictWindow : FluentWindow
                 {
                     model = "deepseek-v4-flash",
                     messages = new[] { new { role = "user", content = prompt } },
-                    max_tokens = 64,
+                    max_tokens = 256,
                 }
             );
 
-            var apiUrl = AppServices.Config.Llm.ApiUrl;
+            var apiUrl = NumDesTools.Config.TypeSafeConfig.Endpoint;
+            if (string.IsNullOrWhiteSpace(apiUrl))
+                throw new InvalidOperationException("未配置 LiteLLMApiUrl");
             using var req = new HttpRequestMessage(HttpMethod.Post, apiUrl);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
             req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
             using var resp = await _httpClient.SendAsync(req);
             var body = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+            {
+                var status = (int)resp.StatusCode;
+                throw new InvalidOperationException(
+                    status is 401 or 403
+                        ? $"LiteLLM API Key 无效（HTTP {status}）"
+                        : $"LiteLLM 请求失败（HTTP {status}）"
+                );
+            }
 
             using var doc = JsonDocument.Parse(body);
-            var suggestion =
-                doc.RootElement.GetProperty("choices")[0]
-                    .GetProperty("message")
-                    .GetProperty("content")
-                    .GetString()
-                ?? "无结果";
+            var suggestion = doc
+                .RootElement.GetProperty("choices")[0]
+                .GetProperty("message")
+                .GetProperty("content")
+                .GetString();
+            if (string.IsNullOrWhiteSpace(suggestion))
+                throw new InvalidOperationException(
+                    "LLM 返回内容为空（可能是推理耗尽 token 上限）"
+                );
 
             row.AiSuggestion = suggestion.Trim();
         }
-        catch
+        catch (Exception ex)
         {
-            row.AiSuggestion = "AI 建议失败";
+            row.AiSuggestion =
+                ex.Message.Contains("401", StringComparison.Ordinal)
+                    ? "AI 建议失败：LiteLLM API Key 无效，请更新 LiteLLMApiKey"
+                : ex.Message.Contains("LLM 回包", StringComparison.Ordinal)
+                    ? $"AI 建议失败：LLM 返回格式异常（{ex.Message}）"
+                : ex is KeyNotFoundException or JsonException
+                    ? "AI 建议失败：LLM 返回格式异常（缺少 choices/message/content）"
+                : $"AI 建议失败：{ex.Message}";
+            PluginLog.Write($"[AI] 单行建议失败: {ex.Message}");
         }
         finally
         {
