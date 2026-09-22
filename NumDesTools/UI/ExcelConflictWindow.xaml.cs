@@ -1,11 +1,5 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Globalization;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Text;
-using System.Text.Json;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -140,7 +134,6 @@ public partial class ExcelConflictWindow : FluentWindow
     private List<RowConflict> _selectedRows = [];
 
     private RowConflict? _currentDetailRow;
-    private static readonly HttpClient _httpClient = new();
 
     // 全量模式分批加载
     private const int PageSize = 200;
@@ -362,71 +355,6 @@ public partial class ExcelConflictWindow : FluentWindow
             ScrollToFirstConflictColumn();
         }
         ConflictList.LayoutUpdated += OnLayout;
-
-        if (sheetDiff != null)
-            StartAiBatchAdvice(sheetDiff);
-    }
-
-    /// <summary>
-    /// TypeSafe 批量 AI 建议：窗口打开/切换 sheet 时对 Modified 行一次性判定，
-    /// 结果异步写回每行的 AiAdvice（行头角标）。未配置 key / 失败时静默跳过。
-    /// </summary>
-    private int _aiAdviceRunId;
-
-    private void StartAiBatchAdvice(SheetDiff sheetDiff)
-    {
-        var rows = sheetDiff
-            .Rows.Where(r => r.DiffType == RowDiffType.Modified && r.Cells.Count > 0)
-            .ToList();
-        if (rows.Count == 0)
-            return;
-
-        if (!NumDesTools.Config.TypeSafeConfig.Enabled)
-            return; // XLL 尚未初始化或未配置 TypeSafe：保持旧行为
-
-        var apiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
-
-        var runId = ++_aiAdviceRunId;
-        _ = Task.Run(async () =>
-        {
-            List<ConflictAiAdvisor.RowAdvice> advices;
-            try
-            {
-                advices = await ConflictAiAdvisor.AdviseAsync(
-                    rows,
-                    apiKey,
-                    NumDesTools.Config.TypeSafeConfig.Endpoint
-                );
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Write($"[TypeSafe] 批量建议失败: {ex.Message}");
-                return;
-            }
-
-            await Dispatcher.InvokeAsync(() =>
-            {
-                if (runId != _aiAdviceRunId)
-                    return; // 用户已切换 sheet/重开列表，丢弃过期结果
-
-                var byKey = advices
-                    .GroupBy(a => (a.SheetName, a.RowKey))
-                    .ToDictionary(g => g.Key, g => g.First());
-                foreach (var row in rows)
-                {
-                    if (!byKey.TryGetValue((row.SheetName, row.RowKey), out var a))
-                        continue;
-
-                    row.AiAdvice = a.Choice switch
-                    {
-                        "ours" => $"AI:保留我的 {a.Probability:P0}",
-                        "theirs" => $"AI:用他的 {a.Probability:P0}",
-                        "both" => "AI:两边都要",
-                        _ => a.Confidence < 0.5 ? "AI:需人工" : $"AI:{a.Choice}",
-                    };
-                }
-            });
-        });
     }
 
     // VSCode 风格：折叠 = RowDefinition.Height 设为 28（标题栏高），展开 = 恢复记忆高度
@@ -858,9 +786,6 @@ public partial class ExcelConflictWindow : FluentWindow
         Resources["ConflictTextBrush"] = SemanticBrush("#AAAAFF", "#5555AA");
         Resources["ConflictBackgroundBrush"] = SemanticBrush("#3A3A5A", "#EEDDFF");
         Resources["HistoryBackgroundBrush"] = SemanticBrush("#1A3A6E", "#D6E8FF");
-        Resources["AiSuggestionTextBrush"] = SemanticBrush("#FFD080", "#B87400");
-        Resources["AiSuggestionBackgroundBrush"] = SemanticBrush("#2A2A1A", "#FFF8E0");
-        Resources["AiSuggestionBorderBrush"] = SemanticBrush("#554400", "#DDAA55");
     }
 
     private void BuildColBatchBar(SheetDiff sheet)
@@ -1481,170 +1406,6 @@ public partial class ExcelConflictWindow : FluentWindow
         BuildDetailPanel(items);
 
         _currentDetailRow = rc;
-        AiSuggestionText.Text = rc.AiSuggestion;
-        AiSuggestBtn.Visibility = rc.IsResolved ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private async void AiSuggest_Click(object sender, RoutedEventArgs e)
-    {
-        var row = _currentDetailRow;
-        if (row is null)
-            return;
-
-        var apiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            var configPath = new NumDesTools.Config.GlobalVariable().FilePath;
-            try
-            {
-                Process.Start(
-                    new ProcessStartInfo { FileName = configPath, UseShellExecute = true }
-                );
-                row.AiSuggestion = "已打开配置文件，请填写 LiteLLMApiKey";
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Write($"[AI] 打开配置文件失败: {ex.Message}");
-                row.AiSuggestion = $"请填写 LiteLLMApiKey：{configPath}";
-            }
-            AiSuggestionText.Text = row.AiSuggestion;
-            return;
-        }
-
-        AiSuggestBtn.IsEnabled = false;
-        AiSuggestionText.Text = "AI 思考中…";
-        DetailHint.Text = string.Empty;
-
-        // TypeSafe Choice（已配置 key 时优先：结构化判定，替代自由文本 LLM）
-        var tsApiKey = NumDesTools.Config.TypeSafeConfig.ApiKey;
-        if (!string.IsNullOrWhiteSpace(tsApiKey))
-        {
-            try
-            {
-                var advice = await ConflictAiAdvisor.AdviseAsync(
-                    new[] { row },
-                    tsApiKey,
-                    NumDesTools.Config.TypeSafeConfig.Endpoint
-                );
-                var a = advice.FirstOrDefault();
-                if (a != null)
-                {
-                    var text = a.Choice switch
-                    {
-                        "ours" => $"建议保留我方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
-                        "theirs" => $"建议采用对方（{a.Probability:P0}，置信 {a.Confidence:P0}）",
-                        "both" =>
-                            $"两边互补，建议都要（{a.Probability:P0}，置信 {a.Confidence:P0}）",
-                        _ => "无法判断，建议人工核对",
-                    };
-                    row.AiSuggestion = text;
-                    row.AiAdvice = a.Choice switch
-                    {
-                        "ours" => $"AI:保留我的 {a.Probability:P0}",
-                        "theirs" => $"AI:用他的 {a.Probability:P0}",
-                        "both" => "AI:两边都要",
-                        _ => "AI:需人工",
-                    };
-                    AiSuggestionText.Text = text;
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Write($"[TypeSafe] 单行建议失败，回退 LLM: {ex.Message}");
-            }
-            finally
-            {
-                AiSuggestBtn.IsEnabled = true;
-            }
-        }
-
-        try
-        {
-            var cells = row.Cells.Take(3).ToList();
-            string colDesc;
-            if (cells.Count == 0)
-            {
-                row.AiSuggestion = "无可分析的冲突列";
-                AiSuggestionText.Text = row.AiSuggestion;
-                return;
-            }
-            else if (cells.Count == 1)
-            {
-                colDesc =
-                    $"列名：{cells[0].ColName}。我方：{cells[0].OursDisplay}。对方：{cells[0].TheirsDisplay}";
-            }
-            else
-            {
-                colDesc = string.Join(
-                    "；",
-                    cells.Select(c =>
-                        $"{c.ColName}（我方：{c.OursDisplay}，对方：{c.TheirsDisplay}）"
-                    )
-                );
-                colDesc = $"多列冲突：{colDesc}";
-            }
-
-            var prompt = $"Excel 冲突。{colDesc}。用10字内建议选哪边。";
-
-            var payload = JsonSerializer.Serialize(
-                new
-                {
-                    model = "deepseek-v4-flash",
-                    messages = new[] { new { role = "user", content = prompt } },
-                    max_tokens = 256,
-                }
-            );
-
-            var apiUrl = NumDesTools.Config.TypeSafeConfig.Endpoint;
-            if (string.IsNullOrWhiteSpace(apiUrl))
-                throw new InvalidOperationException("未配置 LiteLLMApiUrl");
-            using var req = new HttpRequestMessage(HttpMethod.Post, apiUrl);
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-
-            using var resp = await _httpClient.SendAsync(req);
-            var body = await resp.Content.ReadAsStringAsync();
-            if (!resp.IsSuccessStatusCode)
-            {
-                var status = (int)resp.StatusCode;
-                throw new InvalidOperationException(
-                    status is 401 or 403
-                        ? $"LiteLLM API Key 无效（HTTP {status}）"
-                        : $"LiteLLM 请求失败（HTTP {status}）"
-                );
-            }
-
-            using var doc = JsonDocument.Parse(body);
-            var suggestion = doc
-                .RootElement.GetProperty("choices")[0]
-                .GetProperty("message")
-                .GetProperty("content")
-                .GetString();
-            if (string.IsNullOrWhiteSpace(suggestion))
-                throw new InvalidOperationException(
-                    "LLM 返回内容为空（可能是推理耗尽 token 上限）"
-                );
-
-            row.AiSuggestion = suggestion.Trim();
-        }
-        catch (Exception ex)
-        {
-            row.AiSuggestion =
-                ex.Message.Contains("401", StringComparison.Ordinal)
-                    ? "AI 建议失败：LiteLLM API Key 无效，请更新 LiteLLMApiKey"
-                : ex.Message.Contains("LLM 回包", StringComparison.Ordinal)
-                    ? $"AI 建议失败：LLM 返回格式异常（{ex.Message}）"
-                : ex is KeyNotFoundException or JsonException
-                    ? "AI 建议失败：LLM 返回格式异常（缺少 choices/message/content）"
-                : $"AI 建议失败：{ex.Message}";
-            PluginLog.Write($"[AI] 单行建议失败: {ex.Message}");
-        }
-        finally
-        {
-            AiSuggestionText.Text = row.AiSuggestion;
-            AiSuggestBtn.IsEnabled = true;
-        }
     }
 
     // ── 按钮事件 ─────────────────────────────────────────────────────────────
