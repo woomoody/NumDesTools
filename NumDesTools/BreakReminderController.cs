@@ -76,6 +76,8 @@ internal sealed class BreakReminderController : IDisposable
         });
     }
 
+    private int _diagTickCount;
+
     private void Tick(object? state)
     {
         if (_disposed)
@@ -90,6 +92,15 @@ internal sealed class BreakReminderController : IDisposable
         _lastTickUtc = now;
         if (elapsed < TimeSpan.Zero || elapsed > TimeSpan.FromSeconds(5))
             elapsed = TimeSpan.FromSeconds(1);
+
+        // 诊断：每 10 次 tick 打一次实际间隔与累计进度（排查 Excel 内 timer 延迟）
+        if (++_diagTickCount % 10 == 0)
+        {
+            PluginLog.Write(
+                $"[BreakReminder][diag] tick#{_diagTickCount} gap={elapsed.TotalSeconds:0.0}s " +
+                $"accum={_foregroundTracker.Accumulated.TotalSeconds:0.0s}/" +
+                $"{_config.BreakReminder.Threshold.TotalSeconds:0.0}s");
+        }
 
         lock (_gate)
         {

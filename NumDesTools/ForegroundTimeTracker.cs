@@ -18,5 +18,7 @@ internal sealed class ForegroundTimeTracker
         return _elapsed >= threshold;
     }
 
+    internal TimeSpan Accumulated => _elapsed;
+
     internal void Reset() => _elapsed = TimeSpan.Zero;
 }
