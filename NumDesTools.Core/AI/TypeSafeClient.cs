@@ -2,6 +2,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -81,26 +82,44 @@ public static class TypeSafeClient
 
         var prompt = BuildJudgePrompt(request);
 
-        var payload = new
+        var payload = JsonSerializer.Serialize(new
         {
             model = request.Model,
             messages = new[] { new { role = "user", content = prompt } },
-            max_tokens = 2000,
+            max_tokens = 4000,
             response_format = new { type = "json_object" },
             temperature = 0,
-        };
+        }, JsonOpts);
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        req.Content = new StringContent(
-            JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
+        var req = BuildHttpRequest(endpoint, payload, apiKey);
+
+        // 偶发空回包/网关闪断：整体重试一次
+        for (var attempt = 1; ; attempt++)
+        {
+            using var resp = await Client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"LLM 判定请求失败 ({(int)resp.StatusCode}): {Truncate(body, 300)}");
+
+            try
+            {
+                return ParseAnswers(body, request);
+            }
+            catch (InvalidOperationException) when (attempt == 1)
+            {
+                // 回包缺 JSON：重建消息再试一次（SendAsync 后 req.Content 可能被释放，重建请求）
+                req.Dispose();
+                req = BuildHttpRequest(endpoint, payload, apiKey);
+            }
+        }
+    }
+
+    private static HttpRequestMessage BuildHttpRequest(string endpoint, string jsonPayload, string apiKey)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
+        req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-
-        using var resp = await Client.SendAsync(req, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"LLM 判定请求失败 ({(int)resp.StatusCode}): {Truncate(body, 300)}");
-
-        return ParseAnswers(body, request);
+        return req;
     }
 
     /// <summary>组装判定 prompt：state + questions → 强制 JSON 回包。</summary>
@@ -128,29 +147,90 @@ public static class TypeSafeClient
     private static TypeSafeResponse ParseAnswers(string httpBody, TypeSafeRequest request)
     {
         using var httpDoc = JsonDocument.Parse(httpBody);
-        var content = httpDoc.RootElement
-            .GetProperty("choices")[0]
-            .GetProperty("message")
-            .GetProperty("content")
-            .GetString() ?? throw new InvalidOperationException("LLM 回包 content 为空");
+        var msgEl = httpDoc.RootElement.GetProperty("choices")[0].GetProperty("message");
+        var content = msgEl.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            // reasoning 模型偶发把 JSON 写进 reasoning_content 而 content 为空：
+            // 先抽取 {..}，抽取失败则正则直接抓 choice/confidence 字段
+            if (msgEl.TryGetProperty("reasoning_content", out var rEl))
+            {
+                var reasoning = rEl.GetString() ?? "";
+                var start = reasoning.IndexOf('{');
+                var end = reasoning.LastIndexOf('}');
+                var extracted = start >= 0 && end > start ? reasoning[start..(end + 1)] : "";
+                if (extracted.Length > 0 && TryDeserializeAnswers(extracted, request, out var resp1))
+                    return resp1;
+
+                try
+                {
+                    return ExtractByRegex(reasoning, request);
+                }
+                catch
+                {
+                    // continue
+                }
+            }
+        }
+        if (string.IsNullOrWhiteSpace(content))
+            throw new InvalidOperationException("LLM 回包 content 为空（模型未输出 JSON）");
 
         // 容错：剥掉偶发的 ``` 围栏
         content = content.Trim();
         if (content.StartsWith("```"))
             content = content.Trim('`').TrimStart('\n', 'r', 'j', 's', 'o', 'n', 't', 'e', 'x', 'p', 'l', 'a', 'i');
 
-        var answers = JsonSerializer.Deserialize<Dictionary<string, TypeSafeAnswer>>(content, JsonOpts)
-            ?? throw new InvalidOperationException("LLM 判定回包不是合法 JSON 对象");
+        // 严格解析失败（截断/夹文本）→ 宽松正则提取 choice/confidence
+        if (TryDeserializeAnswers(content, request, out var lenient))
+            return lenient;
 
+        return ExtractByRegex(content, request);
+    }
+
+    /// <summary>最后兜底：从任意脏文本里正则抓 choice/confidence。</summary>
+    private static TypeSafeResponse ExtractByRegex(string text, TypeSafeRequest request)
+    {
         var response = new TypeSafeResponse { Model = request.Model };
+        var choiceRx = new Regex(@"""choice""\s*:\s*""([^""]+)""");
+        var confRx = new Regex(@"""confidence""\s*:\s*([0-9.]+)");
+        var conf = confRx.Match(text);
         foreach (var qid in request.Questions.Keys)
         {
-            if (answers.TryGetValue(qid, out var a))
-                response.Answers[qid] = a;
+            var m = choiceRx.Match(text);
+            if (m.Success)
+                response.Answers[qid] = new TypeSafeAnswer
+                {
+                    Choice = m.Groups[1].Value,
+                    Confidence = conf.Success ? double.Parse(conf.Groups[1].Value) : null,
+                };
         }
         if (response.Answers.Count == 0)
             throw new InvalidOperationException("LLM 判定回包缺少全部问题答案");
         return response;
+    }
+
+    private static bool TryDeserializeAnswers(
+        string json, TypeSafeRequest request, out TypeSafeResponse response)
+    {
+        try
+        {
+            var answers = JsonSerializer.Deserialize<Dictionary<string, TypeSafeAnswer>>(json, JsonOpts);
+            if (answers == null || answers.Count == 0)
+            {
+                response = new TypeSafeResponse();
+                return false;
+            }
+            response = new TypeSafeResponse { Model = request.Model };
+            foreach (var qid in request.Questions.Keys)
+                if (answers.TryGetValue(qid, out var a))
+                    response.Answers[qid] = a;
+            return response.Answers.Count > 0;
+        }
+        catch
+        {
+            response = new TypeSafeResponse();
+            return false;
+        }
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";

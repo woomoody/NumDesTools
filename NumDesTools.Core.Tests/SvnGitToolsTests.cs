@@ -13,6 +13,8 @@ public class SvnGitToolsTests
 
         Assert.NotNull(root);
         Assert.False(root!.EndsWith(".git", StringComparison.OrdinalIgnoreCase));
-        Assert.True(Directory.Exists(Path.Combine(root, ".git")));
+        // worktree 里 .git 是文件（gitdir: 指针），主仓是目录——两者都合法
+        var gitPath = Path.Combine(root, ".git");
+        Assert.True(Directory.Exists(gitPath) || File.Exists(gitPath));
     }
 }
