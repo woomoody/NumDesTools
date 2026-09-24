@@ -1,10 +1,8 @@
 {
-  "date": "2026-09-22",
+  "date": "2026-09-24",
   "models": [
     "claude-haiku-4-5-20251001",
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-opus-5",
+    "claude-opus-5-5",
     "claude-sonnet-5",
     "deepseek-v4-flash",
     "deepseek-v4-flash-0731",
@@ -23,9 +21,9 @@
     "gpt-5.6-luna",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
+    "gpt-6-luna",
+    "gpt-6-sol",
     "gpt-image-2",
-    "kimi/kimi-k3",
-    "qwen3.8-max",
     "text-embedding-3-small"
   ]
 }
