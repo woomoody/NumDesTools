@@ -70,6 +70,7 @@ namespace NumDesTools.ExcelToLua
             "Tables.US_ADS_Country",
             "Tables.US_ADS_Campaign",
             "Tables.ActivityWeeklyTaskReplaceInfos",
+            "Tables.AquPictorialBookUnlockInfo",
         };
 
         private static bool IsNotAddCheckNullValue(string tableName)

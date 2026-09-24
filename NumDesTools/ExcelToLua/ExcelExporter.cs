@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.RegularExpressions;
 using Lua = NLua.Lua;
 using Match = System.Text.RegularExpressions.Match;
@@ -335,7 +335,7 @@ namespace NumDesTools.ExcelToLua
             List<string> files = new List<string>();
             Regex fileRegex = new Regex(@"(\w+/[^~#].+?\.xlsx?)");
 
-            string basePath = Path.Combine(NumDesAddIn.BasePath, "./../../public/Excels");
+            string basePath = Path.Combine(NumDesAddIn.BasePath, ".."); // BasePath 指向 Excels\Tables，上一级即 Excels 根（对齐 Code 版 dataPath/../.. 语义）
 
             // ReSharper disable once UnusedParameter.Local
             process.OutputDataReceived += (sender, e) =>
