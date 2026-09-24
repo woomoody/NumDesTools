@@ -105,7 +105,7 @@ internal static class ConflictTui
                 ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath);
+                    diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: true);
                 }
             );
 

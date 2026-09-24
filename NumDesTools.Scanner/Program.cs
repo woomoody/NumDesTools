@@ -235,6 +235,9 @@ internal class Program
         if (args.Contains("--check-commit"))
             return CommitCheckRunner.Run(args, TypeSafeConfig.ApiKey, TypeSafeConfig.Endpoint);
 
+        if (args.Contains("--check-merge"))
+            return MergeAuditRunner.Run(args);
+
         if (args.Contains("--merge-driver"))
             return XlsxMergeDriver.Run(args);
 

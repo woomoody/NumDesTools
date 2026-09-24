@@ -633,7 +633,7 @@ public static class ExcelConflictEntry
                     }
 
                     // Diff 阶段（MiniExcel 读取，CPU 密集，可安全并行）
-                    var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, resolvedBase);
+                    var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, resolvedBase, requireManual: true);
                     diffResults[relPath] = diff;
                 }
                 catch (Exception ex)
@@ -1216,7 +1216,7 @@ public static class ExcelConflictEntry
         {
             try
             {
-                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath);
+                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: false);
             }
             catch (Exception ex)
             {
