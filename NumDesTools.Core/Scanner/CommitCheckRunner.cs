@@ -39,6 +39,12 @@ public static partial class CommitCheckRunner
         if (mcIdx >= 0 && mcIdx + 1 < args.Length && int.TryParse(args[mcIdx + 1], out var mc))
             maxCommits = mc;
 
+        // 可选 --file <名称子串>: 只检查改动了指定表的提交
+        string? fileFilter = null;
+        var fIdx = Array.IndexOf(args, "--file");
+        if (fIdx >= 0 && fIdx + 1 < args.Length)
+            fileFilter = args[fIdx + 1];
+
         Console.WriteLine($"[check-commit] 仓库: {repoPath}");
         Console.WriteLine($"[check-commit] 区间: {since}..{until} (最多 {maxCommits} 条)");
 
@@ -81,10 +87,12 @@ public static partial class CommitCheckRunner
         var totalFamilyWarn = 0;
         var totalUnstructured = 0;
 
-        foreach (var commit in commits)
+        for (var ci = 0; ci < commits.Count; ci++)
         {
+            var commit = commits[ci];
+            Console.WriteLine($"[check-commit] ({ci + 1}/{commits.Count}) {commit.Sha[..9]} {commit.MessageShort.Trim()}");
             var intent = CommitChangeChecker.ParseIntent(commit.Sha[..9], commit.MessageShort, commit.Author.Name);
-            var rowChanges = CollectRowChanges(repo, repoPath, commit);
+            var rowChanges = CollectRowChanges(repo, repoPath, commit, fileFilter);
 
             // 分类判定
             var (suspicious, familyWarn, hasUnstructured) = JudgeCommit(intent, rowChanges, families, useAi, aiApiKey, aiEndpoint);
@@ -138,7 +146,7 @@ public static partial class CommitCheckRunner
 
     // ── 收集一个提交的全部 xlsx 行变更 ──────────────────────────
     private static List<CommitChangeChecker.RowChange> CollectRowChanges(
-        Repository repo, string repoPath, Commit commit)
+        Repository repo, string repoPath, Commit commit, string? fileFilter)
     {
         var parentList = commit.Parents.ToList();
         if (parentList.Count == 0) return [];
@@ -152,6 +160,7 @@ public static partial class CommitCheckRunner
             var path = entry.Path;
             if (!path.StartsWith("Excels/Tables/", StringComparison.OrdinalIgnoreCase)) continue;
             if (!path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) continue;
+            if (fileFilter != null && !path.Contains(fileFilter, StringComparison.OrdinalIgnoreCase)) continue;
             if (Path.GetFileName(path).StartsWith("~$")) continue;
 
             // 大 xlsx 用 LibGit2Sharp GetContentStream 偶发 OOM → 改 git CLI 导出临时文件（实测稳）
