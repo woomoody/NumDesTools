@@ -93,6 +93,32 @@ BACKFILL_REPORT_DIR = Path(
 )
 BACKFILL_STAGING_DIR = BACKFILL_REPORT_DIR / "staging"
 
+# Vision tags are a second safety gate: Pexels' alt text can ignore negative
+# query terms (for example, a portrait returned for "dark water").
+REJECTED_VISUAL_TAGS = frozenset(
+    {
+        "man",
+        "woman",
+        "person",
+        "people",
+        "portrait",
+        "face",
+        "human",
+        "child",
+        "children",
+        "boy",
+        "girl",
+        "profile",
+        "selfie",
+        "body",
+    }
+)
+
+
+def _has_rejected_visual_tags(tags: list[str]) -> bool:
+    return any(tag.strip().lower().replace("_", " ") in REJECTED_VISUAL_TAGS for tag in tags)
+
+
 # WT command-palette entries: Ctrl+Shift+P → "切换背景图" / "❤ 加红心".
 # newTab actions that run `skip`/`like` and exit 0; WT's default
 # closeOnExit=graceful auto-closes the tab. For instant use, the Ctrl+Shift+B
@@ -686,6 +712,50 @@ def cmd_backfill_lowres(
     return int(len(outcome.accepted) < quota)
 
 
+def _search_pexels_candidates(
+    query: str,
+    count: int,
+    negative_keywords: list[str],
+    max_pages: int = 5,
+) -> list[str]:
+    """Collect compensation candidates across provider pages.
+
+    The daily caller applies pHash and state admission after this function, so
+    it must receive more than ``count`` candidates when the first page is
+    already in the library or near-duplicate.
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for page in range(1, max_pages + 1):
+        try:
+            page_candidates = search_pexels(
+                query,
+                count,
+                str(LIBRARY_DIR),
+                PEXELS_KEY,
+                negative_keywords=negative_keywords,
+                page=page,
+            )
+        except TypeError as error:
+            # Keep unit-test/manual adapters with the original five-argument
+            # provider signature working while the production provider uses
+            # paging for compensation.
+            if "unexpected keyword argument 'page'" not in str(error):
+                raise
+            page_candidates = search_pexels(
+                query,
+                count,
+                str(LIBRARY_DIR),
+                PEXELS_KEY,
+                negative_keywords=negative_keywords,
+            )
+        for filename in page_candidates:
+            if filename not in seen:
+                seen.add(filename)
+                candidates.append(filename)
+    return candidates
+
+
 def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> int:
     """Daily batch: (1) taste summary (tags → LLM → taste.json), (2) search
     `search_count` pexels images by derived keywords, (3) generate `gen_count`
@@ -728,21 +798,22 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             break
         need = search_count - searched
         try:
-            fns = search_pexels(
+            fns = _search_pexels_candidates(
                 kw,
                 need,
-                str(LIBRARY_DIR),
-                PEXELS_KEY,
-                negative_keywords=[
+                [
                     *negative_keywords,
                     *HARD_NEGATIVE_KEYWORDS,
                 ],
+                max_pages=5,
             )
         except Exception as ex:
             print(f"  ! search '{kw}': {ex}", file=sys.stderr)
             search_failures.append(f"search:{_safe_failure_detail(ex)}")
             continue
         for fn in fns:
+            if searched >= search_count:
+                break
             if fn in taken:
                 continue
             # dedupe: reject if too similar to an existing library image
@@ -764,6 +835,18 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
             taken.add(fn)
             try:
                 new, tags = _rename_on_add(fn, is_ai=False, taken=taken)
+                if _has_rejected_visual_tags(tags):
+                    print(f"  ~ skip [web:{kw}] {fn} (rejected visual tags: {tags})")
+                    evaluation_failures.append(
+                        f"search:rejected_visual_tags {fn}: {','.join(tags)}"
+                    )
+                    try:
+                        (LIBRARY_DIR / new).unlink()
+                    except OSError:
+                        pass
+                    taken.discard(fn)
+                    taken.discard(new)
+                    continue
                 print(f"  + [web:{kw}] {new}")
             except Exception as ex:
                 print(f"  ! name {fn}, kept: {ex}", file=sys.stderr)
@@ -771,8 +854,15 @@ def cmd_daily(search_count: int | None = None, gen_count: int | None = None) -> 
                 new, tags = fn, []
             new_entries.append((new, tags))
             searched += 1
-            if searched >= search_count:
-                break
+        # Later pages are compensation candidates. Remove any downloaded
+        # candidates that were not accepted; otherwise paging would silently
+        # grow the library outside state.json.
+        for fn in fns:
+            if fn not in taken:
+                try:
+                    (LIBRARY_DIR / fn).unlink()
+                except OSError:
+                    pass
 
     # 3. generate AI images (by derived prompt)
     gen_done = 0

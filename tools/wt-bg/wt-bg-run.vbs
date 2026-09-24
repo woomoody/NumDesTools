@@ -15,4 +15,6 @@ pyExe = "C:\Users\cent\AppData\Roaming\uv\python\cpython-3.13-windows-x86_64-non
 cliPy = "C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\wtbg\cli.py"
 logFile = "C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\wt-bg-run.log"
 cmd = "cmd /c " & pyExe & " " & cliPy & " " & WScript.Arguments(0) & " >> " & logFile & " 2>&1"
-sh.Run cmd, 0, False
+' Wait for Python so Task Scheduler receives the real exit code.  The old
+' asynchronous call made every failed daily appear as LastTaskResult=0.
+sh.Run cmd, 0, True

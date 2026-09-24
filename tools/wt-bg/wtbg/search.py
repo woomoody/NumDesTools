@@ -33,10 +33,11 @@ def search_pexels(
     page: int | None = None,
     skip_existing: bool = False,
 ) -> list[str]:
-    """Search a Pexels page and download up to ``count`` photos.
+    """Search Pexels and download up to ``count`` photos.
 
-    The default keeps the daily flow's existing idempotent behavior. One-time
-    backfill can set ``skip_existing`` to avoid reusing staged provider files.
+    ``page`` remains available for one-shot callers. The daily flow uses
+    ``_search_pexels_candidates`` in ``cli.py`` so duplicate/provider results
+    are replaced from later pages instead of silently reducing the batch.
     """
     negative = negative_keywords or []
     search_query = " ".join([query, *(f"-{keyword}" for keyword in negative)])
@@ -50,7 +51,22 @@ def search_pexels(
         timeout=30,
     )
     resp.raise_for_status()
-    photos = resp.json().get("photos", [])
+    return _download_photos(
+        resp.json().get("photos", []),
+        count,
+        dest_dir,
+        negative,
+        skip_existing,
+    )
+
+
+def _download_photos(
+    photos: list[dict],
+    count: int,
+    dest_dir: str,
+    negative: list[str],
+    skip_existing: bool,
+) -> list[str]:
     fns: list[str] = []
     lowered_negative = [keyword.lower() for keyword in negative]
     accepted = [

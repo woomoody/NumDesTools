@@ -24,6 +24,31 @@ def test_daily_batch_counts_are_capacity_based():
     assert daily_batch_counts(0) == (8, 2)
 
 
+def test_rejected_visual_tags_are_not_admitted(monkeypatch, tmp_path):
+    from wtbg import cli
+
+    assert cli._has_rejected_visual_tags(["space", "portrait"])
+    assert not cli._has_rejected_visual_tags(["space", "nebula"])
+
+
+def test_search_pages_collects_compensation_candidates(monkeypatch, tmp_path):
+    from wtbg import cli
+
+    calls = []
+
+    def fake_search(query, count, dest_dir, api_key, negative_keywords=None, page=None):
+        calls.append(page)
+        return [f"page-{page}.jpeg"]
+
+    monkeypatch.setattr(cli, "search_pexels", fake_search)
+    assert cli._search_pexels_candidates("space", 2, [], max_pages=3) == [
+        "page-1.jpeg",
+        "page-2.jpeg",
+        "page-3.jpeg",
+    ]
+    assert calls == [1, 2, 3]
+
+
 def test_vision_rename_preserves_generation_provenance(monkeypatch, tmp_path):
     source = tmp_path / "lazycreat-geode.png"
     source.write_bytes(b"image")

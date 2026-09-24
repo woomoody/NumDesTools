@@ -23,7 +23,9 @@ import requests
 from wtbg.keys import request_with_fallback
 
 DEFAULT_BASE = "https://litellm.solotopia.net/v1"
-DEFAULT_MODEL = "gemini-2.5-pro"
+# gemini-2.5-pro was removed from the gateway; keep this aligned with the
+# working vision model used by wtbg.naming.
+DEFAULT_MODEL = "gemini-3.1-pro-preview-customtools"
 
 # ── 主题档位生态 ──────────────────────────────────────────────────────────────
 
