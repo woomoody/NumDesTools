@@ -48,63 +48,23 @@ NumDesTools.Scanner.exe --build-index C:\M1Work\Public\Excels
 
 ---
 
-## 1. 冲突自动解决（主推方案：--auto-resolve）
+## 1. 冲突处理：用户主动启动
 
-**两条路线怎么选**：
-
-| | 路线 A：`--auto-resolve`（本节，推荐） | 路线 B：merge driver（§附录） |
-|---|---|---|
-| 原理 | 冲突照旧产生（git 原生标注），事后一键解决 | 合并过程中直接拦掉可解的 |
-| 需要 .gitattributes / hook | 不需要（hook 可选） | 需要 |
-| 冲突文件可见性 | git 原生 UU/红感叹号 | 部分文件被静默合并 |
-| 与插件冲突窗口一致性 | 同源（BatchAutoResolve） | 独立实现 |
-
-**机制**：xlsx 是二进制，git merge/pull 时照旧产生冲突（SmartGit 红感叹号 / `git status` UU）——
-这是 git 原生标注，哪个文件冲突一目了然。然后运行一次：
+`git pull` / `git merge` 后先看 Git 是否真的报 xlsx 冲突（`git status --short` 中为 `UU`）。
+没有冲突时不启动 NumDesTools；**不安装 `post-merge` 自动检测 hook**。
+有冲突时，使用 Excel 插件的「Git 冲突解决」或 lazygit 的 Ctrl+X 打开冲突管理器；
+如需命令行批量处理，可在仓库目录**手动**执行：
 
 ```bash
-Scanner.exe --auto-resolve
+Scanner.exe --auto-resolve          # 自动合并单边改动，真冲突交 WPF 手动选择
+Scanner.exe --auto-resolve --quiet  # 只处理可解项，保留未决冲突
 ```
 
-Scanner 对每个冲突的 xlsx 做**三方语义合并**（与 Excel 插件里「一键自动解决」同一套逻辑）：
-
-- **能自动解决的**（每处差异只有一边改过）→ 直接写回合并结果 + `git add`，
-  commit message 自动带一行 `解决冲突（NumDesTools）: <文件名>`
-- **有真冲突的**（同一格子两边都改了）→ **弹出 WPF 冲突窗口**逐格人工选择
-  （窗口里也有"一键"处理剩余可预选的格子）
-
-结果汇总：`自动解决 N，人工待处理 M`。解决完自己 commit 即可。
-
-### 1.0 手动使用（一次都不用配置）
-
-pull 后发现有冲突，随时手动跑：
+手动命令与插件的「一键自动解决」共用 `BatchAutoResolve`；不会在每次 pull 后自行运行。
+`--quiet` 不弹窗口；未决项不会被写回或 `git add`。确认剩余冲突：
 
 ```bash
-cd C:\M1Work\Public
-Scanner.exe --auto-resolve          # 交互式：自动解决 + 弹窗人工
-Scanner.exe --auto-resolve --quiet  # 静默：只自动解决，真冲突列出来不弹窗
-```
-
-### 1.1 自动触发（post-merge hook，可选）
-
-想让 pull 后**自动**跑一遍，在仓库里装 post-merge hook（每个 clone 一次）：
-
-```bash
-cd C:\M1Work\Public
-cat > .git/hooks/post-merge <<'EOF'
-#!/bin/sh
-"C:/Users/cent/AppData/Local/NumDesTools/Scanner/NumDesTools.Scanner.exe" --auto-resolve --quiet
-EOF
-```
-
-`--quiet` 模式：能自动解的全部解决并 add；有真冲突的不弹窗（pull 是后台动作，
-弹窗会打断），只把文件名列出来提醒你人工处理。
-
-### 1.2 验证
-
-```bash
-git status --short   # UU = 冲突待处理（真冲突或还没跑 auto-resolve）
-Scanner.exe --merge-driver-status
+git status --short
 ```
 
 ---
@@ -316,6 +276,5 @@ git config merge.strategy recursive   # git 2.54 ort 不调 binary driver，必�
 
 - driver 路径**必须正斜杠**（`C:/Users/...`），反斜杠会被 POSIX shell 吃掉导致静默失效
 - 未装 Scanner 的同事 pull 不受影响（git 静默回退 binary 冲突，行为同现状）
-- 兼容性说明：driver 的自动解决与 `--auto-resolve` 同一套三方语义，两边可共存
-  （driver 拦下可解的；剩余真冲突走 §2 人工流程）
+- 手动 `--auto-resolve` 与 merge driver 使用同一套三方语义；两者都不依赖 `post-merge` hook。
 
