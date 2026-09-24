@@ -93,7 +93,7 @@ public class CellConflict : INotifyPropertyChanged
         }
     }
 
-    /// <summary>回退可疑：对侧把值改回了 base 原值（本次合并被静默单边采纳前的形态）</summary>
+    /// <summary>合入侧历史证实该格曾偏离 base 后回到 base；需人工选边，不能自动写回。</summary>
     private bool _isRevertSuspect;
     public bool IsRevertSuspect
     {
@@ -362,43 +362,39 @@ public record SheetDiff(string SheetName, List<RowConflict> Rows)
     }
 }
 
-/// <summary>sheet 级增删形态（三方对比）</summary>
+/// <summary>三方比较得到的整张配置表变化。</summary>
 public enum SheetChangeKind
 {
-    /// <summary>我方新增（base/theirs 没有）</summary>
     AddedByOurs,
-    /// <summary>对方新增（base/ours 没有）</summary>
     AddedByTheirs,
-    /// <summary>我方删除但对方仍在改（真冲突：删 vs 改）</summary>
     RemovedByOurs,
-    /// <summary>对方删除但我方仍在改（真冲突：删 vs 改）</summary>
     RemovedByTheirs,
-    /// <summary>双方都删（无事，不进列表）</summary>
-    RemovedByBoth,
+    BothAddedDifferently,
 }
 
-/// <summary>sheet 级增删条目；Confirmed = 用户已确认执行</summary>
+public enum SheetDecision
+{
+    Unresolved,
+    KeepOurs,
+    KeepTheirs,
+    Delete,
+}
+
+/// <summary>一个 sheet 的最终去留；未决时不允许写回或 git add。</summary>
 public sealed class SheetChange : INotifyPropertyChanged
 {
     public string SheetName { get; init; } = string.Empty;
     public SheetChangeKind Kind { get; init; }
+    public string Reason { get; init; } = string.Empty;
 
-    private bool _confirmed;
-    public bool Confirmed
+    private SheetDecision _decision;
+    public SheetDecision Decision
     {
-        get => _confirmed;
-        set { _confirmed = value; OnPropertyChanged(); }
+        get => _decision;
+        set { _decision = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Decision))); }
     }
 
-    /// <summary>默认动作文本（供 UI 展示）</summary>
-    public string DefaultAction => Kind switch
-    {
-        SheetChangeKind.AddedByOurs => "保留我方新增",
-        SheetChangeKind.AddedByTheirs => "并入对方新增",
-        SheetChangeKind.RemovedByOurs => "执行我方删除",
-        SheetChangeKind.RemovedByTheirs => "执行对方删除",
-        _ => "",
-    };
+    public bool IsResolved => Decision != SheetDecision.Unresolved;
 
     public string KindText => Kind switch
     {
@@ -406,18 +402,19 @@ public sealed class SheetChange : INotifyPropertyChanged
         SheetChangeKind.AddedByTheirs => "对方新增",
         SheetChangeKind.RemovedByOurs => "我方删除",
         SheetChangeKind.RemovedByTheirs => "对方删除",
-        _ => "",
+        SheetChangeKind.BothAddedDifferently => "两边同名新增且内容不同",
+        _ => "未知变化",
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
 public record FileDiff(string OursPath, string TheirsPath, List<SheetDiff> Sheets)
 {
-    /// <summary>sheet 级增删条目（默认动作按 Kind 预填 Confirmed）</summary>
     public List<SheetChange> SheetChanges { get; init; } = [];
+    public bool HasChanges => TotalConflictRows > 0 || SheetChanges.Count > 0;
+    public bool HasUnresolved => Sheets.Any(s => s.Rows.Any(r => r.DiffType != RowDiffType.Same && !r.IsResolved))
+        || SheetChanges.Any(s => !s.IsResolved);
     public int TotalConflictRows =>
         Sheets.Sum(s => s.Rows.Count(r => r.DiffType != RowDiffType.Same));
     public int TotalConflictCells => Sheets.Sum(s => s.Rows.Sum(r => r.Cells.Count));

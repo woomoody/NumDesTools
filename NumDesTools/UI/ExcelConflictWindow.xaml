@@ -514,7 +514,10 @@
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="DetailPanel" Margin="4"/>
+                        <StackPanel Margin="4">
+                            <StackPanel x:Name="SheetDecisionPanel" Visibility="Collapsed"/>
+                            <StackPanel x:Name="DetailPanel"/>
+                        </StackPanel>
                     </ScrollViewer>
                 </Grid>
             </Grid>

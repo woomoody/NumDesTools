@@ -17,6 +17,7 @@ public record FileDiffDto
     public string? OursLabel { get; init; }
     public string? TheirsLabel { get; init; }
     public List<SheetDiffDto> Sheets { get; init; } = [];
+    public List<SheetChangeDto> SheetChanges { get; init; } = [];
 
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
@@ -30,6 +31,14 @@ public record FileDiffDto
 
     public static FileDiffDto? FromJson(string json) =>
         JsonSerializer.Deserialize<FileDiffDto>(json, s_jsonOptions);
+}
+
+public record SheetChangeDto
+{
+    public required string SheetName { get; init; }
+    public SheetChangeKind Kind { get; init; }
+    public SheetDecision Decision { get; init; }
+    public string Reason { get; init; } = string.Empty;
 }
 
 public record SheetDiffDto
@@ -65,6 +74,8 @@ public record CellConflictDto
     public string? TheirsValue { get; init; }
     public ConflictChoice Choice { get; init; }
     public bool IsExplicit { get; init; }
+    public bool IsRevertSuspect { get; init; }
+    public string? BaseValue { get; init; }
 }
 
 /// <summary>Rust TUI 回传的用户选择（只传变化量，不回传完整 FileDiff）。</summary>
@@ -72,6 +83,13 @@ public record SelectionResultDto
 {
     public bool Confirmed { get; init; }
     public List<SelectionDto> Selections { get; init; } = [];
+    public List<SheetSelectionDto> SheetSelections { get; init; } = [];
+}
+
+public record SheetSelectionDto
+{
+    public required string SheetName { get; init; }
+    public SheetDecision Decision { get; init; }
 }
 
 public record SelectionDto

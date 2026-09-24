@@ -1,4 +1,5 @@
 using OfficeOpenXml;
+using LibGit2Sharp;
 using NumDesTools.ConflictResolver;
 using NumDesTools.Scanner;
 
@@ -59,7 +60,8 @@ public static class XlsxMergeDriver
 
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
 
-        var result = Resolve(ancestorPath, oursPath, theirsPath);
+        var gitRoot = Repository.Discover(Environment.CurrentDirectory);
+        var result = Resolve(ancestorPath, oursPath, theirsPath, repoPath, gitRoot);
 
         foreach (var w in result.Warnings)
             Console.WriteLine($"[merge-driver] warn: {w}");
@@ -97,13 +99,18 @@ public static class XlsxMergeDriver
     /// 三方自动解决：全文件可解 → 写回 oursPath 并 Success=true；
     /// 存在双改格 → 不动任何文件，Conflicts 带明细，Success=false（git 保留 UU）。
     /// </summary>
-    public static MergeResult Resolve(string ancestorPath, string oursPath, string theirsPath)
+    public static MergeResult Resolve(string ancestorPath, string oursPath, string theirsPath,
+        string? logicalPath = null, string? gitRoot = null,
+        string? theirsRevision = null, string? ancestorRevision = null)
     {
         var result = new MergeResult();
 
-        // 三方语义比较（与插件同一套 Differ：$ 文件全 Sheet、非 $ 只 Sheet1、
-        // MiniExcel 读取不过滤 # 列——保证 #备注 等注释列随行写回）
-        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, ancestorPath);
+        // %A 是 Git 的无语义临时名；结构判断必须使用 %P 里的原始配置表名。
+        using var history = gitRoot == null || logicalPath == null ? null
+            : TheirsRevertHistory.TryCreate(gitRoot, logicalPath, theirsRevision, ancestorRevision);
+        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, ancestorPath,
+            logicalFileName: logicalPath == null ? null : Path.GetFileName(logicalPath));
+        history?.FlagReverts(diff);
 
         foreach (var sheet in diff.Sheets)
         {
@@ -125,6 +132,12 @@ public static class XlsxMergeDriver
                         );
                 }
             }
+        }
+
+        foreach (var sheetChange in diff.SheetChanges.Where(s => !s.IsResolved))
+        {
+            result.ManualRows++;
+            result.Conflicts.Add($"sheet {sheetChange.SheetName}: {sheetChange.Reason}");
         }
 
         if (result.ManualRows > 0)

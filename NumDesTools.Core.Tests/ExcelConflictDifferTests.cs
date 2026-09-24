@@ -145,42 +145,97 @@ public class ExcelConflictDifferTests : IDisposable
 
     // ── 三方预选 ──────────────────────────────────────────────────────────────
 
-    [Fact]
-    public void Diff_WithBase_TheirsRevertedToBase_NotPreselected()
+    [Theory]
+    [InlineData("A 改了", "原值", ConflictChoice.Ours)]
+    [InlineData("原值", "B 改了", ConflictChoice.Theirs)]
+    public void Diff_WithBase_OrdinaryOneSidedChange_AutoSelectsChangedSide(
+        string oursValue, string theirsValue, ConflictChoice expected)
     {
-        // base = "原值"，ours = "A 改了"，theirs = "原值"（改回了原值）
-        // → 回退可疑形态：不预选，标 IsRevertSuspect，人工确认（防止对侧意图被静默吞掉）
+        var basePath = MakeXlsx(("1001", "原值"));
+        var ours = MakeXlsx(("1001", oursValue));
+        var theirs = MakeXlsx(("1001", theirsValue));
+
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: true);
+        var cell = diff.Sheets.Single().Rows.Single(r => r.DiffType == RowDiffType.Modified).Cells.Single();
+
+        Assert.True(cell.IsExplicit);
+        Assert.False(cell.IsRevertSuspect);
+        Assert.Equal(expected, cell.Choice);
+        Assert.False(diff.HasUnresolved);
+    }
+
+    [Fact]
+    public void Diff_WithBase_OrdinaryOneSidedChange_AutoSelectsInBatchMode()
+    {
         var basePath = MakeXlsx(("1001", "原值"));
         var ours = MakeXlsx(("1001", "A 改了"));
         var theirs = MakeXlsx(("1001", "原值"));
 
-        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: true);
-        var sheet = diff.Sheets.Single();
-        var row = sheet.Rows.Single(r => r.DiffType == RowDiffType.Modified);
-        var cell = row.Cells.Single();
-
-        Assert.False(cell.IsExplicit, "回退可疑形态不应自动预选");
-        Assert.True(cell.IsRevertSuspect, "应标记为回退可疑");
-        Assert.Equal(ConflictChoice.Ours, cell.Choice);
-        Assert.Equal("原值", cell.BaseValue);
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: false);
+        Assert.True(diff.Sheets.Single().Rows.Single(r => r.DiffType == RowDiffType.Modified).Cells.Single().IsExplicit);
+        Assert.False(diff.HasUnresolved);
     }
 
     [Fact]
-    public void Diff_WithBase_TheirsSideChange_StillPreselected()
+    public void Diff_ItemBuildConsumeData_WithoutHistory_IsOrdinarySingleSideChange()
     {
-        // base = "原值"，ours = "原值"，theirs = "B 改了" → 对侧真实单边改动，仍预选 Theirs
+        var basePath = MakeXlsx(("7641014775", "[2,10]"));
+        var ours = MakeXlsx(("7641014775", "[2,20]"));
+        var theirs = MakeXlsx(("7641014775", "[2,10]"));
+        foreach (var path in new[] { basePath, ours, theirs })
+        {
+            using var pkg = new ExcelPackage(new FileInfo(path));
+            pkg.Workbook.Worksheets["Sheet1"].Cells[2, 3].Value = "consumeData";
+            pkg.Save();
+        }
+
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath,
+            logicalFileName: "ItemBuild.xlsx");
+        var cell = diff.Sheets.Single().Rows.Single(r => r.DiffType == RowDiffType.Modified).Cells.Single();
+
+        Assert.Equal(ConflictChoice.Ours, cell.Choice);
+        Assert.False(cell.IsRevertSuspect);
+        Assert.True(cell.IsExplicit);
+        Assert.False(diff.HasUnresolved);
+    }
+
+    [Fact]
+    public void Diff_TheirsReturnedToBaseDuringBranch_RequiresExplicitChoice()
+    {
+        var basePath = MakeXlsx(("7641014775", "[2,10]"));
+        var ours = MakeXlsx(("7641014775", "[2,20]"));
+        var theirs = MakeXlsx(("7641014775", "[2,10]"));
+        var probes = new List<(string sheet, string row, string col, string value)>();
+
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath,
+            theirsHistoryProbe: (sheet, row, col, value) =>
+            {
+                probes.Add((sheet, row, col, value));
+                return true;
+            });
+        var cell = diff.Sheets.Single().Rows.Single(r => r.DiffType == RowDiffType.Modified).Cells.Single();
+
+        Assert.Equal(("Sheet1", "7641014775", "name", "[2,10]"), Assert.Single(probes));
+        Assert.True(cell.IsRevertSuspect);
+        Assert.False(cell.IsExplicit);
+        Assert.Equal(ConflictChoice.Ours, cell.Choice);
+        Assert.True(diff.HasUnresolved);
+    }
+
+    [Fact]
+    public void Diff_OurReturnToBase_DoesNotProbeOurHistory()
+    {
         var basePath = MakeXlsx(("1001", "原值"));
         var ours = MakeXlsx(("1001", "原值"));
-        var theirs = MakeXlsx(("1001", "B 改了"));
-
-        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: true);
-        var sheet = diff.Sheets.Single();
-        var row = sheet.Rows.Single(r => r.DiffType == RowDiffType.Modified);
-        var cell = row.Cells.Single();
-
-        Assert.True(cell.IsExplicit, "对侧真实改动应自动预选");
-        Assert.Equal(ConflictChoice.Theirs, cell.Choice);
+        var theirs = MakeXlsx(("1001", "他方修改"));
+        var called = false;
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath,
+            theirsHistoryProbe: (_, _, _, _) => { called = true; return true; });
+        var cell = diff.Sheets.Single().Rows.Single(r => r.DiffType == RowDiffType.Modified).Cells.Single();
+        Assert.False(called);
+        Assert.True(cell.IsExplicit);
         Assert.False(cell.IsRevertSuspect);
+        Assert.Equal(ConflictChoice.Theirs, cell.Choice);
     }
 
     [Fact]

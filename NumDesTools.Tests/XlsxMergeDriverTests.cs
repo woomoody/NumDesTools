@@ -47,18 +47,146 @@ public sealed class XlsxMergeDriverTests : IDisposable
 
     private string P(string f) => Path.Combine(_dir, f);
 
+    private string MakeSheetVersion(string fileName, string? value)
+    {
+        var path = P(fileName);
+        using var pkg = new ExcelPackage();
+        var keep = pkg.Workbook.Worksheets.Add("Keep");
+        keep.Cells[2, 2].Value = "id";
+        keep.Cells[5, 2].Value = "1";
+        if (value != null)
+        {
+            var sheet = pkg.Workbook.Worksheets.Add("Config");
+            sheet.Cells[2, 2].Value = "id";
+            sheet.Cells[2, 3].Value = "value";
+            sheet.Cells[5, 2].Value = "1001";
+            sheet.Cells[5, 3].Value = value;
+        }
+        pkg.SaveAs(new FileInfo(path));
+        return path;
+    }
+
     [Fact]
-    public void BothSidesEditDifferentCells_AutoResolves()
+    public void GitDriverTempPaths_UseLogicalFilenameForSheetDetection()
+    {
+        var ancestor = MakeSheetVersion("ancestor-temp.xlsx", "original");
+        var ours = MakeSheetVersion("ours-temp.xlsx", null);
+        var theirs = MakeSheetVersion("theirs-temp.xlsx", "modified");
+        var before = File.ReadAllBytes(ours);
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs, "Excels/Tables/$Config.xlsx");
+
+        Assert.False(result.Success);
+        Assert.Equal(before, File.ReadAllBytes(ours));
+    }
+
+    [Fact]
+    public void DeletedSheetWithOtherSideModified_BlocksAutomaticWrite()
+    {
+        var ancestor = MakeSheetVersion("$ancestor.xlsx", "original");
+        var ours = MakeSheetVersion("$ours.xlsx", null);
+        var theirs = MakeSheetVersion("$theirs.xlsx", "modified");
+        var before = File.ReadAllBytes(ours);
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs);
+
+        Assert.False(result.Success);
+        Assert.NotEqual(0, result.ManualRows);
+        Assert.Equal(before, File.ReadAllBytes(ours));
+    }
+
+    [Fact]
+    public void OtherSideDeletesUnmodifiedSheet_AutomaticallyRemovesIt()
+    {
+        var ancestor = MakeSheetVersion("$ancestor2.xlsx", "original");
+        var ours = MakeSheetVersion("$ours2.xlsx", "original");
+        var theirs = MakeSheetVersion("$theirs2.xlsx", null);
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs);
+
+        Assert.True(result.Success, string.Join(" | ", result.Conflicts));
+        using var pkg = new ExcelPackage(new FileInfo(ours));
+        Assert.Null(pkg.Workbook.Worksheets["Config"]);
+    }
+
+    [Fact]
+    public void OnlyTheirNewSheet_IsCopiedWithValues()
+    {
+        var ancestor = MakeSheetVersion("$ancestor-add.xlsx", null);
+        var ours = MakeSheetVersion("$ours-add.xlsx", null);
+        var theirs = MakeSheetVersion("$theirs-add.xlsx", "new value");
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs);
+
+        Assert.True(result.Success, string.Join(" | ", result.Conflicts));
+        using var pkg = new ExcelPackage(new FileInfo(ours));
+        Assert.Equal("new value", pkg.Workbook.Worksheets["Config"]?.Cells[5, 3].Text);
+    }
+
+    [Fact]
+    public void OnlyOurNewSheet_RemainsIntact()
+    {
+        var ancestor = MakeSheetVersion("$ancestor-ours-add.xlsx", null);
+        var ours = MakeSheetVersion("$ours-ours-add.xlsx", "ours new");
+        var theirs = MakeSheetVersion("$theirs-ours-add.xlsx", null);
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs);
+
+        Assert.True(result.Success, string.Join(" | ", result.Conflicts));
+        using var pkg = new ExcelPackage(new FileInfo(ours));
+        Assert.Equal("ours new", pkg.Workbook.Worksheets["Config"]?.Cells[5, 3].Text);
+    }
+
+    [Fact]
+    public void BothSidesAddDifferentSheetsWithSameName_RequiresDecision()
+    {
+        var ancestor = MakeSheetVersion("$ancestor3.xlsx", null);
+        var ours = MakeSheetVersion("$ours3.xlsx", "ours");
+        var theirs = MakeSheetVersion("$theirs3.xlsx", "theirs");
+
+        var result = XlsxMergeDriver.Resolve(ancestor, ours, theirs);
+
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public void DeleteVersusModification_CanExplicitlyKeepTheirSheet()
+    {
+        var ancestor = MakeSheetVersion("$ancestor4.xlsx", "original");
+        var ours = MakeSheetVersion("$ours4.xlsx", null);
+        var theirs = MakeSheetVersion("$theirs4.xlsx", "modified");
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, ancestor, requireManual: true);
+        Assert.False(diff.SheetChanges.Single().IsResolved);
+
+        diff.SheetChanges.Single().Decision = SheetDecision.KeepTheirs;
+        ConflictApplier.Apply(diff, ours, gitAdd: false);
+
+        using var pkg = new ExcelPackage(new FileInfo(ours));
+        Assert.Equal("modified", pkg.Workbook.Worksheets["Config"]?.Cells[5, 3].Text);
+    }
+
+    [Fact]
+    public void UnresolvedSheet_ApplyDoesNotTouchOutput()
+    {
+        var ancestor = MakeSheetVersion("$ancestor5.xlsx", "original");
+        var ours = MakeSheetVersion("$ours5.xlsx", null);
+        var theirs = MakeSheetVersion("$theirs5.xlsx", "modified");
+        var output = P("out5.xlsx");
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, ancestor, requireManual: true);
+
+        Assert.Throws<InvalidOperationException>(() => ConflictApplier.Apply(diff, output, gitAdd: false));
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void DifferentCellsWithBaseButNoHistory_AutoMergesOrdinarySingleSideChanges()
     {
         var anc = MakeXlsx(P("a1.xlsx"), [("1001", "史莱姆", "100"), ("1002", "哥布林", "80")]);
         var ours = MakeXlsx(P("o1.xlsx"), [("1001", "史莱姆王", "100"), ("1002", "哥布林", "80")]);
         var theirs = MakeXlsx(P("t1.xlsx"), [("1001", "史莱姆", "150"), ("1002", "哥布林", "80")]);
-
         var result = XlsxMergeDriver.Resolve(anc, ours, theirs);
 
-        Assert.True(result.Success, string.Join("|", result.Conflicts));
-        var merged = ExcelConflictDiffer.Diff(ours, theirs, anc);
-        // ours 文件写回后 = ours 内容(ours 的改动保留)+theirs 改动采纳,用读回验证:
+        Assert.True(result.Success, string.Join(" | ", result.Conflicts));
         var rows = ExcelReaderNoCache(ours);
         Assert.Equal("史莱姆王", rows[("1001", "name")]);
         Assert.Equal("150", rows[("1001", "hp")]);

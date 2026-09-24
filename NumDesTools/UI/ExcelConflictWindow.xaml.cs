@@ -64,7 +64,7 @@ public partial class ExcelConflictWindow : FluentWindow
         };
         BuildSheetTabs();
         UpdateStats();
-        ApplyButton.IsEnabled = diff.TotalConflictRows > 0;
+        ApplyButton.IsEnabled = diff.HasChanges;
 
         // 拖拽多选 + 单行切换选中
         ConflictList.PreviewMouseLeftButtonDown += ConflictList_DragStart;
@@ -185,7 +185,7 @@ public partial class ExcelConflictWindow : FluentWindow
             {
                 Header = $"{tag} {sc.SheetName}",
                 Tag = $"__sheetchange__{sc.SheetName}",
-                Foreground = sc.Confirmed
+                Foreground = sc.IsResolved
                     ? SemanticBrush("#88FFA8", "#2A8A4A")
                     : SemanticBrush("#FF9A50", "#B05A00"),
             };
@@ -210,13 +210,44 @@ public partial class ExcelConflictWindow : FluentWindow
             var sc = _diff.SheetChanges.FirstOrDefault(x => x.SheetName == realName);
             DetailHint.Text = sc == null
                 ? ""
-                : $"Sheet 级变更：{sc.KindText}「{sc.SheetName}」。" +
-                  (sc.Confirmed
-                      ? "已确认执行（应用时生效）。"
-                      : "尚未确认——应用时将跳过此项。联系开发或在配置中处理。");
+                : $"Sheet 级变更：{sc.KindText}「{sc.SheetName}」。{sc.Reason}；" +
+                  (sc.IsResolved
+                      ? $"当前决定：{sc.Decision}。"
+                      : "尚未选择保留哪一侧或删除，不能应用。请在下方明确选择。");
             ConflictList.ItemsSource = new ObservableCollection<RowConflict>();
+            SheetDecisionPanel.Children.Clear();
+            if (sc != null)
+            {
+                SheetDecisionPanel.Visibility = Visibility.Visible;
+                foreach (var (label, decision) in new[]
+                    {
+                        ("保留我的整张 Sheet", SheetDecision.KeepOurs),
+                        ("保留他的整张 Sheet", SheetDecision.KeepTheirs),
+                        ("删除整张 Sheet", SheetDecision.Delete),
+                    })
+                {
+                    var sourceHasSheet = decision switch
+                    {
+                        SheetDecision.KeepOurs => sc.Kind != SheetChangeKind.RemovedByOurs
+                            && sc.Kind != SheetChangeKind.AddedByTheirs,
+                        SheetDecision.KeepTheirs => sc.Kind != SheetChangeKind.RemovedByTheirs
+                            && sc.Kind != SheetChangeKind.AddedByOurs,
+                        _ => true,
+                    };
+                    if (!sourceHasSheet) continue;
+                    var button = new Button { Content = label, Margin = new Thickness(4) };
+                    button.Click += (_, _) =>
+                    {
+                        sc.Decision = decision;
+                        DetailHint.Text = $"Sheet「{sc.SheetName}」已选择：{label}。";
+                        tab.Foreground = SemanticBrush("#88FFA8", "#2A8A4A");
+                    };
+                    SheetDecisionPanel.Children.Add(button);
+                }
+            }
             return;
         }
+        SheetDecisionPanel.Visibility = Visibility.Collapsed;
 
         if (!_sheetRows.TryGetValue(sheetName, out var allRows))
             return;
@@ -886,6 +917,16 @@ public partial class ExcelConflictWindow : FluentWindow
 
         foreach (var cell in items)
         {
+            if (cell.IsRevertSuspect)
+            {
+                DetailPanel.Children.Add(new TextBlock
+                {
+                    Text = $"⚠ 合入侧曾把此格改离 base={cell.BaseDisplay}，当前又回到 base；参考采纳{(cell.Choice == ConflictChoice.Ours ? "我的" : "他的")}（仅参考，须明确选边）。",
+                    Foreground = SemanticBrush("#FF9A50", "#B05A00"),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(4, 4, 4, 2),
+                });
+            }
             var border = new Border
             {
                 Margin = new Thickness(0, 2, 0, 2),
@@ -1774,26 +1815,27 @@ public partial class ExcelConflictWindow : FluentWindow
 
         if (unresolved.Count > 0)
         {
-            var names = unresolved
-                .Take(5)
-                .Select(r =>
-                    string.IsNullOrEmpty(r.DisplayName) ? r.RowKey : $"{r.RowKey} {r.DisplayName}"
-                );
-            var preview = string.Join("\n  ", names);
-            var more = unresolved.Count > 5 ? $"\n  …共 {unresolved.Count} 行" : string.Empty;
-
-            var result = MessageBox.Show(
-                $"以下 {unresolved.Count} 行尚未做出版本选择：\n  {preview}{more}\n\n确定要继续写回吗？（未选择的行将保留[我的]版本）",
+            var names = unresolved.Take(5).Select(r => r.RowKey);
+            MessageBox.Show(
+                $"还有 {unresolved.Count} 行未选择版本：{string.Join("、", names)}。请逐行确认后应用。",
                 "存在未处理冲突",
-                MessageBoxButton.OKCancel,
+                MessageBoxButton.OK,
                 MessageBoxImage.Warning
             );
-            if (result != MessageBoxResult.OK)
-            {
-                // 跳转到第一个未处理行
-                ScrollToRow(unresolved[0]);
-                return;
-            }
+            ScrollToRow(unresolved[0]);
+            return;
+        }
+
+        var pendingSheets = _diff.SheetChanges.Where(sc => !sc.IsResolved).ToList();
+        if (pendingSheets.Count > 0)
+        {
+            MessageBox.Show(
+                $"还有 {pendingSheets.Count} 张配置 Sheet 未决定：{string.Join("、", pendingSheets.Select(s => s.SheetName))}。请在对应标签明确选择保留哪边或删除。",
+                "存在未处理 Sheet 冲突",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning
+            );
+            return;
         }
 
         try
@@ -1811,36 +1853,6 @@ public partial class ExcelConflictWindow : FluentWindow
                 if (dlg.ShowDialog() != true)
                     return;
                 savePath = dlg.FileName;
-            }
-
-            // sheet 级变更确认：存在未确认的删改冲突(RemovedByX)时强制用户表态
-            var pendingSheetChanges = _diff.SheetChanges
-                .Where(sc => !sc.Confirmed)
-                .ToList();
-            if (pendingSheetChanges.Count > 0)
-            {
-                var lines = string.Join(
-                    "\n",
-                    pendingSheetChanges.Select(sc =>
-                        $"• [{sc.KindText}] {sc.SheetName}"));
-                var res = MessageBox.Show(
-                    $"存在未确认的 sheet 级变更（未确认 = 应用时跳过，维持我方现状）：\n\n{lines}\n\n" +
-                    "是 = 全部按默认动作执行\n" +
-                    "否 = 全部维持现状（跳过）\n" +
-                    "取消 = 返回窗口逐项处理",
-                    "sheet 级变更确认",
-                    MessageBoxButton.YesNoCancel,
-                    MessageBoxImage.Warning);
-                if (res == MessageBoxResult.Yes)
-                {
-                    foreach (var sc in pendingSheetChanges)
-                        sc.Confirmed = true;
-                }
-                else if (res == MessageBoxResult.Cancel)
-                {
-                    return;
-                }
-                // No：保持未确认 → Applier 跳过
             }
 
             ConflictApplier.Apply(_diff, savePath, _autoGitAdd);

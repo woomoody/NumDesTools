@@ -9,7 +9,10 @@ use std::path::PathBuf;
 fn main() -> io::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let diff_path = args.first().map(PathBuf::from).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "用法: conflict-tui <diff.json>")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "用法: conflict-tui <diff.json>",
+        )
     })?;
 
     let diff_json = fs::read_to_string(&diff_path)?;

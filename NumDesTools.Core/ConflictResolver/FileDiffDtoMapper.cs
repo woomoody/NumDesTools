@@ -15,6 +15,10 @@ public static class FileDiffDtoMapper
             OursLabel = oursLabel,
             TheirsLabel = theirsLabel,
             Sheets = diff.Sheets.Select(ToDto).ToList(),
+            SheetChanges = diff.SheetChanges.Select(s => new SheetChangeDto
+            {
+                SheetName = s.SheetName, Kind = s.Kind, Decision = s.Decision, Reason = s.Reason,
+            }).ToList(),
         };
 
     private static SheetDiffDto ToDto(SheetDiff sheet) =>
@@ -56,6 +60,8 @@ public static class FileDiffDtoMapper
             TheirsValue = cell.TheirsValue?.ToString(),
             Choice = cell.Choice,
             IsExplicit = cell.IsExplicit,
+            IsRevertSuspect = cell.IsRevertSuspect,
+            BaseValue = cell.BaseValue,
         };
 
     /// <summary>把 Rust TUI 回传的 selections 合并到原 FileDiff（只更新 Choice/IsExplicit，保留对象图）。</summary>
@@ -63,6 +69,13 @@ public static class FileDiffDtoMapper
     {
         if (!result.Confirmed)
             return;
+
+        foreach (var sel in result.SheetSelections)
+        {
+            var sheet = diff.SheetChanges.FirstOrDefault(s => s.SheetName == sel.SheetName);
+            if (sheet != null && sel.Decision != SheetDecision.Unresolved)
+                sheet.Decision = sel.Decision;
+        }
 
         foreach (var sel in result.Selections)
         {

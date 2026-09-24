@@ -71,13 +71,7 @@ internal static class ConflictGui
             );
             win.Closed += (_, _) =>
             {
-                // 无差异或所有冲突行已解决则视为成功
-                bool allResolved =
-                    diff.TotalConflictRows == 0
-                    || diff.Sheets.All(s =>
-                        s.Rows.Where(r => r.DiffType != RowDiffType.Same).All(r => r.IsResolved)
-                    );
-                exitCode = allResolved ? 0 : 3;
+                exitCode = win.DialogResult == true && !diff.HasUnresolved ? 0 : 3;
                 System.Windows.Application.Current?.Shutdown();
             };
             win.ShowDialog();

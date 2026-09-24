@@ -43,13 +43,15 @@ public static class ExcelConflictDiffer
     }
 
     /// <param name="basePath">merge-base 版本的 xlsx 路径，有值时对 Modified 行做三方预选</param>
-    public static FileDiff Diff(string oursPath, string theirsPath, string? basePath = null, bool requireManual = false)
+    public static FileDiff Diff(string oursPath, string theirsPath, string? basePath = null,
+        bool requireManual = false, string? logicalFileName = null,
+        Func<string, string, string, string, bool>? theirsHistoryProbe = null)
     {
         var safeOurs = EnsureXmlNamespace(oursPath);
         var safeTheirs = EnsureXmlNamespace(theirsPath);
         var safeBase = basePath != null ? EnsureXmlNamespace(basePath) : null;
 
-        var fileName = Path.GetFileName(oursPath);
+        var fileName = logicalFileName ?? Path.GetFileName(oursPath);
 
         // 三方 sheet 名单（并集）：用于检测 sheet 级增删
         List<string> oursAllSheets;
@@ -84,45 +86,59 @@ public static class ExcelConflictDiffer
             baseAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
         }
 
-        // sheet 级增删检测（三方并集中不在 ours 名单里的，以及 ours 名单外的新增）
+        // Sheet 结构只对实际配置表比较；非 $ 表维持原来的 Sheet1 约定。
+        // 没有共同祖先时不能判断 sheet 是新增还是删除：保持原有逐行比较语义。
+        var relevant = safeBase == null
+            ? new List<string>()
+            : fileName.Contains('$')
+                ? oursAllSheets.Concat(theirsAllSheets).Concat(baseAllSheets).Distinct().ToList()
+                : new List<string> { oursAllSheets.FirstOrDefault(s => s == "Sheet1")
+                    ?? baseAllSheets.FirstOrDefault(s => s == "Sheet1")
+                    ?? theirsAllSheets.FirstOrDefault(s => s == "Sheet1")
+                    ?? oursAllSheets.FirstOrDefault() ?? "Sheet1" };
         var sheetChanges = new List<SheetChange>();
-        foreach (var s in oursAllSheets.Concat(theirsAllSheets).Distinct())
+        foreach (var s in relevant)
         {
             var inOurs = oursAllSheets.Contains(s);
             var inTheirs = theirsAllSheets.Contains(s);
             var inBase = baseAllSheets.Contains(s);
+            if (!inOurs && !inTheirs)
+                continue;
 
-            if (inOurs && !inTheirs && !inBase)
+            SheetChange? change = null;
+            if (!inBase && inOurs && !inTheirs)
+                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByOurs,
+                    Decision = SheetDecision.KeepOurs, Reason = "我方单边新增" };
+            else if (!inBase && !inOurs && inTheirs)
+                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByTheirs,
+                    Decision = SheetDecision.KeepTheirs, Reason = "对方单边新增" };
+            else if (!inBase && inOurs && inTheirs)
             {
-                // 我方新增（base/theirs 没有）：默认保留
-                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByOurs, Confirmed = true });
+                // 两边同名新增不能单靠 sheet 名称判定相同内容。
+                if (!SheetContentEquals(safeOurs, safeTheirs, s))
+                    change = new SheetChange { SheetName = s, Kind = SheetChangeKind.BothAddedDifferently,
+                        Decision = SheetDecision.Unresolved, Reason = "两边新增同名配置，内容不同" };
             }
-            else if (!inOurs && inTheirs && !inBase)
+            else if (inBase && !inOurs && inTheirs)
             {
-                // 对方新增：默认并入
-                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByTheirs, Confirmed = true });
+                var theirsChanged = !SheetContentEquals(safeBase!, safeTheirs, s);
+                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByOurs,
+                    Decision = theirsChanged ? SheetDecision.Unresolved : SheetDecision.Delete,
+                    Reason = theirsChanged ? "我方删除、对方修改：需要人工决定" : "我方单边删除" };
             }
-            else if (!inOurs && inTheirs && inBase)
+            else if (inBase && inOurs && !inTheirs)
             {
-                // 我方删除但对方在改：真冲突，默认不确认（人工决定删还是保留对方版）
-                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByOurs, Confirmed = false });
+                var oursChanged = !SheetContentEquals(safeBase!, safeOurs, s);
+                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByTheirs,
+                    Decision = oursChanged ? SheetDecision.Unresolved : SheetDecision.Delete,
+                    Reason = oursChanged ? "对方删除、我方修改：需要人工决定" : "对方单边删除" };
             }
-            else if (inOurs && !inTheirs && inBase)
-            {
-                // 对方删除但我方在改：真冲突，默认不确认
-                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByTheirs, Confirmed = false });
-            }
-            // 双方都删（!inOurs && !inTheirs && inBase）：无事，不进列表
+            if (change != null)
+                sheetChanges.Add(change);
         }
 
-        // 对方新增且我方没有的 sheet：并入三方对比名单（否则它的行变化不可见）
-        foreach (var s in sheetChanges
-                     .Where(c => c.Kind == SheetChangeKind.AddedByTheirs)
-                     .Select(c => c.SheetName))
-        {
-            if (!sheetNames.Contains(s))
-                sheetNames.Add(s);
-        }
+        // 整表增删在 Applier 单独处理，不将它的行假装成普通行冲突。
+        sheetNames = sheetNames.Where(s => sheetChanges.All(c => c.SheetName != s)).ToList();
 
         SheetBundle oursBundle = new() { Sheets = new() };
         SheetBundle theirsBundle = new() { Sheets = new() };
@@ -153,7 +169,8 @@ public static class ExcelConflictDiffer
                 : new SheetData();
             SheetData? baseData =
                 safeBase != null && baseBundle.Sheets.TryGetValue(sheet, out var bd) ? bd : null;
-            sheetDiffs.Add(DiffSheets(requireManual, sheet, oursData, theirsData, baseData));
+            sheetDiffs.Add(DiffSheets(requireManual, sheet, oursData, theirsData, baseData,
+                theirsHistoryProbe));
         }
 
         if (safeOurs != oursPath)
@@ -164,6 +181,22 @@ public static class ExcelConflictDiffer
             TryDelete(safeBase);
 
         return new FileDiff(oursPath, theirsPath, sheetDiffs) { SheetChanges = sheetChanges };
+    }
+
+    private static bool SheetContentEquals(string leftPath, string rightPath, string sheetName)
+    {
+        var left = ReadAllSheets(leftPath, [sheetName], readMeta: true).Sheets[sheetName];
+        var right = ReadAllSheets(rightPath, [sheetName], readMeta: true).Sheets[sheetName];
+        if (!left.Columns.SequenceEqual(right.Columns, StringComparer.Ordinal)
+            || !(left.TypeRow ?? new()).OrderBy(x => x.Key).SequenceEqual(
+                (right.TypeRow ?? new()).OrderBy(x => x.Key))
+            || !(left.LabelRow ?? new()).OrderBy(x => x.Key).SequenceEqual(
+                (right.LabelRow ?? new()).OrderBy(x => x.Key)))
+            return false;
+        if (left.Rows.Count != right.Rows.Count)
+            return false;
+        return left.Rows.Zip(right.Rows).All(pair =>
+            pair.First.SequenceEqual(pair.Second, StringComparer.Ordinal));
     }
 
     // ── 数据结构 ──────────────────────────────────────────────────────────────
@@ -360,7 +393,8 @@ public static class ExcelConflictDiffer
         string sheetName,
         SheetData ours,
         SheetData theirs,
-        SheetData? baseData
+        SheetData? baseData,
+        Func<string, string, string, string, bool>? theirsHistoryProbe
     )
     {
         var oursColumns = ours.Columns ?? [];
@@ -446,7 +480,10 @@ public static class ExcelConflictDiffer
                         theirsColIdxMap,
                         baseColIdxMap,
                         allCols,
-                        requireManual
+                        requireManual,
+                        sheetName,
+                        key,
+                        theirsHistoryProbe
                     );
 
                     rows.Add(
@@ -562,7 +599,10 @@ public static class ExcelConflictDiffer
         int[] theirsColIdxMap,
         int[] baseColIdxMap,
         List<string> allCols,
-        bool requireManual = false
+        bool requireManual,
+        string sheetName,
+        string rowKey,
+        Func<string, string, string, string, bool>? theirsHistoryProbe
     )
     {
         if (baseRow == null)
@@ -589,16 +629,14 @@ public static class ExcelConflictDiffer
             bool oursChanged = !string.Equals(oursVal, baseVal, StringComparison.Ordinal);
             bool theirsChanged = !string.Equals(theirsVal, baseVal, StringComparison.Ordinal);
 
-            // 回退可疑形态：本侧改了、对侧"没改"，但对侧的当前值等于 base——
-            // 说明对侧可能改过又改回（如减半后回到原值），单边静默采纳会吞掉对侧意图。
-            // 交互窗口(requireManual=true)：不预选，强制人工确认；
-            // 批量场景(driver/auto-resolve)：保持单边采纳但打标记，由 check-merge 事后审计兜底。
-            if (oursChanged && !theirsChanged && !string.IsNullOrEmpty(theirsVal))
+            // 合并方向是 theirs → ours。正常单边修改直接采纳改动侧；
+            // 仅当对侧实际历史证明“曾变更又回到 base”时暂停，避免 ItemBuild 式意图吞没。
+            if (oursChanged && !theirsChanged)
             {
                 cell.Choice = ConflictChoice.Ours;
-                cell.IsRevertSuspect = true;
                 cell.BaseValue = baseVal;
-                cell.IsExplicit = !requireManual;
+                cell.IsRevertSuspect = theirsHistoryProbe?.Invoke(sheetName, rowKey, cell.ColName, baseVal) == true;
+                cell.IsExplicit = !cell.IsRevertSuspect;
             }
             else if (theirsChanged && !oursChanged)
             {

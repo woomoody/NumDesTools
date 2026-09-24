@@ -64,6 +64,30 @@ public class FileDiffDtoTests
     }
 
     [Fact]
+    public void UncertainCellAndSheet_AreSerializedForTerminalReview()
+    {
+        var cell = new CellConflict
+        {
+            ColName = "consumeData", OursValue = "[2,20]", TheirsValue = "[2,10]",
+            BaseValue = "[2,10]", IsRevertSuspect = true,
+        };
+        var row = new RowConflict { SheetName = "Data", RowKey = "4775", DiffType = RowDiffType.Modified };
+        row.Cells.Add(cell);
+        var diff = new FileDiff("ours", "theirs", [new SheetDiff("Data", [row])])
+        {
+            SheetChanges = [new SheetChange { SheetName = "Extra", Kind = SheetChangeKind.RemovedByOurs,
+                Reason = "删除对修改", Decision = SheetDecision.Unresolved }],
+        };
+
+        var dto = FileDiffDto.FromJson(diff.ToDto().ToJson());
+
+        Assert.NotNull(dto);
+        Assert.True(dto.Sheets.Single().Rows.Single().Cells.Single().IsRevertSuspect);
+        Assert.Equal("[2,10]", dto.Sheets.Single().Rows.Single().Cells.Single().BaseValue);
+        Assert.Equal(SheetDecision.Unresolved, dto.SheetChanges.Single().Decision);
+    }
+
+    [Fact]
     public void FileDiffDto_JsonUsesCamelCase()
     {
         var dto = new FileDiffDto { OursPath = "a", TheirsPath = "b" };
@@ -99,6 +123,24 @@ public class FileDiffDtoTests
         Assert.Equal(2, result.Selections.Count);
         Assert.Equal(ConflictChoice.Theirs, result.Selections[0].Choice);
         Assert.Null(result.Selections[1].ColName);
+    }
+
+    [Fact]
+    public void SheetDecisionFromTerminal_IsAppliedExplicitly()
+    {
+        var diff = new FileDiff("ours", "theirs", [])
+        {
+            SheetChanges = [new SheetChange { SheetName = "Data", Kind = SheetChangeKind.RemovedByOurs,
+                Decision = SheetDecision.Unresolved }],
+        };
+        diff.ApplySelections(new SelectionResultDto
+        {
+            Confirmed = true,
+            SheetSelections = [new SheetSelectionDto { SheetName = "Data", Decision = SheetDecision.KeepTheirs }],
+        });
+
+        Assert.Equal(SheetDecision.KeepTheirs, diff.SheetChanges.Single().Decision);
+        Assert.False(diff.HasUnresolved);
     }
 
     [Fact]

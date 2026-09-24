@@ -632,8 +632,11 @@ public static class ExcelConflictEntry
                         }
                     }
 
-                    // Diff 阶段（MiniExcel 读取，CPU 密集，可安全并行）
-                    var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, resolvedBase, requireManual: false);
+                    // 同一仓库内已确认的 theirs 历史才影响自动选边；无法定位历史时维持普通三方规则。
+                    using var history = TheirsRevertHistory.TryCreate(gitRoot, relPath);
+                    var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, resolvedBase,
+                        requireManual: false, logicalFileName: fileName);
+                    history?.FlagReverts(diff);
                     diffResults[relPath] = diff;
                 }
                 catch (Exception ex)
@@ -643,8 +646,7 @@ public static class ExcelConflictEntry
                 }
                 finally
                 {
-                    // theirs/base 读完即可删；ours 留到 Phase 2 Apply 之后再删
-                    TryDelete(theirsPath);
+                    // Apply 复制对侧新增的整张 sheet 时仍需 theirs 文件，留到 Phase 2。
                     TryDelete(basePath);
                     System.Threading.Interlocked.Increment(ref parallelDone);
                     progress?.Report((parallelDone, conflictFiles.Count, relPath));
@@ -674,13 +676,11 @@ public static class ExcelConflictEntry
                 continue;
             }
 
-            bool allResolved = diff.Sheets.All(s =>
-                s.Rows.Where(r => r.DiffType == RowDiffType.Modified).All(r => r.IsResolved)
-            );
-
-            if (!allResolved)
+            if (diff.HasUnresolved)
             {
                 manual.Add(relPath);
+                TryDelete(diff.OursPath);
+                TryDelete(diff.TheirsPath);
                 done++;
                 continue;
             }
@@ -701,8 +701,9 @@ public static class ExcelConflictEntry
             }
             finally
             {
-                // Apply 用完 ours 临时文件后才删
+                // Apply 用完双方临时文件后才删
                 TryDelete(diff.OursPath);
+                TryDelete(diff.TheirsPath);
             }
             done++;
         }
@@ -1010,7 +1011,10 @@ public static class ExcelConflictEntry
             basePath: blobs.Value.BasePath,
             oursLabel: blobs.Value.OursLabel,
             theirsLabel: blobs.Value.TheirsLabel,
-            headBranch: blobs.Value.HeadBranch
+            headBranch: blobs.Value.HeadBranch,
+            gitRoot: gitRoot,
+            relativePath: relativePath,
+            knownTheirsSha: knownTheirsSha
         );
 
         // "无差异"时 OpenWindow 返回 true 但不做 git add，冲突仍在 Index → 补做
@@ -1205,7 +1209,10 @@ public static class ExcelConflictEntry
         string? basePath = null,
         string? oursLabel = null,
         string? theirsLabel = null,
-        string? headBranch = null
+        string? headBranch = null,
+        string? gitRoot = null,
+        string? relativePath = null,
+        string? knownTheirsSha = null
     )
     {
         FileDiff? diff = null;
@@ -1216,7 +1223,12 @@ public static class ExcelConflictEntry
         {
             try
             {
-                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: true);
+                using var history = gitRoot == null || relativePath == null ? null
+                    : TheirsRevertHistory.TryCreate(gitRoot, relativePath, knownTheirsSha);
+                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath,
+                    requireManual: true,
+                    logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath));
+                history?.FlagReverts(diff);
             }
             catch (Exception ex)
             {
@@ -1239,7 +1251,7 @@ public static class ExcelConflictEntry
             return false;
         }
 
-        if (diff!.TotalConflictRows == 0)
+        if (!diff.HasChanges)
         {
             System.Windows.MessageBox.Show("两个文件内容完全一致，没有需要解决的冲突。", "无差异");
             return true;

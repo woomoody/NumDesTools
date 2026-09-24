@@ -224,8 +224,8 @@ public partial class ConflictRowItem : UserControl
     private System.Windows.Controls.Border? _revertBadgeBorder;
 
     /// <summary>
-    /// 回退可疑角标：行头显示"⚠回退"——对侧曾改过又改回 base 原值的格子在本行存在。
-    /// 未确认数>0 显示数量；全部确认后角标消失。格子确认/取消时由 PropertyChanged 驱动刷新。
+    /// 合入侧历史发现该格曾偏离 base 又返回；显示为回退待确认，不替用户选边。
+    /// 未确认数>0 显示数量；全部确认后角标标记完成。
     /// </summary>
     private void UpdateRevertBadge(RowConflict rc)
     {
@@ -241,7 +241,7 @@ public partial class ConflictRowItem : UserControl
             return;
         }
 
-        var text = pending > 0 ? $"⚠回退×{pending}" : "⚠回退✓";
+        var text = pending > 0 ? $"⚠回退待确认×{pending}" : "⚠回退已确认";
 
         if (_revertBadgeBorder == null)
         {
@@ -274,7 +274,7 @@ public partial class ConflictRowItem : UserControl
         System.ComponentModel.PropertyChangedEventArgs e
     )
     {
-        // 格子确认状态变化 → 刷新回退可疑角标（⚠回退×N → ⚠回退✓）
+        // 格子确认状态变化 → 刷新待核验角标
         if (
             e.PropertyName == nameof(CellConflict.IsExplicit) && _currentRc != null
         )

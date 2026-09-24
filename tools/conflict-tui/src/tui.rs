@@ -1,8 +1,14 @@
 //! ratatui 全屏 TUI：整表集中显示所有未选格，↑↓←→ 光标，o/t 选格，O/T 整行，Enter 确认，q 放弃。
 
-use crate::model::{CellConflictDto, ConflictChoice, FileDiffDto, RowDiffType, SelectionDto, SelectionResultDto};
+use crate::model::{
+    CellConflictDto, ConflictChoice, FileDiffDto, RowDiffType, SelectionDto, SelectionResultDto,
+    SheetChangeKind, SheetDecision, SheetSelectionDto,
+};
 use crossterm::{
-    event::{self, EnableMouseCapture, DisableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton,
+        MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -37,7 +43,11 @@ fn char_diff(a: &str, b: &str) -> Vec<(String, u8)> {
 
 /// 围绕第一处差异截断并高亮：本方视角只显示自己独有的段，diff 段着色（我方红底/对方绿底）。
 fn diff_snippet_spans(segs: &[(String, u8)], ours_view: bool, max: usize) -> Vec<Span<'static>> {
-    let base_color = if ours_view { Color::Blue } else { Color::Yellow };
+    let base_color = if ours_view {
+        Color::Blue
+    } else {
+        Color::Yellow
+    };
     let diff_style = if ours_view {
         Style::default().fg(Color::White).bg(Color::Red)
     } else {
@@ -47,7 +57,10 @@ fn diff_snippet_spans(segs: &[(String, u8)], ours_view: bool, max: usize) -> Vec
     let first_diff = segs.iter().position(|(_, k)| *k != 0);
     let Some(first_diff) = first_diff else {
         let full: String = segs.iter().map(|(t, _)| t.as_str()).collect();
-        return vec![Span::styled(truncate(&full, max), Style::default().fg(base_color))];
+        return vec![Span::styled(
+            truncate(&full, max),
+            Style::default().fg(base_color),
+        )];
     };
 
     let pre: String = segs[..first_diff].iter().map(|(t, _)| t.as_str()).collect();
@@ -89,7 +102,11 @@ fn diff_snippet_spans(segs: &[(String, u8)], ours_view: bool, max: usize) -> Vec
 
 /// 详情面板用：完整（不截断）diff 行，本方独有段着色，对方独有段不显示（各自到边界，对齐 common 段）。
 fn diff_line_full(segs: &[(String, u8)], ours_view: bool) -> Vec<Span<'static>> {
-    let base_color = if ours_view { Color::Blue } else { Color::Yellow };
+    let base_color = if ours_view {
+        Color::Blue
+    } else {
+        Color::Yellow
+    };
     let diff_style = if ours_view {
         Style::default().fg(Color::White).bg(Color::Red)
     } else {
@@ -99,7 +116,11 @@ fn diff_line_full(segs: &[(String, u8)], ours_view: bool) -> Vec<Span<'static>> 
     segs.iter()
         .filter(|(_, k)| *k == 0 || *k == want_kind)
         .map(|(t, k)| {
-            let style = if *k == 0 { Style::default().fg(base_color) } else { diff_style };
+            let style = if *k == 0 {
+                Style::default().fg(base_color)
+            } else {
+                diff_style
+            };
             Span::styled(t.clone(), style)
         })
         .collect()
@@ -123,7 +144,78 @@ struct ConflictEntry {
     cell: CellConflictDto, // 借用原数据，选择时改这里
 }
 
+fn can_confirm_cells(cells: &[bool]) -> bool {
+    cells.iter().all(|selected| *selected)
+}
+
+fn parse_sheet_choice(input: &str, kind: SheetChangeKind) -> Option<SheetDecision> {
+    match input.trim() {
+        "o" if !matches!(
+            kind,
+            SheetChangeKind::RemovedByOurs | SheetChangeKind::AddedByTheirs
+        ) =>
+        {
+            Some(SheetDecision::KeepOurs)
+        }
+        "t" if !matches!(
+            kind,
+            SheetChangeKind::RemovedByTheirs | SheetChangeKind::AddedByOurs
+        ) =>
+        {
+            Some(SheetDecision::KeepTheirs)
+        }
+        "d" => Some(SheetDecision::Delete),
+        _ => None,
+    }
+}
+
+fn resolve_sheet_changes(diff: &FileDiffDto) -> io::Result<Option<Vec<SheetSelectionDto>>> {
+    resolve_sheet_changes_from(diff, &mut io::stdin().lock())
+}
+
+fn resolve_sheet_changes_from<R: io::BufRead>(
+    diff: &FileDiffDto,
+    input: &mut R,
+) -> io::Result<Option<Vec<SheetSelectionDto>>> {
+    let mut selections = Vec::new();
+    for sheet in &diff.sheet_changes {
+        if sheet.decision != SheetDecision::Unresolved {
+            continue;
+        }
+        loop {
+            println!(
+                "\n⚠ Sheet「{}」：{}。未确认不得写回。",
+                sheet.sheet_name, sheet.reason
+            );
+            println!("o=保留我的整表  t=保留他的整表  d=删除整表  q=放弃（不可用选项不会生效）");
+            let mut line = String::new();
+            if input.read_line(&mut line)? == 0 || line.trim() == "q" {
+                return Ok(None);
+            }
+            if let Some(decision) = parse_sheet_choice(&line, sheet.kind) {
+                selections.push(SheetSelectionDto {
+                    sheet_name: sheet.sheet_name.clone(),
+                    decision,
+                });
+                break;
+            }
+            println!("无效选择：这一侧没有该 Sheet，请明确选择可用版本。");
+        }
+    }
+    Ok(Some(selections))
+}
+
 pub fn run_interactive(diff: &FileDiffDto) -> io::Result<Option<SelectionResultDto>> {
+    let Some(sheet_selections) = resolve_sheet_changes(diff)? else {
+        return Ok(None);
+    };
+    if flatten_unresolved(diff).is_empty() {
+        return Ok(Some(SelectionResultDto {
+            confirmed: true,
+            selections: vec![],
+            sheet_selections,
+        }));
+    }
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -133,9 +225,16 @@ pub fn run_interactive(diff: &FileDiffDto) -> io::Result<Option<SelectionResultD
     let result = run_core(&mut terminal, diff);
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    )?;
     terminal.show_cursor()?;
-    result
+    Ok(result?.map(|mut selected| {
+        selected.sheet_selections = sheet_selections;
+        selected
+    }))
 }
 
 fn run_core(
@@ -148,6 +247,7 @@ fn run_core(
         return Ok(Some(SelectionResultDto {
             confirmed: true,
             selections: vec![],
+            sheet_selections: vec![],
         }));
     }
 
@@ -156,8 +256,14 @@ fn run_core(
     let mut quit = false;
     let mut confirmed = false;
     let mut table_area = ratatui::layout::Rect::default(); // 记录整表渲染区域，鼠标点击换算行/列列用
-    let ours_label = diff.ours_label.clone().unwrap_or_else(|| "(未知)".to_string());
-    let theirs_label = diff.theirs_label.clone().unwrap_or_else(|| "(未知)".to_string());
+    let ours_label = diff
+        .ours_label
+        .clone()
+        .unwrap_or_else(|| "(未知)".to_string());
+    let theirs_label = diff
+        .theirs_label
+        .clone()
+        .unwrap_or_else(|| "(未知)".to_string());
     // 除我方/对方两个百分比列外，其余固定列 + 6 条分隔线 + 2 边框的宽度总和，算动态截断长度要减掉这些
     const FIXED_COLS_WIDTH: u16 = 3 + 10 + 22 + 12 + 14 + 6 + 2;
 
@@ -179,7 +285,7 @@ fn run_core(
                 .map(|(i, e)| {
                     let is_cursor = i == cursor_row;
                     let choice_str = if !e.cell.is_explicit {
-                        "未选(默认我方)"
+                        "⚠待选"
                     } else if e.cell.choice == ConflictChoice::Ours {
                         "我方"
                     } else {
@@ -312,7 +418,7 @@ fn run_core(
             ]));
             f.render_widget(legend, areas[2]);
 
-            let footer = Paragraph::new("↑↓←→移动光标  s选当前列版本(再按=取消)  O全选我方  T全选对方  鼠标点左/右半屏=选我方/对方  Enter确认  q放弃")
+            let footer = Paragraph::new("↑↓←→移动光标  s选当前列版本  O全选我方  T全选对方  鼠标点左/右半屏=选我方/对方  全部已选后Enter确认  q放弃")
                 .style(Style::default().fg(Color::DarkGray));
             f.render_widget(footer, areas[3]);
         })?;
@@ -323,7 +429,11 @@ fn run_core(
                 let row_idx = m.row.saturating_sub(table_area.y + 1) as usize;
                 if row_idx < entries.len() {
                     cursor_row = row_idx;
-                    cursor_col = if m.column < table_area.x + table_area.width / 2 { 0 } else { 1 };
+                    cursor_col = if m.column < table_area.x + table_area.width / 2 {
+                        0
+                    } else {
+                        1
+                    };
                     entries[cursor_row].cell.choice = if cursor_col == 0 {
                         ConflictChoice::Ours
                     } else {
@@ -333,53 +443,57 @@ fn run_core(
                 }
             }
             Event::Key(key) => {
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            match key.code {
-                KeyCode::Up => cursor_row = (cursor_row + entries.len() - 1) % entries.len(),
-                KeyCode::Down => cursor_row = (cursor_row + 1) % entries.len(),
-                KeyCode::Left => cursor_col = (cursor_col + 1) % 2,
-                KeyCode::Right => cursor_col = (cursor_col + 1) % 2,
-                KeyCode::Enter => {
-                    // 未选格全用默认我方
-                    for e in &mut entries {
-                        if !e.cell.is_explicit {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Up => cursor_row = (cursor_row + entries.len() - 1) % entries.len(),
+                    KeyCode::Down => cursor_row = (cursor_row + 1) % entries.len(),
+                    KeyCode::Left => cursor_col = (cursor_col + 1) % 2,
+                    KeyCode::Right => cursor_col = (cursor_col + 1) % 2,
+                    KeyCode::Enter => {
+                        if can_confirm_cells(
+                            &entries
+                                .iter()
+                                .map(|e| e.cell.is_explicit)
+                                .collect::<Vec<_>>(),
+                        ) {
+                            confirmed = true;
+                        }
+                    }
+                    KeyCode::Char('s') => {
+                        let want = if cursor_col == 0 {
+                            ConflictChoice::Ours
+                        } else {
+                            ConflictChoice::Theirs
+                        };
+                        let cell = &mut entries[cursor_row].cell;
+                        if cell.is_explicit && cell.choice == want {
+                            // 再按一次同一列 = 取消选择，不自动跳下一行（撤销后应该停在原地看结果）
+                            cell.is_explicit = false;
+                        } else {
+                            cell.choice = want;
+                            cell.is_explicit = true;
+                            if cursor_row < entries.len() - 1 {
+                                cursor_row += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Char('O') => {
+                        for e in &mut entries {
                             e.cell.choice = ConflictChoice::Ours;
                             e.cell.is_explicit = true;
                         }
                     }
-                    confirmed = true;
-                }
-                KeyCode::Char('s') => {
-                    let want = if cursor_col == 0 { ConflictChoice::Ours } else { ConflictChoice::Theirs };
-                    let cell = &mut entries[cursor_row].cell;
-                    if cell.is_explicit && cell.choice == want {
-                        // 再按一次同一列 = 取消选择，不自动跳下一行（撤销后应该停在原地看结果）
-                        cell.is_explicit = false;
-                    } else {
-                        cell.choice = want;
-                        cell.is_explicit = true;
-                        if cursor_row < entries.len() - 1 {
-                            cursor_row += 1;
+                    KeyCode::Char('T') => {
+                        for e in &mut entries {
+                            e.cell.choice = ConflictChoice::Theirs;
+                            e.cell.is_explicit = true;
                         }
                     }
+                    KeyCode::Char('q') => quit = true,
+                    _ => {}
                 }
-                KeyCode::Char('O') => {
-                    for e in &mut entries {
-                        e.cell.choice = ConflictChoice::Ours;
-                        e.cell.is_explicit = true;
-                    }
-                }
-                KeyCode::Char('T') => {
-                    for e in &mut entries {
-                        e.cell.choice = ConflictChoice::Theirs;
-                        e.cell.is_explicit = true;
-                    }
-                }
-                KeyCode::Char('q') => quit = true,
-                _ => {}
-            }
             }
             _ => {}
         }
@@ -402,6 +516,7 @@ fn run_core(
     Ok(Some(SelectionResultDto {
         confirmed: true,
         selections,
+        sheet_selections: vec![],
     }))
 }
 
@@ -426,9 +541,29 @@ fn flatten_unresolved(diff: &FileDiffDto) -> Vec<ConflictEntry> {
                             .and_then(|(_, v)| v.clone())
                     })
                     .unwrap_or_default();
-                let ours_display = cell.ours_value.clone().unwrap_or_else(|| "(空)".to_string());
-                let theirs_display = cell.theirs_value.clone().unwrap_or_else(|| "(空)".to_string());
+                let ours_display = cell
+                    .ours_value
+                    .clone()
+                    .unwrap_or_else(|| "(空)".to_string());
+                let theirs_display = cell
+                    .theirs_value
+                    .clone()
+                    .unwrap_or_else(|| "(空)".to_string());
                 let diff_segs = char_diff(&ours_display, &theirs_display);
+                let remark = if cell.is_revert_suspect {
+                    format!(
+                        "⚠合入侧曾改离 base={} 后返回；参考{}（须明确选） {}",
+                        cell.base_value.as_deref().unwrap_or("(空)"),
+                        if cell.choice == ConflictChoice::Ours {
+                            "我方"
+                        } else {
+                            "对方"
+                        },
+                        remark
+                    )
+                } else {
+                    remark
+                };
                 entries.push(ConflictEntry {
                     sheet_name: sheet.sheet_name.clone(),
                     row_key: row.row_key.clone(),
@@ -451,5 +586,59 @@ fn truncate(s: &str, max: usize) -> String {
         s.to_string()
     } else {
         format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn can_select_sheet_in_headless_input_flow() {
+        use std::io::Cursor;
+        let dto: FileDiffDto = serde_json::from_str(
+            r#"{
+            "oursPath":"ours.xlsx","theirsPath":"theirs.xlsx","sheets":[],
+            "sheetChanges":[{"sheetName":"Data","kind":"RemovedByOurs",
+                "decision":"Unresolved","reason":"删除对修改"}]
+        }"#,
+        )
+        .unwrap();
+        let choices = resolve_sheet_changes_from(&dto, &mut Cursor::new(b"t\n".as_slice()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].decision, SheetDecision::KeepTheirs);
+        assert!(
+            resolve_sheet_changes_from(&dto, &mut Cursor::new(b"q\n".as_slice()))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn enter_requires_every_cell_selected() {
+        assert!(!can_confirm_cells(&[true, false]));
+        assert!(can_confirm_cells(&[true, true]));
+    }
+
+    #[test]
+    fn invalid_sheet_side_cannot_be_selected() {
+        assert_eq!(
+            parse_sheet_choice("o", SheetChangeKind::RemovedByOurs),
+            None
+        );
+        assert_eq!(
+            parse_sheet_choice("t", SheetChangeKind::RemovedByTheirs),
+            None
+        );
+        assert_eq!(
+            parse_sheet_choice("t", SheetChangeKind::RemovedByOurs),
+            Some(SheetDecision::KeepTheirs)
+        );
+        assert_eq!(
+            parse_sheet_choice("d", SheetChangeKind::BothAddedDifferently),
+            Some(SheetDecision::Delete)
+        );
     }
 }

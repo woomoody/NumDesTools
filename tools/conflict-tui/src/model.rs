@@ -12,7 +12,36 @@ pub struct FileDiffDto {
     pub ours_label: Option<String>,
     #[serde(default)]
     pub theirs_label: Option<String>,
+    #[serde(default)]
     pub sheets: Vec<SheetDiffDto>,
+    #[serde(default)]
+    pub sheet_changes: Vec<SheetChangeDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetChangeDto {
+    pub sheet_name: String,
+    pub kind: SheetChangeKind,
+    pub decision: SheetDecision,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+pub enum SheetChangeKind {
+    AddedByOurs,
+    AddedByTheirs,
+    RemovedByOurs,
+    RemovedByTheirs,
+    BothAddedDifferently,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum SheetDecision {
+    Unresolved,
+    KeepOurs,
+    KeepTheirs,
+    Delete,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -51,6 +80,10 @@ pub struct CellConflictDto {
     pub theirs_value: Option<String>,
     pub choice: ConflictChoice,
     pub is_explicit: bool,
+    #[serde(default)]
+    pub is_revert_suspect: bool,
+    #[serde(default)]
+    pub base_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -82,6 +115,15 @@ pub enum RowOrigin {
 pub struct SelectionResultDto {
     pub confirmed: bool,
     pub selections: Vec<SelectionDto>,
+    #[serde(default)]
+    pub sheet_selections: Vec<SheetSelectionDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetSelectionDto {
+    pub sheet_name: String,
+    pub decision: SheetDecision,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -133,13 +175,33 @@ mod tests {
         let dto: FileDiffDto = serde_json::from_str(json).unwrap();
         assert_eq!(dto.sheets.len(), 1);
         assert_eq!(dto.sheets[0].rows[0].cells[0].col_name, "hp");
-        assert_eq!(
-            dto.sheets[0].rows[0].cells[0].choice,
-            ConflictChoice::Ours
-        );
+        assert_eq!(dto.sheets[0].rows[0].cells[0].choice, ConflictChoice::Ours);
         let serialized = serde_json::to_string(&dto).unwrap();
         let deserialized: FileDiffDto = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized.sheets[0].rows[0].row_key, "1001");
+    }
+
+    #[test]
+    fn parses_sheet_decision_and_base_warning() {
+        let json = r#"{
+            "oursPath":"ours.xlsx","theirsPath":"theirs.xlsx","sheets":[],
+            "sheetChanges":[{"sheetName":"Data","kind":"RemovedByOurs",
+                "decision":"Unresolved","reason":"删除对修改"}]
+        }"#;
+        let dto: FileDiffDto = serde_json::from_str(json).unwrap();
+        assert_eq!(dto.sheet_changes.len(), 1);
+        assert_eq!(dto.sheet_changes[0].decision, SheetDecision::Unresolved);
+        let choice = SheetSelectionDto {
+            sheet_name: "Data".to_string(),
+            decision: SheetDecision::KeepTheirs,
+        };
+        let result = SelectionResultDto {
+            confirmed: true,
+            selections: vec![],
+            sheet_selections: vec![choice],
+        };
+        let wire = serde_json::to_string(&result).unwrap();
+        assert!(wire.contains("\"sheetSelections\""));
     }
 
     #[test]

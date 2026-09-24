@@ -94,7 +94,9 @@ internal static class ConflictTui
         string outPath,
         bool gitAdd,
         string? oursLabel = null,
-        string? theirsLabel = null
+        string? theirsLabel = null,
+        string? gitRoot = null,
+        string? relativePath = null
     )
     {
         FileDiff diff = null!;
@@ -105,7 +107,12 @@ internal static class ConflictTui
                 ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: true);
+                    using var history = gitRoot == null || relativePath == null ? null
+                        : TheirsRevertHistory.TryCreate(gitRoot, relativePath);
+                    diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath,
+                        requireManual: true,
+                        logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath));
+                    history?.FlagReverts(diff);
                 }
             );
 
@@ -127,7 +134,7 @@ internal static class ConflictTui
             .Sheets.SelectMany(s => s.Rows.Where(r => r.DiffType != RowDiffType.Same))
             .ToList();
 
-        if (allRows.Count == 0)
+        if (!diff.HasChanges)
         {
             AnsiConsole.MarkupLine("[green]✓ 无差异，文件内容一致。[/]");
             return true;
@@ -188,8 +195,36 @@ internal static class ConflictTui
                 return false;
             }
         }
-        else if (!ProcessAllConflictsTable(needsAttention, oursLabel, theirsLabel))
+        else
         {
+            foreach (var sheet in diff.SheetChanges.Where(s => !s.IsResolved))
+            {
+                var choices = new List<string>();
+                if (sheet.Kind is not (SheetChangeKind.RemovedByOurs or SheetChangeKind.AddedByTheirs))
+                    choices.Add("保留我的整张 Sheet");
+                if (sheet.Kind is not (SheetChangeKind.RemovedByTheirs or SheetChangeKind.AddedByOurs))
+                    choices.Add("保留他的整张 Sheet");
+                choices.Add("删除整张 Sheet");
+                choices.Add("放弃本次解决");
+                AnsiConsole.MarkupLine($"[yellow]⚠ Sheet {Markup.Escape(sheet.SheetName)}：{Markup.Escape(sheet.Reason)}[/]");
+                var selected = AnsiConsole.Prompt(new SelectionPrompt<string>()
+                    .Title("请选择此 Sheet 的最终结果（无默认）")
+                    .AddChoices(choices));
+                if (selected == "放弃本次解决") return false;
+                sheet.Decision = selected switch
+                {
+                    "保留我的整张 Sheet" => SheetDecision.KeepOurs,
+                    "保留他的整张 Sheet" => SheetDecision.KeepTheirs,
+                    _ => SheetDecision.Delete,
+                };
+            }
+            if (!ProcessAllConflictsTable(needsAttention, oursLabel, theirsLabel))
+                return false;
+        }
+
+        if (diff.HasUnresolved)
+        {
+            AnsiConsole.MarkupLine("[red]仍有未处理格子或 Sheet，不能写回。[/]");
             return false;
         }
 
@@ -586,7 +621,9 @@ internal static class ConflictTui
                         cell.ColName,
                         cell.OursDisplay,
                         cell.TheirsDisplay,
-                        row.DisplayName,
+                        cell.IsRevertSuspect
+                            ? $"⚠合入侧曾改离 base={cell.BaseDisplay} 后返回；参考{(cell.Choice == ConflictChoice.Ours ? "我方" : "对方")}（须明确选） {row.DisplayName}"
+                            : row.DisplayName,
                         CharDiff(cell.OursDisplay, cell.TheirsDisplay),
                         cell
                     )
@@ -645,7 +682,7 @@ internal static class ConflictTui
             if (cursorHere && cursorCol == 1)
                 theirsVal = $"»{theirsVal}«";
             string choiceStr = !selected
-                ? "[dim]未选(默认我方)[/]"
+                ? "[yellow]⚠待选[/]"
                 : (e.Cell.Choice == ConflictChoice.Ours ? "[blue]我方[/]" : "[yellow]对方[/]");
             string prefix = cursorHere ? "[bold green]▶[/] " : "  ";
             var remarkShort = e.Remark.Length > 22 ? e.Remark[..22] + "…" : e.Remark;
@@ -684,7 +721,7 @@ internal static class ConflictTui
         }
         var legend = BuildLegendLine(oursLabel, theirsLabel);
         var footer = new Markup(
-            $"[dim]↑↓←→移动光标  [[{KeySelect}]]选当前列版本(默认我方)  [[{KeyAllOurs}]]全选我方  [[{KeyAllTheirs}]]全选对方  [[v]]查看完整值  Enter确认  [[{KeyQuit}]]放弃[/]"
+            $"[dim]↑↓←→移动光标  [[{KeySelect}]]选当前列版本  [[{KeyAllOurs}]]全选我方  [[{KeyAllTheirs}]]全选对方  [[v]]查看完整值  全部已选后 Enter 确认  [[{KeyQuit}]]放弃[/]"
         );
 
         var body = new Rows(table, Text.Empty, curInfo, Text.Empty, legend, Text.Empty, footer);
@@ -746,11 +783,8 @@ internal static class ConflictTui
                     }
                     else if (key.Key == ConsoleKey.Enter)
                     {
-                        foreach (var e in entries.Where(e => !e.Cell.IsExplicit))
-                        {
-                            e.Cell.Choice = ConflictChoice.Ours;
-                            e.Cell.IsExplicit = true;
-                        }
+                        if (entries.Any(e => !e.Cell.IsExplicit))
+                            continue;
                         result = 0;
                         done = true;
                     }

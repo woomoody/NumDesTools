@@ -66,6 +66,10 @@ public static class ConflictApplier
 
     public static void Apply(FileDiff diff, string outPath, bool gitAdd = true)
     {
+        // 未决 sheet 属于配置冲突；任何入口均不得写回或 git add。
+        if (diff.HasUnresolved)
+            throw new InvalidOperationException("仍有未确认的行或 sheet 决策，已阻止写回和 git add。");
+
         // 以 OURS 文件为基础复制到目标路径（若路径不同）
         if (!outPath.Equals(diff.OursPath, StringComparison.OrdinalIgnoreCase))
             File.Copy(diff.OursPath, outPath, overwrite: true);
@@ -113,35 +117,31 @@ public static class ConflictApplier
                 sheet.DeleteRow(delRow);
         }
 
-        // sheet 级增删（按用户确认的 SheetChanges 执行）
+        // sheet 级最终决定。只允许明确的保留、复制或删除，不能用一个 bool 混淆方向。
         foreach (var sc in diff.SheetChanges)
         {
-            if (!sc.Confirmed)
-                continue;
-
-            switch (sc.Kind)
+            switch (sc.Decision)
             {
-                case SheetChangeKind.AddedByTheirs:
-                {
-                    // 整表从 theirs 文件复制进结果
-                    if (!File.Exists(diff.TheirsPath))
-                        break;
-                    using var theirsPkg = new ExcelPackage(new FileInfo(diff.TheirsPath));
-                    var srcSheet = theirsPkg.Workbook.Worksheets[sc.SheetName];
-                    if (srcSheet == null)
-                        break;
+                case SheetDecision.KeepOurs:
                     if (pkg.Workbook.Worksheets[sc.SheetName] == null)
-                        pkg.Workbook.Worksheets.Add(sc.SheetName, srcSheet);
+                        throw new InvalidOperationException($"我方没有 sheet「{sc.SheetName}」，无法保留我方。");
+                    break;
+                case SheetDecision.KeepTheirs:
+                {
+                    using var theirsPkg = new ExcelPackage(new FileInfo(diff.TheirsPath));
+                    var srcSheet = theirsPkg.Workbook.Worksheets[sc.SheetName]
+                        ?? throw new InvalidOperationException($"对方没有 sheet「{sc.SheetName}」。");
+                    if (pkg.Workbook.Worksheets[sc.SheetName] != null)
+                        pkg.Workbook.Worksheets.Delete(sc.SheetName);
+                    pkg.Workbook.Worksheets.Add(sc.SheetName, srcSheet);
                     break;
                 }
-                case SheetChangeKind.RemovedByOurs:
-                case SheetChangeKind.RemovedByTheirs:
-                {
+                case SheetDecision.Delete:
                     if (pkg.Workbook.Worksheets[sc.SheetName] != null)
                         pkg.Workbook.Worksheets.Delete(sc.SheetName);
                     break;
-                }
-                // AddedByOurs：ours 本来就有，无需动作
+                default:
+                    throw new InvalidOperationException($"sheet「{sc.SheetName}」尚未决定，不能写回。");
             }
         }
 

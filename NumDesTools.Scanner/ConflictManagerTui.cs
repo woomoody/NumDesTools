@@ -166,7 +166,9 @@ internal static class ConflictManagerTui
                 outPath: workingFilePath,
                 gitAdd: true,
                 oursLabel: blobs.Value.OursLabel,
-                theirsLabel: blobs.Value.TheirsLabel
+                theirsLabel: blobs.Value.TheirsLabel,
+                gitRoot: gitRoot,
+                relativePath: chosen
             );
 
             // "无差异"或写回成功时 ResolveInteractive 返回 true 但可能未做 git add（无差异分支）→ 补做
