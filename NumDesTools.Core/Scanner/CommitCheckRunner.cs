@@ -381,7 +381,15 @@ public static partial class CommitCheckRunner
         }
         catch (Exception ex)
         {
-            return new Verdict("unknown", $"AI判定失败:{Trunc(ex.Message, 40)}");
+            // AI 失败（偶发空回包等）→ 降级为文字相似度规则判定，不阻塞流程
+            var sim = intent.Keywords.Count == 0
+                ? 0.0
+                : intent.Keywords.Max(k => Similarity(k, rowFam.BaseName));
+            var verdict = sim >= 0.45
+                ? new Verdict("ok", $"AI不可用，按词相似({sim:P0})判定匹配")
+                : new Verdict("suspicious", $"AI判定失败({Trunc(ex.Message, 30)})，词相似仅{sim:P0}");
+            cache[cacheKey] = verdict;
+            return verdict;
         }
     }
 
