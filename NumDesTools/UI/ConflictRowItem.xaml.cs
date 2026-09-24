@@ -221,12 +221,67 @@ public partial class ConflictRowItem : UserControl
         Render(rc);
     }
 
+    private System.Windows.Controls.Border? _revertBadgeBorder;
+
+    /// <summary>
+    /// 回退可疑角标：行头显示"⚠回退"——对侧曾改过又改回 base 原值的格子在本行存在。
+    /// 未确认数>0 显示数量；全部确认后角标消失。格子确认/取消时由 PropertyChanged 驱动刷新。
+    /// </summary>
+    private void UpdateRevertBadge(RowConflict rc)
+    {
+        var pending = rc.Cells.Count(c => c.IsRevertSuspect && !c.IsExplicit);
+        var total = rc.Cells.Count(c => c.IsRevertSuspect);
+        if (total == 0)
+        {
+            if (_revertBadgeBorder != null)
+            {
+                RowHashCols.Children.Remove(_revertBadgeBorder);
+                _revertBadgeBorder = null;
+            }
+            return;
+        }
+
+        var text = pending > 0 ? $"⚠回退×{pending}" : "⚠回退✓";
+
+        if (_revertBadgeBorder == null)
+        {
+            _revertBadgeBorder = new System.Windows.Controls.Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Margin = new Thickness(8, 0, 0, 0),
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            _revertBadgeBorder.Child = new System.Windows.Controls.TextBlock { FontSize = 10 };
+            RowHashCols.Children.Add(_revertBadgeBorder);
+        }
+
+        var allConfirmed = pending == 0;
+        _revertBadgeBorder.Background = allConfirmed
+            ? SemanticBrush("#1A4A2A", "#D8FFDD")
+            : SemanticBrush("#5A2A00", "#FFE0C8");
+        if (_revertBadgeBorder.Child is System.Windows.Controls.TextBlock tb)
+        {
+            tb.Text = text;
+            tb.Foreground = allConfirmed
+                ? SemanticBrush("#88FFA8", "#2A8A4A")
+                : SemanticBrush("#FF9A50", "#B05A00");
+        }
+    }
+
     private void OnRcPropertyChanged(
         object? sender,
         System.ComponentModel.PropertyChangedEventArgs e
     )
     {
-        if (e.PropertyName == nameof(RowConflict.IsSelected) && _currentRc != null)
+        // 格子确认状态变化 → 刷新回退可疑角标（⚠回退×N → ⚠回退✓）
+        if (
+            e.PropertyName == nameof(CellConflict.IsExplicit) && _currentRc != null
+        )
+        {
+            UpdateRevertBadge(_currentRc);
+        }
+        else if (e.PropertyName == nameof(RowConflict.IsSelected) && _currentRc != null)
         {
             UpdateSelectionHighlight(_currentRc);
             DeSelectBtn.Visibility = _currentRc.IsSelected
@@ -323,6 +378,7 @@ public partial class ConflictRowItem : UserControl
         var isOnlyTheirs = rc.DiffType == RowDiffType.OnlyTheirs;
 
         UpdateSelectionHighlight(rc);
+        UpdateRevertBadge(rc);
         DeSelectBtn.Visibility = rc.IsSelected ? Visibility.Visible : Visibility.Collapsed;
 
         BadgeBorder.Background =

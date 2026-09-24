@@ -146,20 +146,41 @@ public class ExcelConflictDifferTests : IDisposable
     // ── 三方预选 ──────────────────────────────────────────────────────────────
 
     [Fact]
-    public void Diff_WithBase_PreselectedOursSideChange()
+    public void Diff_WithBase_TheirsRevertedToBase_NotPreselected()
     {
-        // base = "原值"，ours = "A 改了"，theirs = "原值" → 应预选 Ours
+        // base = "原值"，ours = "A 改了"，theirs = "原值"（改回了原值）
+        // → 回退可疑形态：不预选，标 IsRevertSuspect，人工确认（防止对侧意图被静默吞掉）
         var basePath = MakeXlsx(("1001", "原值"));
         var ours = MakeXlsx(("1001", "A 改了"));
         var theirs = MakeXlsx(("1001", "原值"));
 
-        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath);
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: true);
         var sheet = diff.Sheets.Single();
         var row = sheet.Rows.Single(r => r.DiffType == RowDiffType.Modified);
         var cell = row.Cells.Single();
 
-        Assert.True(cell.IsExplicit, "单方修改应被自动预选");
+        Assert.False(cell.IsExplicit, "回退可疑形态不应自动预选");
+        Assert.True(cell.IsRevertSuspect, "应标记为回退可疑");
         Assert.Equal(ConflictChoice.Ours, cell.Choice);
+        Assert.Equal("原值", cell.BaseValue);
+    }
+
+    [Fact]
+    public void Diff_WithBase_TheirsSideChange_StillPreselected()
+    {
+        // base = "原值"，ours = "原值"，theirs = "B 改了" → 对侧真实单边改动，仍预选 Theirs
+        var basePath = MakeXlsx(("1001", "原值"));
+        var ours = MakeXlsx(("1001", "原值"));
+        var theirs = MakeXlsx(("1001", "B 改了"));
+
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, basePath, requireManual: true);
+        var sheet = diff.Sheets.Single();
+        var row = sheet.Rows.Single(r => r.DiffType == RowDiffType.Modified);
+        var cell = row.Cells.Single();
+
+        Assert.True(cell.IsExplicit, "对侧真实改动应自动预选");
+        Assert.Equal(ConflictChoice.Theirs, cell.Choice);
+        Assert.False(cell.IsRevertSuspect);
     }
 
     [Fact]

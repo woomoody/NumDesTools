@@ -43,7 +43,7 @@ public static class ExcelConflictDiffer
     }
 
     /// <param name="basePath">merge-base 版本的 xlsx 路径，有值时对 Modified 行做三方预选</param>
-    public static FileDiff Diff(string oursPath, string theirsPath, string? basePath = null)
+    public static FileDiff Diff(string oursPath, string theirsPath, string? basePath = null, bool requireManual = false)
     {
         var safeOurs = EnsureXmlNamespace(oursPath);
         var safeTheirs = EnsureXmlNamespace(theirsPath);
@@ -92,7 +92,7 @@ public static class ExcelConflictDiffer
                 : new SheetData();
             SheetData? baseData =
                 safeBase != null && baseBundle.Sheets.TryGetValue(sheet, out var bd) ? bd : null;
-            sheetDiffs.Add(DiffSheets(sheet, oursData, theirsData, baseData));
+            sheetDiffs.Add(DiffSheets(requireManual, sheet, oursData, theirsData, baseData));
         }
 
         if (safeOurs != oursPath)
@@ -295,6 +295,7 @@ public static class ExcelConflictDiffer
     // ── Diff ──────────────────────────────────────────────────────────────────
 
     private static SheetDiff DiffSheets(
+        bool requireManual,
         string sheetName,
         SheetData ours,
         SheetData theirs,
@@ -383,7 +384,8 @@ public static class ExcelConflictDiffer
                         oursColIdxMap,
                         theirsColIdxMap,
                         baseColIdxMap,
-                        allCols
+                        allCols,
+                        requireManual
                     );
 
                     rows.Add(
@@ -498,7 +500,8 @@ public static class ExcelConflictDiffer
         int[] oursColIdxMap,
         int[] theirsColIdxMap,
         int[] baseColIdxMap,
-        List<string> allCols
+        List<string> allCols,
+        bool requireManual = false
     )
     {
         if (baseRow == null)
@@ -525,10 +528,16 @@ public static class ExcelConflictDiffer
             bool oursChanged = !string.Equals(oursVal, baseVal, StringComparison.Ordinal);
             bool theirsChanged = !string.Equals(theirsVal, baseVal, StringComparison.Ordinal);
 
-            if (oursChanged && !theirsChanged)
+            // 回退可疑形态：本侧改了、对侧"没改"，但对侧的当前值等于 base——
+            // 说明对侧可能改过又改回（如减半后回到原值），单边静默采纳会吞掉对侧意图。
+            // 交互窗口(requireManual=true)：不预选，强制人工确认；
+            // 批量场景(driver/auto-resolve)：保持单边采纳但打标记，由 check-merge 事后审计兜底。
+            if (oursChanged && !theirsChanged && !string.IsNullOrEmpty(theirsVal))
             {
                 cell.Choice = ConflictChoice.Ours;
-                cell.IsExplicit = true;
+                cell.IsRevertSuspect = true;
+                cell.BaseValue = baseVal;
+                cell.IsExplicit = !requireManual;
             }
             else if (theirsChanged && !oursChanged)
             {

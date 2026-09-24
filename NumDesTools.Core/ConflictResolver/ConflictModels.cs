@@ -93,8 +93,24 @@ public class CellConflict : INotifyPropertyChanged
         }
     }
 
+    /// <summary>回退可疑：对侧把值改回了 base 原值（本次合并被静默单边采纳前的形态）</summary>
+    private bool _isRevertSuspect;
+    public bool IsRevertSuspect
+    {
+        get => _isRevertSuspect;
+        set
+        {
+            _isRevertSuspect = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>base 原值（回退可疑格子在详情面板显示用）</summary>
+    public string? BaseValue { get; set; }
+
     public string OursDisplay => OursValue?.ToString() is { Length: > 0 } s ? s : "(空)";
     public string TheirsDisplay => TheirsValue?.ToString() is { Length: > 0 } t ? t : "(空)";
+    public string BaseDisplay => BaseValue?.ToString() is { Length: > 0 } b ? b : "(空)";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -238,6 +254,9 @@ public class RowConflict : INotifyPropertyChanged
                 RowChoice = ConflictChoice.Theirs;
         }
     }
+
+    /// <summary>该行含"回退可疑"格子（对侧改回 base 原值，不预选，需人工确认）</summary>
+    public bool HasRevertSuspect => Cells.Any(c => c.IsRevertSuspect);
 
     /// <summary>用户是否已明确处理过该行（Modified = 所有冲突格都做过选择；OnlyOurs/OnlyTheirs = 用户主动选过保留/放弃）</summary>
     public bool IsResolved =>
