@@ -113,6 +113,38 @@ public static class ConflictApplier
                 sheet.DeleteRow(delRow);
         }
 
+        // sheet 级增删（按用户确认的 SheetChanges 执行）
+        foreach (var sc in diff.SheetChanges)
+        {
+            if (!sc.Confirmed)
+                continue;
+
+            switch (sc.Kind)
+            {
+                case SheetChangeKind.AddedByTheirs:
+                {
+                    // 整表从 theirs 文件复制进结果
+                    if (!File.Exists(diff.TheirsPath))
+                        break;
+                    using var theirsPkg = new ExcelPackage(new FileInfo(diff.TheirsPath));
+                    var srcSheet = theirsPkg.Workbook.Worksheets[sc.SheetName];
+                    if (srcSheet == null)
+                        break;
+                    if (pkg.Workbook.Worksheets[sc.SheetName] == null)
+                        pkg.Workbook.Worksheets.Add(sc.SheetName, srcSheet);
+                    break;
+                }
+                case SheetChangeKind.RemovedByOurs:
+                case SheetChangeKind.RemovedByTheirs:
+                {
+                    if (pkg.Workbook.Worksheets[sc.SheetName] != null)
+                        pkg.Workbook.Worksheets.Delete(sc.SheetName);
+                    break;
+                }
+                // AddedByOurs：ours 本来就有，无需动作
+            }
+        }
+
         pkg.Save();
 
         if (gitAdd)

@@ -362,9 +362,62 @@ public record SheetDiff(string SheetName, List<RowConflict> Rows)
     }
 }
 
-/// <summary>整个文件的差异结果</summary>
+/// <summary>sheet 级增删形态（三方对比）</summary>
+public enum SheetChangeKind
+{
+    /// <summary>我方新增（base/theirs 没有）</summary>
+    AddedByOurs,
+    /// <summary>对方新增（base/ours 没有）</summary>
+    AddedByTheirs,
+    /// <summary>我方删除但对方仍在改（真冲突：删 vs 改）</summary>
+    RemovedByOurs,
+    /// <summary>对方删除但我方仍在改（真冲突：删 vs 改）</summary>
+    RemovedByTheirs,
+    /// <summary>双方都删（无事，不进列表）</summary>
+    RemovedByBoth,
+}
+
+/// <summary>sheet 级增删条目；Confirmed = 用户已确认执行</summary>
+public sealed class SheetChange : INotifyPropertyChanged
+{
+    public string SheetName { get; init; } = string.Empty;
+    public SheetChangeKind Kind { get; init; }
+
+    private bool _confirmed;
+    public bool Confirmed
+    {
+        get => _confirmed;
+        set { _confirmed = value; OnPropertyChanged(); }
+    }
+
+    /// <summary>默认动作文本（供 UI 展示）</summary>
+    public string DefaultAction => Kind switch
+    {
+        SheetChangeKind.AddedByOurs => "保留我方新增",
+        SheetChangeKind.AddedByTheirs => "并入对方新增",
+        SheetChangeKind.RemovedByOurs => "执行我方删除",
+        SheetChangeKind.RemovedByTheirs => "执行对方删除",
+        _ => "",
+    };
+
+    public string KindText => Kind switch
+    {
+        SheetChangeKind.AddedByOurs => "我方新增",
+        SheetChangeKind.AddedByTheirs => "对方新增",
+        SheetChangeKind.RemovedByOurs => "我方删除",
+        SheetChangeKind.RemovedByTheirs => "对方删除",
+        _ => "",
+    };
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
 public record FileDiff(string OursPath, string TheirsPath, List<SheetDiff> Sheets)
 {
+    /// <summary>sheet 级增删条目（默认动作按 Kind 预填 Confirmed）</summary>
+    public List<SheetChange> SheetChanges { get; init; } = [];
     public int TotalConflictRows =>
         Sheets.Sum(s => s.Rows.Count(r => r.DiffType != RowDiffType.Same));
     public int TotalConflictCells => Sheets.Sum(s => s.Rows.Sum(r => r.Cells.Count));

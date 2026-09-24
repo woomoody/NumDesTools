@@ -170,6 +170,28 @@ public partial class ExcelConflictWindow : FluentWindow
             SheetTabs.Items.Add(tab);
         }
 
+        // sheet 级增删条目：为每个待确认项追加一个提示 tab（选中显示说明, 应用时强制确认）
+        foreach (var sc in _diff.SheetChanges)
+        {
+            var tag = sc.Kind switch
+            {
+                SheetChangeKind.AddedByTheirs => "➕[对方新增]",
+                SheetChangeKind.AddedByOurs => "➕[我方新增]",
+                SheetChangeKind.RemovedByOurs => "➖[我方删除]",
+                SheetChangeKind.RemovedByTheirs => "➖[对方删除]",
+                _ => "[S]",
+            };
+            var tab = new TabItem
+            {
+                Header = $"{tag} {sc.SheetName}",
+                Tag = $"__sheetchange__{sc.SheetName}",
+                Foreground = sc.Confirmed
+                    ? SemanticBrush("#88FFA8", "#2A8A4A")
+                    : SemanticBrush("#FF9A50", "#B05A00"),
+            };
+            SheetTabs.Items.Add(tab);
+        }
+
         if (SheetTabs.Items.Count > 0)
             SheetTabs.SelectedIndex = 0;
         _suppressRefresh = false;
@@ -180,6 +202,22 @@ public partial class ExcelConflictWindow : FluentWindow
         if (SheetTabs.SelectedItem is not TabItem tab)
             return;
         var sheetName = tab.Tag?.ToString() ?? string.Empty;
+
+        // sheet 级增删提示 tab：显示说明，列表区留空
+        if (sheetName.StartsWith("__sheetchange__"))
+        {
+            var realName = sheetName["__sheetchange__".Length..];
+            var sc = _diff.SheetChanges.FirstOrDefault(x => x.SheetName == realName);
+            DetailHint.Text = sc == null
+                ? ""
+                : $"Sheet 级变更：{sc.KindText}「{sc.SheetName}」。" +
+                  (sc.Confirmed
+                      ? "已确认执行（应用时生效）。"
+                      : "尚未确认——应用时将跳过此项。联系开发或在配置中处理。");
+            ConflictList.ItemsSource = new ObservableCollection<RowConflict>();
+            return;
+        }
+
         if (!_sheetRows.TryGetValue(sheetName, out var allRows))
             return;
 
@@ -1773,6 +1811,36 @@ public partial class ExcelConflictWindow : FluentWindow
                 if (dlg.ShowDialog() != true)
                     return;
                 savePath = dlg.FileName;
+            }
+
+            // sheet 级变更确认：存在未确认的删改冲突(RemovedByX)时强制用户表态
+            var pendingSheetChanges = _diff.SheetChanges
+                .Where(sc => !sc.Confirmed)
+                .ToList();
+            if (pendingSheetChanges.Count > 0)
+            {
+                var lines = string.Join(
+                    "\n",
+                    pendingSheetChanges.Select(sc =>
+                        $"• [{sc.KindText}] {sc.SheetName}"));
+                var res = MessageBox.Show(
+                    $"存在未确认的 sheet 级变更（未确认 = 应用时跳过，维持我方现状）：\n\n{lines}\n\n" +
+                    "是 = 全部按默认动作执行\n" +
+                    "否 = 全部维持现状（跳过）\n" +
+                    "取消 = 返回窗口逐项处理",
+                    "sheet 级变更确认",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Warning);
+                if (res == MessageBoxResult.Yes)
+                {
+                    foreach (var sc in pendingSheetChanges)
+                        sc.Confirmed = true;
+                }
+                else if (res == MessageBoxResult.Cancel)
+                {
+                    return;
+                }
+                // No：保持未确认 → Applier 跳过
             }
 
             ConflictApplier.Apply(_diff, savePath, _autoGitAdd);

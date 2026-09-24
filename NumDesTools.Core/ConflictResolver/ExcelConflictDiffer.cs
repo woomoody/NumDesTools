@@ -51,6 +51,13 @@ public static class ExcelConflictDiffer
 
         var fileName = Path.GetFileName(oursPath);
 
+        // 三方 sheet 名单（并集）：用于检测 sheet 级增删
+        List<string> oursAllSheets;
+        using (var pkg = new ExcelPackage(new FileInfo(safeOurs)))
+        {
+            oursAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
+        }
+
         List<string> sheetNames;
         using (var pkg = new ExcelPackage(new FileInfo(safeOurs)))
         {
@@ -61,6 +68,60 @@ public static class ExcelConflictDiffer
                     sheetNames.FirstOrDefault(s => s == "Sheet1") ?? sheetNames.FirstOrDefault();
                 sheetNames = s1 != null ? [s1] : sheetNames;
             }
+        }
+
+        // 对方/base 有而我方没有的 sheet（新增/删除检测需要）
+        List<string> theirsAllSheets;
+        using (var pkg = new ExcelPackage(new FileInfo(safeTheirs)))
+        {
+            theirsAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
+        }
+
+        List<string> baseAllSheets = [];
+        if (safeBase != null)
+        {
+            using var pkg = new ExcelPackage(new FileInfo(safeBase));
+            baseAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
+        }
+
+        // sheet 级增删检测（三方并集中不在 ours 名单里的，以及 ours 名单外的新增）
+        var sheetChanges = new List<SheetChange>();
+        foreach (var s in oursAllSheets.Concat(theirsAllSheets).Distinct())
+        {
+            var inOurs = oursAllSheets.Contains(s);
+            var inTheirs = theirsAllSheets.Contains(s);
+            var inBase = baseAllSheets.Contains(s);
+
+            if (inOurs && !inTheirs && !inBase)
+            {
+                // 我方新增（base/theirs 没有）：默认保留
+                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByOurs, Confirmed = true });
+            }
+            else if (!inOurs && inTheirs && !inBase)
+            {
+                // 对方新增：默认并入
+                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByTheirs, Confirmed = true });
+            }
+            else if (!inOurs && inTheirs && inBase)
+            {
+                // 我方删除但对方在改：真冲突，默认不确认（人工决定删还是保留对方版）
+                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByOurs, Confirmed = false });
+            }
+            else if (inOurs && !inTheirs && inBase)
+            {
+                // 对方删除但我方在改：真冲突，默认不确认
+                sheetChanges.Add(new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByTheirs, Confirmed = false });
+            }
+            // 双方都删（!inOurs && !inTheirs && inBase）：无事，不进列表
+        }
+
+        // 对方新增且我方没有的 sheet：并入三方对比名单（否则它的行变化不可见）
+        foreach (var s in sheetChanges
+                     .Where(c => c.Kind == SheetChangeKind.AddedByTheirs)
+                     .Select(c => c.SheetName))
+        {
+            if (!sheetNames.Contains(s))
+                sheetNames.Add(s);
         }
 
         SheetBundle oursBundle = new() { Sheets = new() };
@@ -102,7 +163,7 @@ public static class ExcelConflictDiffer
         if (safeBase != null && safeBase != basePath)
             TryDelete(safeBase);
 
-        return new FileDiff(oursPath, theirsPath, sheetDiffs);
+        return new FileDiff(oursPath, theirsPath, sheetDiffs) { SheetChanges = sheetChanges };
     }
 
     // ── 数据结构 ──────────────────────────────────────────────────────────────
