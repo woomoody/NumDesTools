@@ -1,5 +1,5 @@
 {
-  "date": "2026-09-24",
+  "date": "2026-09-28",
   "models": [
     "claude-haiku-4-5-20251001",
     "claude-opus-5-5",
@@ -12,9 +12,6 @@
     "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
     "gemini-3.1-pro-preview-customtools",
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
     "gemini-3.8-flash",
     "glm-5.3",
     "glm-5.3-flash",
