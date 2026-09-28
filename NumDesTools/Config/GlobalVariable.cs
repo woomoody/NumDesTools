@@ -149,7 +149,10 @@ namespace NumDesTools.Config
                         }
                     }
                     if (added > 0)
-                        lock (_saveLock) { SaveConfigCore(); }
+                        lock (_saveLock)
+                        {
+                            SaveConfigCore();
+                        }
                 }
                 catch (Exception ex)
                 {
@@ -158,11 +161,18 @@ namespace NumDesTools.Config
                     {
                         var corruptPath = FilePath + $".corrupt.{DateTime.Now:yyyyMMddHHmmss}";
                         File.Copy(FilePath, corruptPath, overwrite: true);
-                        PluginLog.Write($"[Config] 配置文件损坏，已备份至 {corruptPath}，降级为默认配置: {ex.Message}");
+                        PluginLog.Write(
+                            $"[Config] 配置文件损坏，已备份至 {corruptPath}，降级为默认配置: {ex.Message}"
+                        );
                     }
-                    catch { /* 备份失败不影响降级 */ }
+                    catch
+                    { /* 备份失败不影响降级 */
+                    }
                     _configData = CreateDefaultConfig();
-                    lock (_saveLock) { SaveConfigCore(); }
+                    lock (_saveLock)
+                    {
+                        SaveConfigCore();
+                    }
                 }
             }
             else
@@ -498,7 +508,11 @@ namespace NumDesTools.Config
             var tmp = Path.GetTempFileName();
             try
             {
-                File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.WriteAllText(
+                    tmp,
+                    content,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+                );
                 var bak = path + ".bak";
                 if (File.Exists(path))
                     File.Replace(tmp, path, bak, ignoreMetadataErrors: true);
@@ -517,11 +531,19 @@ namespace NumDesTools.Config
                     }
                     File.Move(tmp, path, overwrite: true);
                 }
-                catch { /* 尽力而为 */ }
+                catch (Exception ex)
+                {
+                    // 两条路都失败=本次配置没落盘，重启后改动会丢，必须留痕
+                    PluginLog.Write($"[Config] 配置写入失败 {path}: {ex.Message}");
+                }
             }
             finally
             {
-                try { File.Delete(tmp); } catch { }
+                try
+                {
+                    File.Delete(tmp);
+                }
+                catch { }
             }
         }
 

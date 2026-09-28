@@ -198,9 +198,10 @@ static class UnityProjectResolver
             );
             NumDesAddIn.GlobalValue.SaveConfig();
         }
-        catch
+        catch (Exception ex)
         {
-            // 缓存写失败不影响本次导出
+            // 缓存写失败不影响本次导出，但下次会重新弹窗，留痕便于排查
+            PluginLog.Write($"[UnityProjectResolver] 映射缓存保存失败: {ex.Message}");
         }
     }
 

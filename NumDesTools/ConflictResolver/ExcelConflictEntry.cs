@@ -634,8 +634,13 @@ public static class ExcelConflictEntry
 
                     // 同一仓库内已确认的 theirs 历史才影响自动选边；无法定位历史时维持普通三方规则。
                     using var history = TheirsRevertHistory.TryCreate(gitRoot, relPath);
-                    var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, resolvedBase,
-                        requireManual: false, logicalFileName: fileName);
+                    var diff = ExcelConflictDiffer.Diff(
+                        oursPath,
+                        theirsPath,
+                        resolvedBase,
+                        requireManual: false,
+                        logicalFileName: fileName
+                    );
                     history?.FlagReverts(diff);
                     diffResults[relPath] = diff;
                 }
@@ -966,7 +971,11 @@ public static class ExcelConflictEntry
                 repo.Index.Write();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // 失败时冲突仍留在 Index，用户会看到"已解决"却提交不了
+            PluginLog.Write($"[FinishGitAdd] git add 失败 {relativePath}: {ex.Message}");
+        }
     }
 
     // 返回 true=已应用/完成，false=用户取消
@@ -1223,11 +1232,17 @@ public static class ExcelConflictEntry
         {
             try
             {
-                using var history = gitRoot == null || relativePath == null ? null
-                    : TheirsRevertHistory.TryCreate(gitRoot, relativePath, knownTheirsSha);
-                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath,
+                using var history =
+                    gitRoot == null || relativePath == null
+                        ? null
+                        : TheirsRevertHistory.TryCreate(gitRoot, relativePath, knownTheirsSha);
+                diff = ExcelConflictDiffer.Diff(
+                    oursPath,
+                    theirsPath,
+                    basePath,
                     requireManual: true,
-                    logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath));
+                    logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath)
+                );
                 history?.FlagReverts(diff);
             }
             catch (Exception ex)

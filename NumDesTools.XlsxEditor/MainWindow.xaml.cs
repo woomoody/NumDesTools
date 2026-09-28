@@ -61,16 +61,31 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     // 不把 6.5 万个格子加入 grid.SelectedCells，只记录"选中了什么"。
     // 复制/删除时从元状态枚举全部行；选区高亮独立于聚光灯，只作用于可见容器。
     private SelectionKind _selectionKind = SelectionKind.None;
-    private int _selRow1, _selCol1, _selRow2, _selCol2; // 范围两端（SingleCell 时 _selRow1==_selRow2）
-    private int _anchorRow, _anchorCol; // Shift 锚点
+    private int _selRow1,
+        _selCol1,
+        _selRow2,
+        _selCol2; // 范围两端（SingleCell 时 _selRow1==_selRow2）
+    private int _anchorRow,
+        _anchorCol; // Shift 锚点
     private bool _isDraggingHeader; // 列头/行号拖动中
     private int _dragStartIndex; // 拖动起始列号/行号
+
     // 复制态: 记录复制时的选区范围, 渲染虚线边框(marquee selection), 下次选区变化时清除
     private bool _hasCopiedSelection;
     private SelectionKind _copiedKind;
-    private int _copiedR1, _copiedR2, _copiedC1, _copiedC2;
+    private int _copiedR1,
+        _copiedR2,
+        _copiedC1,
+        _copiedC2;
 
-    private enum SelectionKind { None, SingleCell, Range, EntireColumn, EntireRow }
+    private enum SelectionKind
+    {
+        None,
+        SingleCell,
+        Range,
+        EntireColumn,
+        EntireRow,
+    }
 
     public MainWindow()
     {
@@ -127,7 +142,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[Theme] OnAppThemeModeChanged error: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine(
+                $"[Theme] OnAppThemeModeChanged error: {ex.Message}"
+            );
         }
     }
 
@@ -253,7 +270,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var rowCount = grid.Items.Count;
         // 整列选择删所有行; 整行/范围/单格按 _selRow 范围
-        var (r1, r2) = _selectionKind == SelectionKind.EntireColumn ? (0, rowCount - 1) : (_selRow1 <= _selRow2 ? (_selRow1, _selRow2) : (_selRow2, _selRow1));
+        var (r1, r2) =
+            _selectionKind == SelectionKind.EntireColumn
+                ? (0, rowCount - 1)
+                : (_selRow1 <= _selRow2 ? (_selRow1, _selRow2) : (_selRow2, _selRow1));
         var (c1, c2) = (_selCol1 <= _selCol2) ? (_selCol1, _selCol2) : (_selCol2, _selCol1);
         var colCount = state.Store.ColumnCount;
 
@@ -312,7 +332,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var sw = Stopwatch.StartNew();
         // P3.2: 一次性流式构建 ColumnStore（弃用旧的"首屏 200 行 + 后台逐行 Dispatcher.Invoke 灌 DataTable"路径）。
-        var built = await Task.Run(() => BuildStoresFromExcel(path));
+        List<(string, ColumnStore, Dictionary<(int Row, int Col), string>, int)> built;
+        try
+        {
+            built = await Task.Run(() => BuildStoresFromExcel(path));
+        }
+        catch (Exception ex)
+        {
+            // 不恢复的话窗口会卡在禁用+等待光标，只能强关
+            Tabs.IsEnabled = true;
+            Cursor = Cursors.Arrow;
+            StatusText.Text = $"加载失败：{Path.GetFileName(path)}（{ex.Message}）";
+            return;
+        }
 
         var fileName = Path.GetFileName(path);
 
@@ -523,7 +555,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         );
         style.Setters.Add(new Setter(Control.FontSizeProperty, 11.0));
         style.Setters.Add(new Setter(TextBlock.FontSizeProperty, 11.0));
-        style.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrushes.SheetTabUnselectedBg));
+        style.Setters.Add(
+            new Setter(Control.BackgroundProperty, ThemeBrushes.SheetTabUnselectedBg)
+        );
         style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrushes.TextSecondary));
         style.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Normal));
         style.Triggers.Add(
@@ -742,7 +776,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // ContentPresenter 前景，盖过 Control.Foreground（截图证实冻结后主区字母不可见）。同时显式设
         // TextElement.Foreground + TextBlock.Foreground=White，让字母无论经哪层呈现都强制白色。
         style.Setters.Add(
-            new Setter(System.Windows.Documents.TextElement.ForegroundProperty, ThemeBrushes.TextForeground)
+            new Setter(
+                System.Windows.Documents.TextElement.ForegroundProperty,
+                ThemeBrushes.TextForeground
+            )
         );
         style.Setters.Add(new Setter(TextBlock.ForegroundProperty, ThemeBrushes.TextForeground));
         style.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Bold));
@@ -817,7 +854,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 行头样式：显式设背景+前景，确保深色主题下可见
         var rowHeaderStyle = new Style(typeof(DataGridRowHeader));
-        rowHeaderStyle.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrushes.TextForeground));
+        rowHeaderStyle.Setters.Add(
+            new Setter(Control.ForegroundProperty, ThemeBrushes.TextForeground)
+        );
         rowHeaderStyle.Setters.Add(new Setter(Control.BackgroundProperty, GridLineBrush));
         rowHeaderStyle.Setters.Add(new Setter(Control.BorderBrushProperty, GridLineBrush));
         rowHeaderStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0.5)));
@@ -945,8 +984,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 if (curCol < 0)
                     return;
 
-                if (Keyboard.Modifiers == ModifierKeys.Shift
-                    && _selectionKind is SelectionKind.EntireColumn or SelectionKind.SingleCell)
+                if (
+                    Keyboard.Modifiers == ModifierKeys.Shift
+                    && _selectionKind is SelectionKind.EntireColumn or SelectionKind.SingleCell
+                )
                 {
                     // Shift+点列头：从锚点列扩展到当前列
                     _selCol2 = curCol;
@@ -965,8 +1006,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 grid.SelectedCells.Clear();
                 SetCurrentCellToSelectionStart(grid);
                 ApplySelectionHighlight();
-                if (SpotlightToggle.IsChecked is true) ApplySpotlight();
-                try { grid.CaptureMouse(); } catch { }
+                if (SpotlightToggle.IsChecked is true)
+                    ApplySpotlight();
+                try
+                {
+                    grid.CaptureMouse();
+                }
+                catch { }
                 args.Handled = true;
                 return;
             }
@@ -979,8 +1025,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     return;
                 var curRow = grid.Items.IndexOf(rv);
 
-                if (Keyboard.Modifiers == ModifierKeys.Shift
-                    && _selectionKind is SelectionKind.EntireRow or SelectionKind.SingleCell)
+                if (
+                    Keyboard.Modifiers == ModifierKeys.Shift
+                    && _selectionKind is SelectionKind.EntireRow or SelectionKind.SingleCell
+                )
                 {
                     // Shift+点行号：从锚点行扩展到当前行
                     _selRow2 = curRow;
@@ -999,8 +1047,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 grid.SelectedCells.Clear();
                 SetCurrentCellToSelectionStart(grid);
                 ApplySelectionHighlight();
-                if (SpotlightToggle.IsChecked is true) ApplySpotlight();
-                try { grid.CaptureMouse(); } catch { }
+                if (SpotlightToggle.IsChecked is true)
+                    ApplySpotlight();
+                try
+                {
+                    grid.CaptureMouse();
+                }
+                catch { }
                 args.Handled = true;
                 return;
             }
@@ -1026,7 +1079,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             else if (Keyboard.Modifiers != ModifierKeys.Control)
             {
                 _selectionKind = SelectionKind.SingleCell;
-                
+
                 // 单格点击不清空 SelectedCells, 不 Handled — 让 DataGrid 正常处理 CurrentCell + 编辑态
                 _selRow1 = cellRow;
                 _selCol1 = cellCol;
@@ -1037,7 +1090,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
             ApplySelectionHighlight();
             // 单格选择由聚光灯负责扩展行列, 但只在聚光灯开时触发
-            if (SpotlightToggle.IsChecked is true && _selectionKind == SelectionKind.SingleCell) ApplySpotlight();
+            if (SpotlightToggle.IsChecked is true && _selectionKind == SelectionKind.SingleCell)
+                ApplySpotlight();
             // 单元格非 Shift 点击不 Handled, 让 DataGrid 正常处理 CurrentCell + 编辑，让 DataGrid 正常处理 CurrentCell
         };
 
@@ -1085,7 +1139,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (_isDraggingHeader)
             {
                 _isDraggingHeader = false;
-                try { grid.ReleaseMouseCapture(); } catch { }
+                try
+                {
+                    grid.ReleaseMouseCapture();
+                }
+                catch { }
             }
         };
 
@@ -1131,10 +1189,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         if (targetRow < grid.Items.Count && col1 < grid.Columns.Count)
         {
-            grid.CurrentCell = new DataGridCellInfo(
-                grid.Items[targetRow],
-                grid.Columns[col1]
-            );
+            grid.CurrentCell = new DataGridCellInfo(grid.Items[targetRow], grid.Columns[col1]);
         }
     }
 
@@ -1148,7 +1203,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var style = new Style(typeof(TextBlock));
         style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.NoWrap));
-        style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
+        style.Setters.Add(
+            new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis)
+        );
         return style;
     }
 
@@ -1767,15 +1824,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var rowCount = grid.Items.Count;
 
         // 整列选择复制所有行; 整行/范围/单格按 _selRow 范围
-        var (r1, r2) = _selectionKind == SelectionKind.EntireColumn ? (0, rowCount - 1) : (_selRow1 <= _selRow2 ? (_selRow1, _selRow2) : (_selRow2, _selRow1));
+        var (r1, r2) =
+            _selectionKind == SelectionKind.EntireColumn
+                ? (0, rowCount - 1)
+                : (_selRow1 <= _selRow2 ? (_selRow1, _selRow2) : (_selRow2, _selRow1));
 
         // 用 SortedDictionary 保持行/列顺序输出
         var rows = new SortedDictionary<int, SortedDictionary<int, string?>>();
 
         // 整行/整列从元状态枚举（大范围不逐格加入 SelectedCells）
         // 单格/范围/拖选从 grid.SelectedCells 读（DataGrid 原生多选管理）
-        if (_selectionKind is SelectionKind.SingleCell or SelectionKind.Range
-            && grid.SelectedCells.Count > 1)
+        if (
+            _selectionKind is SelectionKind.SingleCell or SelectionKind.Range
+            && grid.SelectedCells.Count > 1
+        )
         {
             // DataGrid 原生多选：从 SelectedCells 读
             foreach (var info in grid.SelectedCells)
@@ -1803,27 +1865,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 var colEnd = _selectionKind == SelectionKind.EntireRow ? colCount - 1 : c2;
                 var cols = new SortedDictionary<int, string?>();
 
-                if (_selectionKind == SelectionKind.EntireColumn && view is not null && store is not null)
+                if (
+                    _selectionKind == SelectionKind.EntireColumn
+                    && view is not null
+                    && store is not null
+                )
                 {
                     // 整列: 用 _rowOrder 反查 store 行号, 直接读 ColumnStore, 不物化 RowView
                     var storeRow = view.GetStoreRowIndex(r);
                     for (var c = colStart; c <= colEnd; c++)
                     {
-                        if (c < 0 || c >= colCount) continue;
+                        if (c < 0 || c >= colCount)
+                            continue;
                         cols[c] = store.GetCell(storeRow, c) ?? string.Empty;
                     }
                 }
                 else
                 {
                     // 整行/范围/单格: 行数少, 物化 RowView 可接受
-                    if (grid.Items[r] is not RowView rv) continue;
+                    if (grid.Items[r] is not RowView rv)
+                        continue;
                     for (var c = colStart; c <= colEnd; c++)
                     {
-                        if (c < 0 || c >= colCount) continue;
+                        if (c < 0 || c >= colCount)
+                            continue;
                         cols[c] = rv[c] ?? string.Empty;
                     }
                 }
-                if (cols.Count > 0) rows[r] = cols;
+                if (cols.Count > 0)
+                    rows[r] = cols;
             }
         }
 
@@ -1845,13 +1915,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Win32Clipboard.SetText(text);
             _hasCopiedSelection = true;
             _copiedKind = _selectionKind;
-            _copiedR1 = _selRow1; _copiedR2 = _selRow2;
-            _copiedC1 = _selCol1; _copiedC2 = _selCol2;
+            _copiedR1 = _selRow1;
+            _copiedR2 = _selRow2;
+            _copiedC1 = _selCol1;
+            _copiedC2 = _selCol2;
             ApplyMarqueeBorder();
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[xlsx-editor] clipboard copy failed: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine(
+                $"[xlsx-editor] clipboard copy failed: {ex.Message}"
+            );
         }
     }
 
@@ -2253,7 +2327,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // #8：行头样式与主 grid 完全一致（同背景 GridLineBrush、白字、居中）——去掉之前的差异化。
         var rowHeaderStyle = new Style(typeof(DataGridRowHeader));
-        rowHeaderStyle.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrushes.TextForeground));
+        rowHeaderStyle.Setters.Add(
+            new Setter(Control.ForegroundProperty, ThemeBrushes.TextForeground)
+        );
         rowHeaderStyle.Setters.Add(new Setter(Control.BackgroundProperty, GridLineBrush));
         rowHeaderStyle.Setters.Add(new Setter(Control.BorderBrushProperty, GridLineBrush));
         rowHeaderStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0.5)));
@@ -2539,7 +2615,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         ClearSelectionHighlight();
         // 选区变化时清除复制态虚线边框
-        if (_hasCopiedSelection) { _hasCopiedSelection = false; ClearMarqueeBorder(); }
+        if (_hasCopiedSelection)
+        {
+            _hasCopiedSelection = false;
+            ClearMarqueeBorder();
+        }
 
         // 单格选择由聚光灯负责扩展行列；选区高亮不参与，避免同色叠加
         if (_selectionKind == SelectionKind.SingleCell)
@@ -2554,12 +2634,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             currentCol = curCol.DisplayIndex;
         }
 
-        var (r1, r2) = (_selRow1 <= _selRow2)
-            ? (_selRow1, _selRow2)
-            : (_selRow2, _selRow1);
-        var (c1, c2) = (_selCol1 <= _selCol2)
-            ? (_selCol1, _selCol2)
-            : (_selCol2, _selCol1);
+        var (r1, r2) = (_selRow1 <= _selRow2) ? (_selRow1, _selRow2) : (_selRow2, _selRow1);
+        var (c1, c2) = (_selCol1 <= _selCol2) ? (_selCol1, _selCol2) : (_selCol2, _selCol1);
 
         // 只遍历可见行范围（虚拟化视口），不遍历全表 6.5万行
         var (visStart, visEnd) = GetVisibleRowRange(grid);
@@ -2594,11 +2670,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     continue;
 
                 // 单格选择时跳过当前格让原生焦点边框可见；整行/整列/范围选择时当前格也高亮
-                if (_selectionKind == SelectionKind.SingleCell && i == currentRow && colIdx == currentCol)
+                if (
+                    _selectionKind == SelectionKind.SingleCell
+                    && i == currentRow
+                    && colIdx == currentCol
+                )
                     continue;
 
-                if (col.GetCellContent(rowContainer)?.Parent is DataGridCell cell
-                    && cell.Background != DirtyCellBrush)
+                if (
+                    col.GetCellContent(rowContainer)?.Parent is DataGridCell cell
+                    && cell.Background != DirtyCellBrush
+                )
                 {
                     cell.Background = SelectionBackgroundBrush;
                 }
@@ -2606,8 +2688,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         // 冻结行 grid：只在整列/范围选择时同步列高亮，不同步行高亮（行索引不对应）
-        if (CurrentSheetState?.FrozenGrid is { } frozenGrid
-            && _selectionKind is SelectionKind.EntireColumn or SelectionKind.Range)
+        if (
+            CurrentSheetState?.FrozenGrid is { } frozenGrid
+            && _selectionKind is SelectionKind.EntireColumn or SelectionKind.Range
+        )
         {
             for (var i = 0; i < frozenGrid.Items.Count; i++)
             {
@@ -2618,8 +2702,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     var colIdx = col.DisplayIndex;
                     if (colIdx < c1 || colIdx > c2)
                         continue;
-                    if (col.GetCellContent(fRow)?.Parent is DataGridCell fCell
-                        && fCell.Background != DirtyCellBrush)
+                    if (
+                        col.GetCellContent(fRow)?.Parent is DataGridCell fCell
+                        && fCell.Background != DirtyCellBrush
+                    )
                     {
                         fCell.Background = SelectionBackgroundBrush;
                     }
@@ -2662,68 +2748,103 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         try
         {
-        var grid = _selectionGrid ?? CurrentMainGrid;
-        if (grid is null) { return; }
-        var (r1, r2) = (_copiedR1 <= _copiedR2) ? (_copiedR1, _copiedR2) : (_copiedR2, _copiedR1);
-        var (c1, c2) = (_copiedC1 <= _copiedC2) ? (_copiedC1, _copiedC2) : (_copiedC2, _copiedC1);
-        var (vs, ve) = GetVisibleRowRange(grid);
-        var applied = 0;
-
-        // 多选（grid.SelectedCells > 1）时从 SelectedCells 渲染 marquee，不用元状态
-        if (_copiedKind is SelectionKind.SingleCell or SelectionKind.Range
-            && grid.SelectedCells.Count > 1)
-        {
-            foreach (var info in grid.SelectedCells)
+            var grid = _selectionGrid ?? CurrentMainGrid;
+            if (grid is null)
             {
-                if (info.Item is not RowView rv || info.Column is null)
-                    continue;
-                var viewIdx = grid.Items.IndexOf(rv);
-                if (viewIdx < vs || viewIdx > ve)
-                    continue;
-                if (grid.ItemContainerGenerator.ContainerFromIndex(viewIdx) is not DataGridRow rowContainer)
-                    continue;
-                if (info.Column.GetCellContent(rowContainer)?.Parent is DataGridCell cell)
+                return;
+            }
+            var (r1, r2) =
+                (_copiedR1 <= _copiedR2) ? (_copiedR1, _copiedR2) : (_copiedR2, _copiedR1);
+            var (c1, c2) =
+                (_copiedC1 <= _copiedC2) ? (_copiedC1, _copiedC2) : (_copiedC2, _copiedC1);
+            var (vs, ve) = GetVisibleRowRange(grid);
+            var applied = 0;
+
+            // 多选（grid.SelectedCells > 1）时从 SelectedCells 渲染 marquee，不用元状态
+            if (
+                _copiedKind is SelectionKind.SingleCell or SelectionKind.Range
+                && grid.SelectedCells.Count > 1
+            )
+            {
+                foreach (var info in grid.SelectedCells)
                 {
-                    cell.Foreground = MarqueeForegroundBrush;
-                    applied++;
+                    if (info.Item is not RowView rv || info.Column is null)
+                        continue;
+                    var viewIdx = grid.Items.IndexOf(rv);
+                    if (viewIdx < vs || viewIdx > ve)
+                        continue;
+                    if (
+                        grid.ItemContainerGenerator.ContainerFromIndex(viewIdx)
+                        is not DataGridRow rowContainer
+                    )
+                        continue;
+                    if (info.Column.GetCellContent(rowContainer)?.Parent is DataGridCell cell)
+                    {
+                        cell.Foreground = MarqueeForegroundBrush;
+                        applied++;
+                    }
+                }
+                return;
+            }
+
+            // 整行/整列/单格从元状态渲染
+            for (var i = vs; i <= ve; i++)
+            {
+                var rowMatch = _copiedKind switch
+                {
+                    SelectionKind.EntireColumn => true,
+                    SelectionKind.EntireRow => i >= r1 && i <= r2,
+                    SelectionKind.Range => i >= r1 && i <= r2,
+                    SelectionKind.SingleCell => i == r1,
+                    _ => false,
+                };
+                if (!rowMatch)
+                    continue;
+                if (
+                    grid.ItemContainerGenerator.ContainerFromIndex(i)
+                    is not DataGridRow rowContainer
+                )
+                    continue;
+                foreach (var col in grid.Columns)
+                {
+                    var colIdx = col.DisplayIndex;
+                    var colMatch = _copiedKind switch
+                    {
+                        SelectionKind.EntireRow => true,
+                        SelectionKind.EntireColumn => colIdx >= c1 && colIdx <= c2,
+                        SelectionKind.Range => colIdx >= c1 && colIdx <= c2,
+                        SelectionKind.SingleCell => colIdx == c1,
+                        _ => false,
+                    };
+                    if (!colMatch)
+                        continue;
+                    if (col.GetCellContent(rowContainer)?.Parent is DataGridCell cell)
+                    {
+                        cell.Foreground = MarqueeForegroundBrush;
+                        applied++;
+                    }
                 }
             }
-            return;
         }
-
-        // 整行/整列/单格从元状态渲染
-        for (var i = vs; i <= ve; i++)
-        {
-            var rowMatch = _copiedKind switch { SelectionKind.EntireColumn => true, SelectionKind.EntireRow => i >= r1 && i <= r2, SelectionKind.Range => i >= r1 && i <= r2, SelectionKind.SingleCell => i == r1, _ => false };
-            if (!rowMatch) continue;
-            if (grid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow rowContainer) continue;
-            foreach (var col in grid.Columns)
-            {
-                var colIdx = col.DisplayIndex;
-                var colMatch = _copiedKind switch { SelectionKind.EntireRow => true, SelectionKind.EntireColumn => colIdx >= c1 && colIdx <= c2, SelectionKind.Range => colIdx >= c1 && colIdx <= c2, SelectionKind.SingleCell => colIdx == c1, _ => false };
-                if (!colMatch) continue;
-                if (col.GetCellContent(rowContainer)?.Parent is DataGridCell cell)
-                {
-                    cell.Foreground = MarqueeForegroundBrush;
-                    applied++;
-                }
-            }
+        catch
+        { /* marquee render failed, non-fatal */
         }
-        }
-        catch { /* marquee render failed, non-fatal */ }
     }
 
     private void ClearMarqueeBorder()
     {
         var grid = _selectionGrid ?? CurrentMainGrid;
-        if (grid is null) return;
+        if (grid is null)
+            return;
         var (vs, ve) = GetVisibleRowRange(grid);
         for (var i = vs; i <= ve; i++)
         {
-            if (grid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow rowContainer) continue;
+            if (grid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow rowContainer)
+                continue;
             foreach (var col in grid.Columns)
             {
-                if (col.GetCellContent(rowContainer)?.Parent is not DataGridCell cell) continue;
+                if (col.GetCellContent(rowContainer)?.Parent is not DataGridCell cell)
+                    continue;
                 if (cell.Foreground == MarqueeForegroundBrush)
                 {
                     cell.ClearValue(DataGridCell.ForegroundProperty);
@@ -2734,7 +2855,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private static (int Start, int End) GetVisibleRowRange(DataGrid grid)
     {
-        if (grid.Items.Count is 0) return (0, -1);
+        if (grid.Items.Count is 0)
+            return (0, -1);
         var start = 0;
         var end = grid.Items.Count - 1;
         if (FindScrollViewer(grid) is { } sv)
@@ -3251,15 +3373,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     internal static class Win32Clipboard
     {
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        [return: System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.Bool
+        )]
         private static extern bool OpenClipboard(IntPtr hWndNewOwner);
 
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        [return: System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.Bool
+        )]
         private static extern bool CloseClipboard();
 
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        [return: System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.Bool
+        )]
         private static extern bool EmptyClipboard();
 
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
@@ -3272,7 +3400,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         private static extern IntPtr GlobalLock(IntPtr hMem);
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        [return: System.Runtime.InteropServices.MarshalAs(
+            System.Runtime.InteropServices.UnmanagedType.Bool
+        )]
         private static extern bool GlobalUnlock(IntPtr hMem);
 
         private const uint CF_UNICODETEXT = 13;
@@ -3332,7 +3462,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
             // 全部失败：释放内存
             System.Runtime.InteropServices.Marshal.FreeHGlobal(hGlobal);
-            throw new System.ComponentModel.Win32Exception("Win32 OpenClipboard/SetClipboardData failed after 3 attempts");
+            throw new System.ComponentModel.Win32Exception(
+                "Win32 OpenClipboard/SetClipboardData failed after 3 attempts"
+            );
         }
     }
 }

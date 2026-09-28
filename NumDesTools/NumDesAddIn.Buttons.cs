@@ -1563,100 +1563,119 @@ public partial class NumDesAddIn
 
     public async void ModelDataCreat_Click(IRibbonControl control)
     {
-        var wk = App.ActiveWorkbook;
-        var workbookFullName = wk.FullName;
-        var path = wk.Path;
-        var ws = wk.ActiveSheet;
-        var sheetName = ws.Name;
-        if (!sheetName.Contains("【模板】"))
+        try
         {
-            MessageBox.Show($@"{sheetName}不是数据模板表，不能生成数据");
-            return;
-        }
-
-        var filesCollection = new SelfExcelFileCollector(path);
-        var files = filesCollection.GetAllExcelFilesPath();
-        var ids = _excelSeachStr
-            .Split([',', '\n', '\r', ' '], StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => s.Trim())
-            .Where(s => s.Length > 0)
-            .Distinct()
-            .ToList();
-
-        App.StatusBar = $"正在扫描 {files.Length} 个文件...";
-        var merged = await Task.Run(() =>
-            PubMetToExcelFunc.SearchModelKeyMiniExcelMulti(ids, files, true)
-        );
-        ExcelAsyncUtil.QueueAsMacro(() =>
-        {
-            if (App.ActiveWorkbook?.FullName != workbookFullName)
+            var wk = App.ActiveWorkbook;
+            var workbookFullName = wk.FullName;
+            var path = wk.Path;
+            var ws = wk.ActiveSheet;
+            var sheetName = ws.Name;
+            if (!sheetName.Contains("【模板】"))
+            {
+                MessageBox.Show($@"{sheetName}不是数据模板表，不能生成数据");
                 return;
-            var targetList = merged
-                .ToDictionary(
-                    kv => kv.Key,
-                    kv =>
-                    {
-                        var sorted = kv.Value.OrderBy(v => v, StringComparer.Ordinal).ToList();
-                        return sorted.Count > 1
-                            ? new List<string> { sorted.First(), sorted.Last() }
-                            : new List<string> { sorted.First(), sorted.First() };
-                    },
-                    StringComparer.Ordinal
-                )
-                .OrderBy(x => x.Key, StringComparer.Ordinal)
-                .ToDictionary(x => x.Key, x => x.Value);
+            }
 
-            var rows = targetList.Values.Sum(list => list.Count);
-            var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
-            var maxRow = targetValue.GetLength(0);
-            var maxCol = targetValue.GetLength(1);
-            ws.Range[ws.Cells[2, 3], ws.Cells[2 + maxRow - 1, 3 + maxCol - 1]].Value2 = targetValue;
+            var filesCollection = new SelfExcelFileCollector(path);
+            var files = filesCollection.GetAllExcelFilesPath();
+            var ids = _excelSeachStr
+                .Split([',', '\n', '\r', ' '], StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .Distinct()
+                .ToList();
+
+            App.StatusBar = $"正在扫描 {files.Length} 个文件...";
+            var merged = await Task.Run(() =>
+                PubMetToExcelFunc.SearchModelKeyMiniExcelMulti(ids, files, true)
+            );
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                if (App.ActiveWorkbook?.FullName != workbookFullName)
+                    return;
+                var targetList = merged
+                    .ToDictionary(
+                        kv => kv.Key,
+                        kv =>
+                        {
+                            var sorted = kv.Value.OrderBy(v => v, StringComparer.Ordinal).ToList();
+                            return sorted.Count > 1
+                                ? new List<string> { sorted.First(), sorted.Last() }
+                                : new List<string> { sorted.First(), sorted.First() };
+                        },
+                        StringComparer.Ordinal
+                    )
+                    .OrderBy(x => x.Key, StringComparer.Ordinal)
+                    .ToDictionary(x => x.Key, x => x.Value);
+
+                var rows = targetList.Values.Sum(list => list.Count);
+                var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
+                var maxRow = targetValue.GetLength(0);
+                var maxCol = targetValue.GetLength(1);
+                ws.Range[ws.Cells[2, 3], ws.Cells[2 + maxRow - 1, 3 + maxCol - 1]].Value2 =
+                    targetValue;
+                App.StatusBar = false;
+            });
+        }
+        catch (Exception ex)
+        {
             App.StatusBar = false;
-        });
+            PluginLog.Write($"[ModelDataCreat CRASH] {ex}");
+            MessageBox.Show(ex.Message, "生成模板数据出错");
+        }
     }
 
     public async void ModelDataCreat2_Click(IRibbonControl control)
     {
-        var wk = App.ActiveWorkbook;
-        var workbookFullName = wk.FullName;
-        var path = wk.Path;
-        var ws = wk.ActiveSheet;
-        var wsSheetName = ws.Name;
-        if (!wsSheetName.Contains("【模板】"))
+        try
         {
-            MessageBox.Show($@"{wsSheetName}不是数据模板表，不能生成数据");
-            return;
-        }
-
-        var sheetData = PubMetToExcel.ExcelDataToList(ws);
-        var title = sheetData.Item1;
-        List<List<object>> data = sheetData.Item2;
-        var sheetNameCol = title.IndexOf("表名");
-        var sheetNames = data.Select(row => row[sheetNameCol])
-            .Where(name => name is string && !string.IsNullOrEmpty((string)name))
-            .ToList();
-
-        var seachValue = $"*{title[1]}";
-        var files = sheetNames
-            .Select(sheetName => (string)PubMetToExcel.AliceFilePathFix(path, sheetName).Item1)
-            .ToArray();
-
-        App.StatusBar = $"正在扫描 {files.Length} 个文件...";
-        var targetList = await Task.Run(() =>
-            PubMetToExcelFunc.SearchModelKeyMiniExcel(seachValue, files, false, false)
-        );
-        ExcelAsyncUtil.QueueAsMacro(() =>
-        {
-            if (App.ActiveWorkbook?.FullName != workbookFullName)
+            var wk = App.ActiveWorkbook;
+            var workbookFullName = wk.FullName;
+            var path = wk.Path;
+            var ws = wk.ActiveSheet;
+            var wsSheetName = ws.Name;
+            if (!wsSheetName.Contains("【模板】"))
+            {
+                MessageBox.Show($@"{wsSheetName}不是数据模板表，不能生成数据");
                 return;
-            var rows = targetList.Values.Sum(list => list.Count);
-            var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
-            var maxRow = targetValue.GetLength(0);
-            var maxCol = targetValue.GetLength(1);
-            ws.Range[ws.Cells[3, 17], ws.Cells[3 + maxRow - 1, 17 + maxCol - 1]].Value2 =
-                targetValue;
+            }
+
+            var sheetData = PubMetToExcel.ExcelDataToList(ws);
+            var title = sheetData.Item1;
+            List<List<object>> data = sheetData.Item2;
+            var sheetNameCol = title.IndexOf("表名");
+            var sheetNames = data.Select(row => row[sheetNameCol])
+                .Where(name => name is string && !string.IsNullOrEmpty((string)name))
+                .ToList();
+
+            var seachValue = $"*{title[1]}";
+            var files = sheetNames
+                .Select(sheetName => (string)PubMetToExcel.AliceFilePathFix(path, sheetName).Item1)
+                .ToArray();
+
+            App.StatusBar = $"正在扫描 {files.Length} 个文件...";
+            var targetList = await Task.Run(() =>
+                PubMetToExcelFunc.SearchModelKeyMiniExcel(seachValue, files, false, false)
+            );
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                if (App.ActiveWorkbook?.FullName != workbookFullName)
+                    return;
+                var rows = targetList.Values.Sum(list => list.Count);
+                var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
+                var maxRow = targetValue.GetLength(0);
+                var maxCol = targetValue.GetLength(1);
+                ws.Range[ws.Cells[3, 17], ws.Cells[3 + maxRow - 1, 17 + maxCol - 1]].Value2 =
+                    targetValue;
+                App.StatusBar = false;
+            });
+        }
+        catch (Exception ex)
+        {
             App.StatusBar = false;
-        });
+            PluginLog.Write($"[ModelDataCreat2 CRASH] {ex}");
+            MessageBox.Show(ex.Message, "生成模板数据出错");
+        }
     }
 
     public void CheckHiddenCellVsto_Click(IRibbonControl control)
@@ -1814,9 +1833,10 @@ public partial class NumDesAddIn
                 }
                 PluginLog.Write($"[ExcelToLua] 全表导出：扫描到 {fileList.Count} 个 Excel");
             }
-            var exportedPaths = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(
-                StringComparer.OrdinalIgnoreCase
-            );
+            var exportedPaths = new System.Collections.Concurrent.ConcurrentDictionary<
+                string,
+                byte
+            >(StringComparer.OrdinalIgnoreCase);
             using var recording = ExcelExporter.RecordExportedPaths(
                 path => exportedPaths.TryAdd(Path.GetFullPath(path), 0),
                 strictFullExport: win.IsFullExport
@@ -1932,11 +1952,14 @@ public partial class NumDesAddIn
                 if (!string.IsNullOrEmpty(unityRoot))
                 {
                     var tablesOut = Path.Combine(unityRoot, "Assets", "LuaScripts", "Tables");
-                    var activeTables = exportedPaths.Keys
-                        .Where(path => string.Equals(
-                            Path.GetDirectoryName(path), tablesOut,
-                            StringComparison.OrdinalIgnoreCase
-                        ) && path.EndsWith(".lua.txt", StringComparison.OrdinalIgnoreCase))
+                    var activeTables = exportedPaths
+                        .Keys.Where(path =>
+                            string.Equals(
+                                Path.GetDirectoryName(path),
+                                tablesOut,
+                                StringComparison.OrdinalIgnoreCase
+                            ) && path.EndsWith(".lua.txt", StringComparison.OrdinalIgnoreCase)
+                        )
                         .ToArray();
                     if (failCount == 0 && fileList.Count > 0 && activeTables.Length > 0)
                     {
@@ -1945,7 +1968,9 @@ public partial class NumDesAddIn
                     }
                     else
                     {
-                        PluginLog.Write("[ExcelToLua] 全表导出失败或扫描/产物为空：不清理旧产物/meta、不 git add；部分成功的文件可能已更新。");
+                        PluginLog.Write(
+                            "[ExcelToLua] 全表导出失败或扫描/产物为空：不清理旧产物/meta、不 git add；部分成功的文件可能已更新。"
+                        );
                     }
                 }
             }
@@ -1983,11 +2008,20 @@ public partial class NumDesAddIn
 
     public async void CheckColFromExcelMulti_Click(IRibbonControl control)
     {
-        var wk = App.ActiveWorkbook;
-        var path = wk.FullName;
-        App.StatusBar = "正在扫描并清理冗余列...";
-        var targetList = await Task.Run(() => PubMetToExcelFunc.CheckColFromExcelMulti(path));
-        ExcelAsyncUtil.QueueAsMacro(() => ShowRedundantColumnResults(targetList));
+        try
+        {
+            var wk = App.ActiveWorkbook;
+            var path = wk.FullName;
+            App.StatusBar = "正在扫描并清理冗余列...";
+            var targetList = await Task.Run(() => PubMetToExcelFunc.CheckColFromExcelMulti(path));
+            ExcelAsyncUtil.QueueAsMacro(() => ShowRedundantColumnResults(targetList));
+        }
+        catch (Exception ex)
+        {
+            App.StatusBar = false;
+            PluginLog.Write($"[CheckColFromExcelMulti CRASH] {ex}");
+            MessageBox.Show(ex.Message, "清理冗余列出错");
+        }
     }
 
     private void ShowRedundantColumnResults(List<(string, string, int, int)> targetList)
