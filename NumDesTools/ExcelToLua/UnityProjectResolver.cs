@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Windows.Forms;
 using NumDesTools;
@@ -16,6 +17,12 @@ namespace NumDesTools.ExcelToLua;
 static class UnityProjectResolver
 {
     // 缓存存进 NumDesGlobalKey.json 的 "UnityProjectMap" 字段（复用现有配置，不新开文件）
+
+    // 默认 Encoder 会把中文路径转成 \uXXXX，配置文件里不可读
+    static readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     public static string Normalize(string path)
     {
@@ -185,7 +192,10 @@ static class UnityProjectResolver
     {
         try
         {
-            NumDesAddIn.GlobalValue.Value["UnityProjectMap"] = JsonSerializer.Serialize(map);
+            NumDesAddIn.GlobalValue.Value["UnityProjectMap"] = JsonSerializer.Serialize(
+                map,
+                _jsonOptions
+            );
             NumDesAddIn.GlobalValue.SaveConfig();
         }
         catch
