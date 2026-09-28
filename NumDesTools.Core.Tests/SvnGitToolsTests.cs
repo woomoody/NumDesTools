@@ -1,3 +1,5 @@
+using LibGit2Sharp;
+
 namespace NumDesTools.Tests;
 
 public class SvnGitToolsTests
@@ -16,5 +18,34 @@ public class SvnGitToolsTests
         // worktree 里 .git 是文件（gitdir: 指针），主仓是目录——两者都合法
         var gitPath = Path.Combine(root, ".git");
         Assert.True(Directory.Exists(gitPath) || File.Exists(gitPath));
+    }
+
+    [Fact]
+    public void FindGitRoot_InLinkedWorktree_ReturnsWorktreeDirectory()
+    {
+        var main = Path.Combine(Path.GetTempPath(), "fgr-" + Guid.NewGuid().ToString("N"));
+        var wt = main + "-wt";
+        try
+        {
+            Repository.Init(main);
+            using (var repo = new Repository(main))
+            {
+                var sig = new Signature("t", "t@example.invalid", DateTimeOffset.UtcNow);
+                repo.Commit("init", sig, sig, new CommitOptions { AllowEmptyCommit = true });
+                repo.Worktrees.Add("wt", wt, false);
+            }
+
+            Assert.Equal(Path.GetFullPath(wt), SvnGitTools.FindGitRoot(wt));
+            Assert.Equal(Path.GetFullPath(main), SvnGitTools.FindGitRoot(main));
+        }
+        finally
+        {
+            foreach (var d in new[] { wt, main })
+                try
+                {
+                    Directory.Delete(d, recursive: true);
+                }
+                catch { }
+        }
     }
 }

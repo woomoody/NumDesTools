@@ -119,7 +119,7 @@ public sealed class GitLogService(IGitCommandRunner runner)
         var records = new List<GitLogRecord>();
         await AddLogAsync(
             repositoryRoot,
-            ["log", "refs/heads", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
+            ["log", "--branches", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
             GitLogSource.Local,
             refsBySha,
             records,
@@ -128,7 +128,7 @@ public sealed class GitLogService(IGitCommandRunner runner)
         );
         await AddLogAsync(
             repositoryRoot,
-            ["log", "refs/remotes", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
+            ["log", "--remotes", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
             GitLogSource.Remote,
             refsBySha,
             records,
@@ -137,7 +137,7 @@ public sealed class GitLogService(IGitCommandRunner runner)
         );
         await AddLogAsync(
             repositoryRoot,
-            ["log", "refs/tags", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
+            ["log", "--tags", $"--pretty=format:{LogFormat}", "--date=iso-strict"],
             GitLogSource.Local,
             refsBySha,
             records,

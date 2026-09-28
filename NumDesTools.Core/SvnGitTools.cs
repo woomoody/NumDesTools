@@ -153,28 +153,13 @@ internal class SvnGitTools
         var gitDir = Repository.Discover(startPath);
         if (gitDir is null)
             return null;
-        // Repository.Discover 固定返回带尾部分隔符的路径("...\.git\")，Directory.GetParent
-        // 对带尾部分隔符的路径只会去掉斜杠返回原路径本身，不会真的往上一级——不去掉这个
-        // 尾部分隔符，FindGitRoot 返回的是 ".git" 目录，不是仓库根目录。
-        var trimmed = gitDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        // worktree 时 Discover 返回 "...\主仓\.git\worktrees\<name>\"，
-        // 向上找不到 ".git" 目录层——此时真实仓库根是 .git 文件（gitdir 指针）所在目录。
-        var probe = trimmed;
-        while (!string.IsNullOrEmpty(probe))
-        {
-            var candidate = Path.GetFileName(probe);
-            if (string.Equals(candidate, ".git", StringComparison.OrdinalIgnoreCase))
-                break;
-            probe = Path.GetDirectoryName(probe);
-        }
-        if (string.IsNullOrEmpty(probe))
-            return null;
-        if (File.Exists(probe))
-            return Path.GetDirectoryName(probe); // .git 是文件（worktree 指针）→ 根 = 文件所在目录
-        // .git 是目录：主仓 gitdir = "...\<root>\.git"；但 worktree 时
-        // gitDir 深达 "...\<root>\.git\worktrees\<name>"，trimmed 已是它。
-        // 此时 .git 目录的父级才是仓库根；普通主仓时 trimmed == gitdir 本身，父级同样是根。
-        return Directory.GetParent(probe)?.FullName;
+        // worktree 的 gitdir 在主仓 .git\worktrees\<name> 下，按目录层级反推会得到主仓根；
+        // WorkingDirectory 对主仓与 worktree 都返回真实工作目录。
+        using var repo = new Repository(gitDir);
+        return repo.Info.WorkingDirectory?.TrimEnd(
+            Path.DirectorySeparatorChar,
+            Path.AltDirectorySeparatorChar
+        );
     }
 
     public static bool IsFileModified(string filePath)

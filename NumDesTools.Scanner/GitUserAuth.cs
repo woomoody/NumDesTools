@@ -18,7 +18,7 @@ public static class GitUserAuth
     {
         try
         {
-            var repoRoot = FindGitRoot();
+            var repoRoot = SvnGitTools.FindGitRoot(Directory.GetCurrentDirectory());
             if (repoRoot == null)
                 return true; // 不在仓库内 → 放行（与插件一致）
 
@@ -47,19 +47,6 @@ public static class GitUserAuth
             PluginLog.Write($"[GitUserAuth] 验证异常，跳过（{ex.Message}）");
             return true; // 异常不阻塞正常使用（与插件一致）
         }
-    }
-
-    /// <summary>从当前目录向上找 .git 目录。</summary>
-    private static string? FindGitRoot()
-    {
-        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-        while (dir != null)
-        {
-            if (Directory.Exists(Path.Combine(dir.FullName, ".git")))
-                return dir.FullName;
-            dir = dir.Parent;
-        }
-        return null;
     }
 
     private static string ShowPasswordDialog()

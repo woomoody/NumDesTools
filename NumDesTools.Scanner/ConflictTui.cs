@@ -266,12 +266,13 @@ internal static class ConflictTui
     public static int RunConflictAdd(string[] args)
     {
         int idx = Array.IndexOf(args, "--conflict-add");
-        var repoRoot =
+        var startDir =
             idx >= 0 && idx + 1 < args.Length ? args[idx + 1] : Directory.GetCurrentDirectory();
 
-        if (!Directory.Exists(Path.Combine(repoRoot, ".git")))
+        var repoRoot = SvnGitTools.FindGitRoot(startDir);
+        if (repoRoot is null)
         {
-            AnsiConsole.MarkupLine($"[red]非 git 仓库：[/]{repoRoot}");
+            AnsiConsole.MarkupLine($"[red]非 git 仓库：[/]{Markup.Escape(startDir)}");
             return 1;
         }
 

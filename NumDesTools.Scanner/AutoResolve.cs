@@ -27,7 +27,7 @@ internal static class AutoResolve
         var quiet = args.Contains("--quiet");
 
         // 只在仓库内有效
-        var repoRoot = FindRepoRoot();
+        var repoRoot = SvnGitTools.FindGitRoot(Directory.GetCurrentDirectory());
         if (repoRoot == null)
         {
             if (!quiet) Console.Error.WriteLine("[auto-resolve] 当前目录不在 git 仓库内");
@@ -142,18 +142,6 @@ internal static class AutoResolve
         using var src = blob.GetContentStream();
         using var dst = new FileStream(outFile, FileMode.Create, FileAccess.Write);
         src.CopyTo(dst);
-    }
-
-    private static string? FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-        while (dir != null)
-        {
-            if (Directory.Exists(Path.Combine(dir.FullName, ".git")))
-                return dir.FullName;
-            dir = dir.Parent;
-        }
-        return null;
     }
 
     /// <summary>列出 index 中 UU 状态的 .xlsx 相对路径。</summary>
