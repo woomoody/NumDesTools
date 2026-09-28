@@ -150,6 +150,19 @@ public sealed class XlsxMergeDriverTests : IDisposable
     }
 
     [Fact]
+    public void BothSidesAddIdenticalSheet_BaseLacksIt_DiffSucceedsWithoutConflict()
+    {
+        var ancestor = MakeSheetVersion("$ancestor5.xlsx", null);
+        var ours = MakeSheetVersion("$ours5.xlsx", "same");
+        var theirs = MakeSheetVersion("$theirs5.xlsx", "same");
+
+        var diff = ExcelConflictDiffer.Diff(ours, theirs, ancestor, requireManual: true);
+
+        Assert.Empty(diff.SheetChanges);
+        Assert.False(diff.HasUnresolved);
+    }
+
+    [Fact]
     public void DeleteVersusModification_CanExplicitlyKeepTheirSheet()
     {
         var ancestor = MakeSheetVersion("$ancestor4.xlsx", "original");

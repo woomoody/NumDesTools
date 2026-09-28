@@ -106,4 +106,59 @@ public sealed class TheirsRevertHistoryTests
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void FormattedNumericCell_TheirsNeverTouched_IsNotRevertSuspect()
+    {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        var root = Path.Combine(Path.GetTempPath(), "revert-format-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Repository.Init(root);
+            using var repo = new Repository(root);
+            var sig = new Signature("test", "test@example.invalid", DateTimeOffset.UtcNow);
+            string Save(string file, double value, string other)
+            {
+                var path = Path.Combine(root, file);
+                using var pkg = new ExcelPackage();
+                var sheet = pkg.Workbook.Worksheets.Add("Sheet1");
+                sheet.Cells[2, 1].Value = "#注";
+                sheet.Cells[2, 2].Value = "id";
+                sheet.Cells[2, 3].Value = "rate";
+                sheet.Cells[2, 4].Value = "other";
+                sheet.Cells[5, 2].Value = 1001;
+                sheet.Cells[5, 3].Value = value;
+                sheet.Cells[5, 3].Style.Numberformat.Format = "0.00";
+                sheet.Cells[5, 4].Value = other;
+                pkg.SaveAs(new FileInfo(path));
+                return path;
+            }
+            Commit Commit(string message)
+            {
+                Commands.Stage(repo, "*");
+                return repo.Commit(message, sig, sig);
+            }
+            Save("Rate.xlsx", 1.5, "a");
+            var ancestor = Commit("base");
+            Commands.Checkout(repo, repo.CreateBranch("theirs", ancestor));
+            Save("Rate.xlsx", 1.5, "b");
+            var theirs = Commit("theirs edits another column");
+
+            var baseFile = Save("base.xlsx", 1.5, "a");
+            var oursFile = Save("ours.xlsx", 2.5, "a");
+            var theirsFile = Save("theirs.xlsx", 1.5, "b");
+            var diff = ExcelConflictDiffer.Diff(oursFile, theirsFile, baseFile);
+            Assert.False(diff.HasUnresolved);
+
+            using var history = TheirsRevertHistory.TryCreate(root, "Rate.xlsx", theirs.Sha, ancestor.Sha);
+            Assert.NotNull(history);
+            Assert.Equal(0, history.FlagReverts(diff));
+            Assert.False(diff.HasUnresolved);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
 }

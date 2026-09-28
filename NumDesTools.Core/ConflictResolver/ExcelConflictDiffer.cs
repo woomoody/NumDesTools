@@ -144,12 +144,16 @@ public static class ExcelConflictDiffer
         SheetBundle theirsBundle = new() { Sheets = new() };
         SheetBundle baseBundle = new() { Sheets = new() };
 
+        // 两边同名新增且内容相同的 sheet 不进 sheetChanges、仍在 sheetNames 里，但 base 没有它：
+        // 不去读（MiniExcel 读不存在的 sheet 会抛），下方回落为 null 走两方比对。
+        // theirs 缺选定 sheet 仍然抛出——那是文件结构异常，需要暴露给用户。
+        var baseSheets = sheetNames.Where(baseAllSheets.Contains).ToList();
         if (safeBase != null)
         {
             Parallel.Invoke(
                 () => oursBundle = ReadAllSheets(safeOurs, sheetNames, readMeta: true),
                 () => theirsBundle = ReadAllSheets(safeTheirs, sheetNames, readMeta: true),
-                () => baseBundle = ReadAllSheets(safeBase, sheetNames, readMeta: false)
+                () => baseBundle = ReadAllSheets(safeBase, baseSheets, readMeta: false)
             );
         }
         else

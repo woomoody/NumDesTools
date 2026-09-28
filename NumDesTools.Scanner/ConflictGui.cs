@@ -60,6 +60,23 @@ internal static class ConflictGui
                 return;
             }
 
+            // 语义一致时窗口"应用"按钮不可用只能关窗，会被当成取消；直接按 ours 写回。
+            if (!diff.HasChanges)
+            {
+                try
+                {
+                    ConflictApplier.Apply(diff, outPath, gitAdd);
+                    Console.WriteLine($"两边语义一致，已按 OURS 写回: {outPath}");
+                    exitCode = 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[ERROR] 写回失败: {ex.Message}");
+                    exitCode = 1;
+                }
+                return;
+            }
+
             MahAppsHelper.EnsureInitialized();
 
             var win = new ExcelConflictWindow(

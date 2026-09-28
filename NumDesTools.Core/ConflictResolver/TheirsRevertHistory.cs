@@ -40,14 +40,14 @@ public sealed class TheirsRevertHistory : IDisposable
                     if (ws?.Dimension == null) continue;
                     var headers = new Dictionary<string, int>(StringComparer.Ordinal);
                     for (var c = 1; c <= ws.Dimension.End.Column; c++)
-                        headers[ws.Cells[2, c].Text] = c;
+                        headers[CellString(ws, 2, c)] = c;
                     for (var r = 5; r <= ws.Dimension.End.Row; r++)
                     {
-                        if (!rows.TryGetValue(ws.Cells[r, 2].Text, out var cells)) continue;
+                        if (!rows.TryGetValue(CellString(ws, r, 2), out var cells)) continue;
                         foreach (var probe in cells)
                         {
                             if (probe.cell.IsRevertSuspect || !headers.TryGetValue(probe.cell.ColName, out var col)) continue;
-                            if (string.Equals(ws.Cells[r, col].Text, probe.cell.BaseValue, StringComparison.Ordinal)) continue;
+                            if (string.Equals(CellString(ws, r, col), probe.cell.BaseValue, StringComparison.Ordinal)) continue;
                             probe.cell.IsRevertSuspect = true;
                             probe.cell.IsExplicit = false;
                         }
@@ -62,6 +62,10 @@ public sealed class TheirsRevertHistory : IDisposable
         }
         return probes.Count(p => p.cell.IsRevertSuspect);
     }
+
+    // 必须与 Differ 的 MiniExcel 原始值 ToString() 同口径；.Text 是按数字格式渲染的显示文本。
+    private static string CellString(ExcelWorksheet ws, int row, int col) =>
+        ws.Cells[row, col].Value?.ToString() ?? string.Empty;
 
     private TheirsRevertHistory(Repository repo, string relativePath, Commit theirs, Commit ancestor)
     {
