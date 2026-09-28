@@ -10,6 +10,7 @@ namespace NumDesTools.Tests;
 /// 用真实 Item.xlsx（~6.5万行×85列）测「读入 / 排序 / 整列复制」三段耗时，供 A/B/C 选型对比。
 /// 只读，不修改原文件。跑 3 次取中位数，避免单次抖动误导结论。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class TuiMigrationBenchmarkC(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

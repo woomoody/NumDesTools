@@ -30,6 +30,7 @@ namespace NumDesTools.Tests;
 /// DataGrid 实际渲染、双 DataGrid 冻结行视觉同步、聚光灯高亮、tab 切换、脏标记刷新等。
 /// </para>
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class MainWindowBehaviorBaselineTests(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

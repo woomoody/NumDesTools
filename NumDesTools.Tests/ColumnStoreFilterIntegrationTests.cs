@@ -19,6 +19,7 @@ namespace NumDesTools.Tests;
 /// （不硬编码行数——真实文件会被外部修改，硬编码基线会脆断）。
 /// </para>
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class ColumnStoreFilterIntegrationTests(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

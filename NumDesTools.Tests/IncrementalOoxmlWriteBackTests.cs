@@ -12,6 +12,7 @@ namespace NumDesTools.Tests;
 /// 造合成模板（数字格+字符串格+混合格+样式）→ IncrementalOoxmlWriteBack.TryWrite → EPPlus 重开验证值正确。
 /// 跟 ExcelWriteBack（全量 EPPlus）写同样脏格，比对结果必须逐格一致。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class IncrementalOoxmlWriteBackTests : IDisposable
 {
     private readonly string _dir;

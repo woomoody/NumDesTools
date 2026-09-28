@@ -4,6 +4,7 @@ using OfficeOpenXml;
 
 namespace NumDesTools.Tests;
 
+[Trait("Category", "LocalData")]
 public sealed class OoxmlLazyReaderTests
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

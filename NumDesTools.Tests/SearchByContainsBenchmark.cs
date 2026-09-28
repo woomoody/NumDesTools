@@ -9,6 +9,7 @@ namespace NumDesTools.Tests;
 /// 结果写到系统临时目录下的 search_benchmark.txt
 /// 运行：dotnet test --filter "SearchByContainsBenchmark" -c Release
 /// </summary>
+[Trait("Category", "LocalData")]
 public class SearchByContainsBenchmark
 {
     private static readonly string IndexPath = Path.Combine(

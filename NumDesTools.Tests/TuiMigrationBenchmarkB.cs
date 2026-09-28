@@ -11,6 +11,7 @@ namespace NumDesTools.Tests;
 /// 复用方案C（<see cref="TuiMigrationBenchmarkC"/>）已验证过的 ColumnStore 读入，
 /// 只加序列化/进程往返这一段——这正是方案B相对A/C多出来的、需要单独量化的开销。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class TuiMigrationBenchmarkB(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

@@ -11,6 +11,7 @@ namespace NumDesTools.Tests;
 /// ExcelWriteBack.Write（原文件为模板）。断言改的格新值、未改格旧值、行列数不变；
 /// 二次保存无脏格应秒过。同时先记录 Item.xlsx 的实际格式（图表/公式/列宽），供报告。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class ItemXlsxWriteBackRoundTripTests : IDisposable
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

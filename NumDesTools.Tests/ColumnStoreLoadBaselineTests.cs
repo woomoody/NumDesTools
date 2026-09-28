@@ -34,6 +34,7 @@ namespace NumDesTools.Tests;
 /// 这不是回归，是 P3 消灭"首屏 200 + 后台逐行"卡顿根因的预期结果。
 /// </para>
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class ColumnStoreLoadBaselineTests(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

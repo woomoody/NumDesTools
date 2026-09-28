@@ -10,6 +10,7 @@ namespace NumDesTools.Tests;
 /// 用它做期望值可直接反映"ColumnStore 是否忠实还原旧路径的可见文本"。
 /// 沿用 <see cref="OoxmlLazyReaderTests"/> 的约定：直接依赖真实文件路径存在。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class ColumnStoreExcelLoaderTests
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

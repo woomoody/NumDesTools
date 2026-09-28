@@ -12,6 +12,7 @@ namespace NumDesTools.Tests;
 /// ③ 编辑 RowView 后 ColumnStore 对应位置真的被改。数字通过 <see cref="ITestOutputHelper"/> 打印。
 /// 沿用 <see cref="ColumnStoreExcelLoaderTests"/> 的约定：直接依赖真实文件路径存在。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class VirtualizationRealScaleTests(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";

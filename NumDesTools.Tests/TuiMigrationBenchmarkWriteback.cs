@@ -11,6 +11,7 @@ namespace NumDesTools.Tests;
 /// （参见 reference_xlsx_readwrite_benchmarks.md：EPPlus SaveAs ~4868ms 跟改动格数无关）。
 /// 本测试只测方案C（当前C#，复用现有 ExcelWriteBack），只读不改原文件（在临时副本上操作）。
 /// </summary>
+[Trait("Category", "LocalData")]
 public sealed class TuiMigrationBenchmarkWriteback(ITestOutputHelper output)
 {
     private const string ItemPath = @"C:\M1Work\public\Excels\Tables\Item.xlsx";
