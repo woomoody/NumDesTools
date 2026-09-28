@@ -1561,19 +1561,28 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
                     var toolCallId = tc["id"]?.ToString() ?? $"tc_{step}";
 
                     AddStep($"🔧 {toolName}({argsJson[..Math.Min(50, argsJson.Length)]})");
-                    var tcs = new TaskCompletionSource<string>();
-                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    string result;
+                    if (BackgroundTools.Contains(toolName))
                     {
-                        try
+                        // 网络/子进程工具内部同步阻塞可达数十秒，放主线程会冻住 Excel
+                        result = await Task.Run(() => ExecuteTool(toolName, argsJson));
+                    }
+                    else
+                    {
+                        var tcs = new TaskCompletionSource<string>();
+                        ExcelAsyncUtil.QueueAsMacro(() =>
                         {
-                            tcs.SetResult(ExecuteTool(toolName, argsJson));
-                        }
-                        catch (Exception ex)
-                        {
-                            tcs.SetResult($"工具执行异常: {ex.Message}");
-                        }
-                    });
-                    var result = await tcs.Task;
+                            try
+                            {
+                                tcs.SetResult(ExecuteTool(toolName, argsJson));
+                            }
+                            catch (Exception ex)
+                            {
+                                tcs.SetResult($"工具执行异常: {ex.Message}");
+                            }
+                        });
+                        result = await tcs.Task;
+                    }
                     AddStep($"   ↳ {result[..Math.Min(70, result.Length)]}");
 
                     messages.Add(
@@ -1601,9 +1610,7 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
                 _history.Add(new { role = "assistant", content = finalContent });
                 // 持久化用户消息 + 最终 assistant 消息
                 var db = new ChatHistoryManager();
-                var model2 =
-                    _lastUsedModel
-                    ?? AppServices.Config.Llm.Model;
+                var model2 = _lastUsedModel ?? AppServices.Config.Llm.Model;
                 var sid = _sessionId;
                 _ = db.SaveChatMessageAsync(
                     new ChatMessage
@@ -1825,6 +1832,22 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
 
         return (contentSb.ToString(), toolCallsList, streamPromptTokens, streamCompletionTokens);
     }
+
+    // 不碰 Excel COM 的工具，可在线程池执行；新增工具若访问 AppServices.App 不能加进来
+    private static readonly HashSet<string> BackgroundTools =
+    [
+        "download_image",
+        "generate_image",
+        "run_shell",
+        "web_fetch",
+        "parallel_tasks",
+        "read_file",
+        "write_file",
+        "list_directory",
+        "search_in_files",
+        "move_file",
+        "delete_file",
+    ];
 
     private static string ExecuteTool(string toolName, string argsJson)
     {
