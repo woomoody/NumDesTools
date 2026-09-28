@@ -2083,6 +2083,8 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
         var basePath = AppServices.Config.Paths.BasePath;
         if (string.IsNullOrEmpty(basePath))
             return "";
+        if (ExcelToLua.UnityProjectResolver.TryResolveCached(basePath) is { } unityRoot)
+            return Path.Combine(unityRoot, "Assets", "LuaScripts", "Tables");
         string jsonBase;
         if (
             basePath.Contains("Lte资源映射")

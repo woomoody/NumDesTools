@@ -3,10 +3,10 @@ using System.Text.RegularExpressions;
 using ExcelDna.Integration;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using MessageBox = System.Windows.MessageBox;
-
 using NumDesTools;
+using NumDesTools.ExcelToLua;
 using NumDesTools.Export;
+using MessageBox = System.Windows.MessageBox;
 
 #pragma warning disable CA1416
 
@@ -28,7 +28,13 @@ public static class ActivityRulesUpdater
             "ActivityTableRules.json"
         );
 
-    private static readonly string LuaRoot = @"C:\M1Work\Code\Assets\LuaScripts";
+    // 优先用已缓存的 Unity 项目根，别人机器上项目目录不叫 C:\M1Work\Code 也能找到
+    private static string LuaRoot =>
+        Path.Combine(
+            UnityProjectResolver.TryResolveCached() ?? @"C:\M1Work\Code",
+            "Assets",
+            "LuaScripts"
+        );
 
     private static string EnumCmdsPath =>
         Path.Combine(LuaRoot, "Logics", "DataStructures", "Definitions", "EnumCmds.lua.txt");
@@ -43,16 +49,17 @@ public static class ActivityRulesUpdater
     // ActivityManager if/elseif 块：
     //   data.type == EnumCmds.ActivityType.XxxName then
     //       logic = SomeLogicBase:Create(...)
-    private static readonly Regex RxTypeBlock =
-        new(
-            @"ActivityType\.(\w+)\s*then\s*\r?\n\s*logic\s*=\s*(\w+):Create",
-            RegexOptions.Compiled | RegexOptions.Multiline
-        );
+    private static readonly Regex RxTypeBlock = new(
+        @"ActivityType\.(\w+)\s*then\s*\r?\n\s*logic\s*=\s*(\w+):Create",
+        RegexOptions.Compiled | RegexOptions.Multiline
+    );
 
     // LogicBase 文件里首行 activityID 子表引用：
     //   self.config = Tables.XxxData[self.data.activityID]
-    private static readonly Regex RxTableRef =
-        new(@"Tables\.(\w+)\[self\.data\.activityID\]", RegexOptions.Compiled);
+    private static readonly Regex RxTableRef = new(
+        @"Tables\.(\w+)\[self\.data\.activityID\]",
+        RegexOptions.Compiled
+    );
 
     // ═════════════════════════════════════════════════════════════════════════
     // 公共入口
@@ -82,11 +89,15 @@ public static class ActivityRulesUpdater
         }
 
         // 2. 解析 ActivityManager → { 枚举名 → LogicBase类名 }
-        ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = "更新规则：读取 ActivityManager...");
+        ExcelAsyncUtil.QueueAsMacro(() =>
+            AppServices.App.StatusBar = "更新规则：读取 ActivityManager..."
+        );
         var logicMap = ParseActivityManagerMapping(report);
 
         // 3. 对每个 LogicBase 扫描 Tables.Xxx[activityID] → { LogicBase类名 → 子表luaKey }
-        ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = "更新规则：扫描 LogicBase 文件...");
+        ExcelAsyncUtil.QueueAsMacro(() =>
+            AppServices.App.StatusBar = "更新规则：扫描 LogicBase 文件..."
+        );
         var tableMap = BuildLogicToTableMap(logicMap.Values.Distinct().ToList(), report);
 
         // 4. 合并：enumName → typeNum → logicBase → luaKey

@@ -1,10 +1,10 @@
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using OfficeOpenXml;
 using NumDesTools;
 using NumDesTools.AutoInsert;
 using NumDesTools.Export;
 using NumDesTools.Sync;
+using OfficeOpenXml;
 
 namespace NumDesTools.Activity;
 
@@ -35,9 +35,12 @@ internal static class ActivityDataBackupTool
 
     internal static (string BackupRoot, string LiveRoot) LoadRoots()
     {
+        // 没单独配过正式表根目录时跟插件 BasePath 走，换机器不用改
         var liveRoot = AppServices.GlobalValue.Value.GetValueOrDefault(
             LiveRootKey,
-            DefaultLiveRoot
+            string.IsNullOrWhiteSpace(AppServices.Config.Paths.BasePath)
+                ? DefaultLiveRoot
+                : AppServices.Config.Paths.BasePath.TrimEnd('\\', '/')
         );
         var backupRoot = AppServices.GlobalValue.Value.GetValueOrDefault(
             BackupRootKey,
