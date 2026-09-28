@@ -90,15 +90,19 @@ public class ExcelSearchIndex
     /// <summary>
     /// 包含搜索：优先走 SortedKeys 连续数组（CPU 缓存友好），
     /// 用 Span.IndexOf 触发 .NET 9 内置 SIMD 路径，比 Dictionary 散列遍历快 2-4x。
-    /// maxCap 防止海量结果撑大调用方 Excel 单元格。
+    /// 先按列过滤命中，再用 maxCap 防止海量结果撑大调用方 Excel 单元格。
     /// </summary>
     public List<CellHit> SearchByContains(
         string keyword,
         StringComparison comparison,
-        int maxCap = 500
+        int maxCap = 500,
+        int colFilter = 0
     )
     {
         var result = new List<CellHit>();
+        if (maxCap <= 0)
+            return result;
+
         var kwSpan = keyword.AsSpan();
 
         var sorted = SortedKeys;
@@ -109,10 +113,16 @@ public class ExcelSearchIndex
             {
                 if (key.AsSpan().IndexOf(kwSpan, comparison) < 0)
                     continue;
-                if (Exact.TryGetValue(key, out var hits))
-                    result.AddRange(hits);
-                if (result.Count >= maxCap)
-                    break;
+                if (!Exact.TryGetValue(key, out var hits))
+                    continue;
+                foreach (var hit in hits)
+                {
+                    if (colFilter > 0 && hit.Col != colFilter)
+                        continue;
+                    result.Add(hit);
+                    if (result.Count == maxCap)
+                        return result;
+                }
             }
         }
         else
@@ -122,9 +132,14 @@ public class ExcelSearchIndex
             {
                 if (key.AsSpan().IndexOf(kwSpan, comparison) < 0)
                     continue;
-                result.AddRange(hits);
-                if (result.Count >= maxCap)
-                    break;
+                foreach (var hit in hits)
+                {
+                    if (colFilter > 0 && hit.Col != colFilter)
+                        continue;
+                    result.Add(hit);
+                    if (result.Count == maxCap)
+                        return result;
+                }
             }
         }
 

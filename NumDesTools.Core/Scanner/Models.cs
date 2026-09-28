@@ -16,7 +16,45 @@ public class ActivityTableRules
     public Dictionary<string, string> TypeTableMap { get; set; } = [];
 
     [JsonProperty("typeMultiSubTableRules")]
-    public Dictionary<string, List<string>> TypeMultiSubTableRules { get; set; } = [];
+    public Dictionary<string, List<MultiSubTableEntry>> TypeMultiSubTableRules { get; set; } = [];
+}
+
+// 兼容当前 JSON 的对象规则和旧版 xlsx 文件名字符串规则。
+[JsonConverter(typeof(MultiSubTableEntryConverter))]
+public class MultiSubTableEntry
+{
+    [JsonProperty("table")]       public string Table { get; set; } = "";
+    [JsonProperty("lookupField")] public string LookupField { get; set; } = "activityID";
+    [JsonProperty("desc")]        public string Desc { get; set; } = "";
+}
+
+public class MultiSubTableEntryConverter : JsonConverter<MultiSubTableEntry>
+{
+    public override MultiSubTableEntry? ReadJson(JsonReader reader, Type objectType,
+        MultiSubTableEntry? existingValue, bool hasExistingValue, JsonSerializer serializer)
+    {
+        if (reader.TokenType == JsonToken.String)
+        {
+            var file = (string?)reader.Value ?? "";
+            return new MultiSubTableEntry { Table = "Tables." + Path.GetFileNameWithoutExtension(file) };
+        }
+
+        var entry = new MultiSubTableEntry();
+        serializer.Populate(reader, entry);
+        return entry;
+    }
+
+    public override void WriteJson(JsonWriter writer, MultiSubTableEntry? value, JsonSerializer serializer)
+    {
+        writer.WriteStartObject();
+        writer.WritePropertyName("table");
+        writer.WriteValue(value?.Table);
+        writer.WritePropertyName("lookupField");
+        writer.WriteValue(value?.LookupField);
+        writer.WritePropertyName("desc");
+        writer.WriteValue(value?.Desc);
+        writer.WriteEndObject();
+    }
 }
 
 public class TableDef

@@ -125,6 +125,38 @@ public class ExcelSearchIndexContainsTests
         Assert.Equal(2, hits.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Contains_ColumnFilterBeforeCap_ReturnsExactly500LateColumnHits(bool sortedKeys)
+    {
+        var idx = MakeIndex("a_match", "z_match");
+        idx.Exact["a_match"] = Enumerable
+            .Range(1, 500)
+            .Select(row => new CellHit(0, 0, row, 2))
+            .ToList();
+        idx.Exact["z_match"] = Enumerable
+            .Range(501, 501)
+            .Select(row => new CellHit(0, 0, row, 7))
+            .ToList();
+        if (sortedKeys)
+            idx.BuildSortedKeys();
+
+        var filtered = idx.SearchByContains(
+            "match",
+            StringComparison.Ordinal,
+            maxCap: 500,
+            colFilter: 7
+        );
+        var unfiltered = idx.SearchByContains("match", StringComparison.Ordinal, maxCap: 500);
+
+        Assert.Equal(500, filtered.Count);
+        Assert.All(filtered, hit => Assert.Equal(7, hit.Col));
+        Assert.Equal(1000, filtered[499].Row);
+        Assert.Equal(500, unfiltered.Count);
+        Assert.All(unfiltered, hit => Assert.Equal(2, hit.Col));
+    }
+
     // ── RED 8：空索引不报错 ────────────────────────────────────────────────
 
     [Fact]

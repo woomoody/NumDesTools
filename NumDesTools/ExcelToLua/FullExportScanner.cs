@@ -50,18 +50,44 @@ public static class FullExportScanner
     }
 
     /// <summary>
-    /// 清空 Tables 输出目录下的 .txt 文件（lua 导出产物），保留 .meta（Unity GUID，导出器不重写）+ NonOutputTable 子文件夹。
-    /// 死文件 meta 由 PruneOrphanMetas 在导出后单独剪枝。
+    /// 仅在全部 Excel 成功导出之后，按本次实际写出的 Tables 顶层 txt 路径清理旧产物。
+    /// 不猜测 Excel 文件名（多 Sheet、拆表和 UI 表的文件名可能不同），不触及 NonOutputTable。
     /// </summary>
-    public static void CleanTablesOutput(string tablesOutputDir)
+    public static void PruneObsoleteOutputs(string tablesOutputDir, IEnumerable<string> exportedPaths)
     {
+        ArgumentNullException.ThrowIfNull(exportedPaths);
         if (string.IsNullOrWhiteSpace(tablesOutputDir) || !Directory.Exists(tablesOutputDir))
-            return;
+            throw new DirectoryNotFoundException($"Tables 输出目录不存在: {tablesOutputDir}");
 
-        foreach (var f in Directory.EnumerateFiles(tablesOutputDir, "*.txt", SearchOption.TopDirectoryOnly))
+        var root = Path.GetFullPath(tablesOutputDir);
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in exportedPaths)
         {
-            try { File.Delete(f); }
-            catch { /* 单文件删失败不阻塞 */ }
+            var fullPath = Path.GetFullPath(path);
+            if (!string.Equals(Path.GetDirectoryName(fullPath), root, StringComparison.OrdinalIgnoreCase)
+                || !fullPath.EndsWith(".lua.txt", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"不是 Tables 顶层 txt 导出产物: {path}", nameof(exportedPaths));
+            active.Add(fullPath);
+        }
+        if (active.Count == 0)
+            throw new ArgumentException("本次没有记录到 Tables 顶层 txt 导出产物，拒绝清理。", nameof(exportedPaths));
+
+        foreach (var txt in Directory.EnumerateFiles(root, "*.lua.txt", SearchOption.TopDirectoryOnly))
+        {
+            if (active.Contains(Path.GetFullPath(txt)))
+                continue;
+            File.Delete(txt);
+            var meta = txt + ".meta";
+            if (File.Exists(meta))
+                File.Delete(meta);
+        }
+
+        // 已消失的旧表可能只剩 meta；活跃导出产物的 GUID 始终保留。
+        foreach (var meta in Directory.EnumerateFiles(root, "*.lua.txt.meta", SearchOption.TopDirectoryOnly))
+        {
+            var txt = meta[..^".meta".Length];
+            if (!active.Contains(Path.GetFullPath(txt)))
+                File.Delete(meta);
         }
     }
 
@@ -117,8 +143,14 @@ public static class FullExportScanner
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var p = Process.Start(psi);
-        if (p != null && !p.WaitForExit(30_000))
+        using var p = Process.Start(psi)
+            ?? throw new InvalidOperationException("无法启动 git add 进程。");
+        if (!p.WaitForExit(30_000))
+        {
             p.Kill();
+            throw new TimeoutException("git add 超时。");
+        }
+        if (p.ExitCode != 0)
+            throw new InvalidOperationException($"git add 退出码 {p.ExitCode}: {p.StandardError.ReadToEnd()}");
     }
 }

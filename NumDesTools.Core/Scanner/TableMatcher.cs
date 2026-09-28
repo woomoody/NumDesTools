@@ -143,11 +143,13 @@ public static class TableMatcher
             // 多子表（仅首期）
             if (includeMulti && rules.TypeMultiSubTableRules.TryGetValue(tNum, out var multiList))
             {
-                foreach (var excel in multiList)
+                foreach (var entry in multiList)
                 {
+                    if (string.IsNullOrWhiteSpace(entry.Table)) continue;
+                    var excel = entry.Table.Replace("Tables.", "") + ".xlsx";
                     if (!seenExcel.Add(excel) || ExcludedExcel.Contains(excel)) continue;
                     results.Add(new TableMatch(excel, $"type={tNum} 关联表（activityID 引用）",
-                        [], "activityID", tNum));
+                        [], string.IsNullOrWhiteSpace(entry.LookupField) ? "activityID" : entry.LookupField, tNum));
                 }
             }
         }

@@ -71,6 +71,25 @@ public class ExcelConflictDifferTests : IDisposable
     }
 
     [Fact]
+    public void Diff_WhenOtherFileCannotReadSelectedSheet_ThrowsWithFileAndSheetContext()
+    {
+        var ours = MakeXlsx(("1001", "A"));
+        var theirs = MakeXlsx(("1001", "B"));
+        using (var package = new ExcelPackage(new FileInfo(theirs)))
+        {
+            package.Workbook.Worksheets["Sheet1"].Name = "OtherSheet";
+            package.Save();
+        }
+
+        var aggregate = Assert.Throws<AggregateException>(() => ExcelConflictDiffer.Diff(ours, theirs));
+        var exception = Assert.IsType<InvalidDataException>(Assert.Single(aggregate.Flatten().InnerExceptions));
+
+        Assert.Contains(theirs, exception.Message);
+        Assert.Contains("Sheet1", exception.Message);
+        Assert.IsType<InvalidOperationException>(exception.InnerException);
+    }
+
+    [Fact]
     public void Diff_DuplicateKeys_AreReportedAsUnsafe()
     {
         var ours = MakeXlsx(("1001", "A"), ("1001", "A重复"));

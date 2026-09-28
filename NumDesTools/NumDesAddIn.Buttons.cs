@@ -1801,22 +1801,26 @@ public partial class NumDesAddIn
             if (!ExcelExporter.EnsureUnityRoot(tablesPath))
                 return;
 
-            // 全表导出模式：清 txt（保留 meta）→ 扫 3 目录全表导出 → 剪孤儿 meta → 一次 git add
+            // 全表模式先扫描，旧 txt/meta 保持不动；仅全成功后清理真正消失的产物。
             if (win.IsFullExport)
             {
                 fileList = FullExportScanner.ScanAllExcels(
                     Path.GetDirectoryName(tablesPath.TrimEnd('\\', '/')) ?? tablesPath
                 );
-                var unityRoot = ExcelExporter.CurrentUnityRoot;
-                if (!string.IsNullOrEmpty(unityRoot))
+                if (fileList.Count == 0)
                 {
-                    var tablesOut = Path.Combine(unityRoot, "Assets", "LuaScripts", "Tables");
-                    // 阶段1：只删 txt（保留 meta，防 GUID 重置）
-                    FullExportScanner.CleanTablesOutput(tablesOut);
-                    // 阶段2 之后（导出完成）会剪孤儿 meta + git add，见 NotifyUnityForNewFiles 之后
+                    PluginLog.Write("[ExcelToLua] 全表扫描没有找到 Excel，拒绝清理旧导出产物。");
+                    return;
                 }
                 PluginLog.Write($"[ExcelToLua] 全表导出：扫描到 {fileList.Count} 个 Excel");
             }
+            var exportedPaths = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(
+                StringComparer.OrdinalIgnoreCase
+            );
+            using var recording = ExcelExporter.RecordExportedPaths(
+                path => exportedPaths.TryAdd(Path.GetFullPath(path), 0),
+                strictFullExport: win.IsFullExport
+            );
 
             // Localizations 文件（需要 MergeLocalization）必须串行，其余并行处理
             var locFiles = fileList
@@ -1918,24 +1922,38 @@ public partial class NumDesAddIn
 
             failCount += errors.Count;
 
-            if (ExcelExporter.NeedMergeLocalization)
+            if (ExcelExporter.NeedMergeLocalization && failCount == 0)
                 ExcelExporter.MergeLocalizationLuaFile();
 
-            ExcelExporter.NotifyUnityForNewFiles();
-
-            // 全表模式：导出后剪孤儿 meta（死表 txt 没回来 → 删对应 meta）→ 一次 git add
+            // 全表模式：全成功后才清理旧产物/meta，并执行一次 git add
             if (win.IsFullExport)
             {
                 var unityRoot = ExcelExporter.CurrentUnityRoot;
                 if (!string.IsNullOrEmpty(unityRoot))
                 {
                     var tablesOut = Path.Combine(unityRoot, "Assets", "LuaScripts", "Tables");
-                    // 阶段3：剪孤儿 meta（同名 txt 不存在 = 死文件）
-                    FullExportScanner.PruneOrphanMetas(tablesOut);
-                    // 阶段4：一次 git add 纳入 删 txt + 新 txt + 删 meta
-                    FullExportScanner.GitAddTablesAndLocalizations(unityRoot);
+                    var activeTables = exportedPaths.Keys
+                        .Where(path => string.Equals(
+                            Path.GetDirectoryName(path), tablesOut,
+                            StringComparison.OrdinalIgnoreCase
+                        ) && path.EndsWith(".lua.txt", StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                    if (failCount == 0 && fileList.Count > 0 && activeTables.Length > 0)
+                    {
+                        FullExportScanner.PruneObsoleteOutputs(tablesOut, activeTables);
+                        FullExportScanner.GitAddTablesAndLocalizations(unityRoot);
+                    }
+                    else
+                    {
+                        PluginLog.Write("[ExcelToLua] 全表导出失败或扫描/产物为空：不清理旧产物/meta、不 git add；部分成功的文件可能已更新。");
+                    }
                 }
             }
+
+            if (failCount == 0)
+                ExcelExporter.NotifyUnityForNewFiles();
+            else
+                ExcelExporter.ClearNewFiles();
 
             sw.Stop();
             var summary =
@@ -1949,16 +1967,6 @@ public partial class NumDesAddIn
         {
             PluginLog.Write($"[ExcelToLua] 导出整体崩溃: {ex}");
             return;
-        }
-
-        // 并行后 _newFiles 内部状态可能损坏，先清空再通知，避免遍历时崩溃
-        ExcelExporter.ClearNewFiles();
-        try
-        {
-            ExcelExporter.NotifyUnityForNewFiles();
-        }
-        catch
-        { /* ignore */
         }
 
         // 批量导出会解析大量大文件(Item/Icon/Type等30MB+)，NPOI/EPPlus产生的大对象大多进大对象

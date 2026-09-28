@@ -235,16 +235,9 @@ public static class ExcelConflictDiffer
                     .Cast<IDictionary<string, object>>()
                     .ToList();
             }
-            catch
+            catch (Exception ex)
             {
-                bundle.Sheets[sheetName] = new SheetData
-                {
-                    Columns = [],
-                    Rows = [],
-                    TypeRow = new(),
-                    LabelRow = new(),
-                };
-                continue;
+                throw new InvalidDataException($"读取 Excel 文件 '{path}' 的 Sheet '{sheetName}' 失败。", ex);
             }
 
             if (allRows.Count < 2)

@@ -3,7 +3,7 @@ namespace NumDesTools.Scanner;
 /// <summary>
 /// L2 — 跨表引用完整性校验：
 ///   1. FieldDef.refTable 指定的字段值必须在目标表的 keyField 中存在
-///   2. ActivityClientData.type → typeTableMap / typeSubTableRules 对应子表必须存在该 activityID
+///   2. ActivityClientData.type → 单子表及多子表规则对应的引用必须存在
 ///   3. 数组字段（refIsArray=true）拆分后逐个校验
 /// </summary>
 public static class L2_RefValidator
@@ -64,30 +64,54 @@ public static class L2_RefValidator
             // ── 2. 主表 type → 子表 activityID 校验 ────────────────────────
             if (!isMainTable) continue;
             if (!data.TryGetValue("type", out var typeStr) || string.IsNullOrWhiteSpace(typeStr)) continue;
-            if (!data.TryGetValue("activityID", out var actId) || string.IsNullOrWhiteSpace(actId) || actId == "0") continue;
-
-            string? subExcel = null;
-            string  lookupFd = "activityID";
-
-            if (rules.TypeSubTableRules.TryGetValue(typeStr, out var subRule))
+            // 单子表沿用原 activityID 条件；多子表可独立用自定义字段或主表 id。
+            if (data.TryGetValue("activityID", out var actId) && !string.IsNullOrWhiteSpace(actId) && actId != "0")
             {
-                subExcel = subRule.Table?.Replace("Tables.", "") + ".xlsx";
-                lookupFd = subRule.LookupField;
+                string? subExcel = null;
+                string lookupFd = "activityID";
+
+                if (rules.TypeSubTableRules.TryGetValue(typeStr, out var subRule))
+                {
+                    subExcel = subRule.Table?.Replace("Tables.", "") + ".xlsx";
+                    lookupFd = subRule.LookupField;
+                }
+                else if (rules.TypeTableMap.TryGetValue(typeStr, out var mapped))
+                {
+                    subExcel = mapped.Replace("Tables.", "") + ".xlsx";
+                }
+
+                if (!string.IsNullOrEmpty(subExcel))
+                {
+                    var subKeys = GetOrLoadKeys(tablesDir, subExcel, lookupFd, keySetCache);
+                    if (subKeys.Count > 0 && !subKeys.Contains(actId))
+                        report.Issues.Add(new ValidationIssue(
+                            Severity.Error, "L2", def.ExcelFile, rowNum, "activityID",
+                            $"type={typeStr} 子表 {subExcel} 中找不到 {lookupFd}={actId}"));
+                }
             }
-            else if (rules.TypeTableMap.TryGetValue(typeStr, out var mapped))
+
+            // 多子表为额外的存在性约束，与上述单子表规则同时生效。
+            // 即使目标文件缺失或空表，所需引用仍然不存在。
+            if (rules.TypeMultiSubTableRules.TryGetValue(typeStr, out var multiRules))
             {
-                subExcel = mapped.Replace("Tables.", "") + ".xlsx";
+                foreach (var entry in multiRules)
+                {
+                    if (string.IsNullOrWhiteSpace(entry.Table)) continue;
+                    var multiExcel = entry.Table.Replace("Tables.", "") + ".xlsx";
+                    var sourceField = string.IsNullOrWhiteSpace(entry.LookupField) ? "activityID" : entry.LookupField;
+                    data.TryGetValue(sourceField, out var sourceValue);
+                    data.TryGetValue(def.KeyField, out var mainId);
+                    var lookupValue = !string.IsNullOrWhiteSpace(sourceValue) ? sourceValue : mainId;
+                    if (string.IsNullOrWhiteSpace(lookupValue)) continue;
+
+                    var targetKey = rules.Tables.FirstOrDefault(t => t.LuaKey == entry.Table)?.KeyField ?? "id";
+                    var multiKeys = GetOrLoadKeys(tablesDir, multiExcel, targetKey, keySetCache);
+                    if (!multiKeys.Contains(lookupValue))
+                        report.Issues.Add(new ValidationIssue(
+                            Severity.Error, "L2", def.ExcelFile, rowNum, sourceField,
+                            $"type={typeStr} 子表 {multiExcel} 中找不到 {targetKey}={lookupValue}"));
+                }
             }
-
-            if (string.IsNullOrEmpty(subExcel)) continue;
-
-            var subKeys = GetOrLoadKeys(tablesDir, subExcel, lookupFd, keySetCache);
-            if (subKeys.Count == 0) continue; // 子表文件不存在，跳过（不重复报缺失）
-
-            if (!subKeys.Contains(actId))
-                report.Issues.Add(new ValidationIssue(
-                    Severity.Error, "L2", def.ExcelFile, rowNum, "activityID",
-                    $"type={typeStr} 子表 {subExcel} 中找不到 {lookupFd}={actId}"));
         }
 
         return report;

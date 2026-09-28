@@ -10,25 +10,25 @@ namespace NumDesTools.ExcelToLua
         //excel文件夹
 
         // Unity 项目根，由 UnityProjectResolver 按 BasePath 推断+确认后缓存（取代硬编码 Code/）
-        static string _currentUnityRoot;
-        static string _resolvedBasePath;
+        static readonly System.Threading.AsyncLocal<string> _currentUnityRoot = new();
+        static readonly System.Threading.AsyncLocal<string> _resolvedBasePath = new();
 
         /// <summary>当前解析到的 Unity 项目根（EnsureUnityRoot 后有值），供调用方拿输出目录。</summary>
-        public static string CurrentUnityRoot => _currentUnityRoot;
+        public static string CurrentUnityRoot => _currentUnityRoot.Value;
 
-        static string LocalizationOutputTempFolder => $"{_currentUnityRoot}/Localizations/Lua";
+        static string LocalizationOutputTempFolder => $"{_currentUnityRoot.Value}/Localizations/Lua";
 
         //lua文件夹
-        static string LuaOutputFolder => $"{_currentUnityRoot}/Assets/LuaScripts/Tables";
+        static string LuaOutputFolder => $"{_currentUnityRoot.Value}/Assets/LuaScripts/Tables";
 
         //luatemp文件夹
-        static string LuaOutputTempFolder => $"{_currentUnityRoot}/Assets/LuaScripts/TablesTemp~";
+        static string LuaOutputTempFolder => $"{_currentUnityRoot.Value}/Assets/LuaScripts/TablesTemp~";
 
         static string LocalizationOutputFolder =>
-            $"{_currentUnityRoot}/Assets/LuaScripts/Localizations";
+            $"{_currentUnityRoot.Value}/Assets/LuaScripts/Localizations";
 
         //json文件夹
-        static string JsonOutputFolder => $"{_currentUnityRoot}/Assets/Game/Jsons";
+        static string JsonOutputFolder => $"{_currentUnityRoot.Value}/Assets/Game/Jsons";
 
         //导出json的excel列表
         static List<string> _toJsonExcels = new List<string>() { "Configs", "LocalizationFonts" };
@@ -81,12 +81,21 @@ namespace NumDesTools.ExcelToLua
         };
 
         // ReSharper disable once RedundantDefaultMemberInitializer
-        public static bool NeedMergeLocalization = false;
+        private static readonly System.Threading.AsyncLocal<bool> _needMergeLocalization = new();
+        public static bool NeedMergeLocalization
+        {
+            get => _needMergeLocalization.Value;
+            set => _needMergeLocalization.Value = value;
+        }
 
-        // 本次导出新增的文件（之前不存在），导出完成后通知 Unity 生成 meta
-        private static readonly List<string> _newFiles = [];
-        private static bool _suppressCliUi;
-        private static string _cliUnityRoot;
+        // 每次导出上下文拥有自己的文件集合；并行工作线程共享当前上下文中的线程安全 Bag。
+        private static readonly System.Threading.AsyncLocal<System.Collections.Concurrent.ConcurrentBag<string>> _newFiles = new();
+        private static System.Collections.Concurrent.ConcurrentBag<string> NewFiles =>
+            _newFiles.Value ??= new System.Collections.Concurrent.ConcurrentBag<string>();
+        private static readonly System.Threading.AsyncLocal<bool> _suppressCliUi = new();
+        private static readonly System.Threading.AsyncLocal<string> _cliUnityRoot = new();
+        private static readonly System.Threading.AsyncLocal<Action<string>> _recordOutput = new();
+        private static readonly System.Threading.AsyncLocal<bool> _strictFullExport = new();
 
         public static void ExportAllExcel()
         {
@@ -104,7 +113,7 @@ namespace NumDesTools.ExcelToLua
 
         public static void ExportAll(string[] files, int exportType = 0)
         {
-            _newFiles.Clear();
+            NewFiles.Clear();
             if (!EnsureUnityRoot())
                 return;
             List<FieldData> luaTableFields = new List<FieldData>();
@@ -154,7 +163,7 @@ namespace NumDesTools.ExcelToLua
 
             luaCheck.Dispose();
 
-            if (!_suppressCliUi)
+            if (!_suppressCliUi.Value)
             {
                 LogDisplay.RecordLine(
                     "[{0}] ,{1}",
@@ -175,16 +184,18 @@ namespace NumDesTools.ExcelToLua
             if (!UnityProjectResolver.IsUnityProject(unityRoot))
                 throw new DirectoryNotFoundException($"不是有效 Unity 项目根（缺少 Assets/ProjectSettings）：{unityRoot}");
 
-            _cliUnityRoot = Path.GetFullPath(unityRoot);
-            _suppressCliUi = true;
+            var previousRoot = _cliUnityRoot.Value;
+            var previousSuppress = _suppressCliUi.Value;
+            _cliUnityRoot.Value = Path.GetFullPath(unityRoot);
+            _suppressCliUi.Value = true;
             try
             {
                 ExportAll(files, exportType);
             }
             finally
             {
-                _suppressCliUi = false;
-                _cliUnityRoot = null;
+                _suppressCliUi.Value = previousSuppress;
+                _cliUnityRoot.Value = previousRoot;
             }
         }
 
@@ -203,23 +214,55 @@ namespace NumDesTools.ExcelToLua
             var outputPath = Path.Combine(outputDirectory, $"{tableName}.lua.txt");
             var lua = LuaCodeGenerator.ToLuaTable(data, $"Tables.{tableName}", null, false);
             Directory.CreateDirectory(outputDirectory);
-            File.WriteAllText(outputPath, lua.Replace("\r\n", "\n"));
+            ValidateLua($"Tables.{tableName}", lua, null);
+            WriteTextLfIfChanged(outputPath, lua);
             return outputPath;
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
-        public static void ClearNewFiles() => _newFiles.Clear();
+        public static void ClearNewFiles() => NewFiles.Clear();
+
+        /// <summary>记录本次真实导出路径；调用方在并行批次中使用线程安全的集合。</summary>
+        public static IDisposable RecordExportedPaths(Action<string> record, bool strictFullExport = false)
+        {
+            ArgumentNullException.ThrowIfNull(record);
+            var previous = _recordOutput.Value;
+            var previousStrict = _strictFullExport.Value;
+            var previousNewFiles = _newFiles.Value;
+            var previousNeedMerge = NeedMergeLocalization;
+            _newFiles.Value = new System.Collections.Concurrent.ConcurrentBag<string>();
+            NeedMergeLocalization = false;
+            _recordOutput.Value = record;
+            _strictFullExport.Value = strictFullExport;
+            return new OutputRecordingScope(previous, previousStrict, previousNewFiles, previousNeedMerge);
+        }
+
+        private sealed class OutputRecordingScope(
+            Action<string> previous,
+            bool previousStrict,
+            System.Collections.Concurrent.ConcurrentBag<string> previousNewFiles,
+            bool previousNeedMerge
+        ) : IDisposable
+        {
+            public void Dispose()
+            {
+                _recordOutput.Value = previous;
+                _strictFullExport.Value = previousStrict;
+                _newFiles.Value = previousNewFiles;
+                NeedMergeLocalization = previousNeedMerge;
+            }
+        }
 
         public static void NotifyUnityForNewFiles()
         {
-            if (_suppressCliUi)
+            if (_suppressCliUi.Value)
             {
-                _newFiles.Clear();
+                NewFiles.Clear();
                 return;
             }
-            if (_newFiles.Count == 0)
+            if (NewFiles.Count == 0)
                 return;
 
             var unityProcs = System
@@ -230,46 +273,46 @@ namespace NumDesTools.ExcelToLua
             if (unityProcs.Count > 0)
             {
                 SetForegroundWindow(unityProcs[0].MainWindowHandle);
-                PluginLog.Verbose($"[ExcelToLua] 激活 Unity 生成 {_newFiles.Count} 个 .meta");
+                PluginLog.Verbose($"[ExcelToLua] 激活 Unity 生成 {NewFiles.Count} 个 .meta");
             }
             else
             {
-                var fileList = string.Join("\n", _newFiles.Select(Path.GetFileName).Take(10));
-                var more = _newFiles.Count > 10 ? $"\n…共 {_newFiles.Count} 个" : "";
+                var fileList = string.Join("\n", NewFiles.Select(Path.GetFileName).Take(10));
+                var more = NewFiles.Count > 10 ? $"\n…共 {NewFiles.Count} 个" : "";
                 System.Windows.MessageBox.Show(
-                    $"导出完成，但有 {_newFiles.Count} 个新文件尚未生成 .meta：\n\n{fileList}{more}\n\n请打开 Unity 项目以自动生成。",
+                    $"导出完成，但有 {NewFiles.Count} 个新文件尚未生成 .meta：\n\n{fileList}{more}\n\n请打开 Unity 项目以自动生成。",
                     "需要打开 Unity",
                     System.Windows.MessageBoxButton.OK,
                     System.Windows.MessageBoxImage.Information
                 );
             }
 
-            _newFiles.Clear();
+            NewFiles.Clear();
         }
 
         // 取代 Application.dataPath：Unity 项目根由 Resolver 推断+确认+缓存。
         // 会话中途切 BasePath（换配置/换项目）则强制重解析，防写飞。
         public static bool EnsureUnityRoot(string basePath = null)
         {
-            if (_suppressCliUi && UnityProjectResolver.IsUnityProject(_cliUnityRoot))
+            if (_suppressCliUi.Value && UnityProjectResolver.IsUnityProject(_cliUnityRoot.Value))
             {
-                _currentUnityRoot = _cliUnityRoot;
+                _currentUnityRoot.Value = _cliUnityRoot.Value;
                 return true;
             }
             basePath ??= NumDesAddIn.BasePath;
             var normalized = UnityProjectResolver.Normalize(basePath);
             if (
-                _currentUnityRoot is not null
-                && normalized == _resolvedBasePath
-                && UnityProjectResolver.IsUnityProject(_currentUnityRoot)
+                _currentUnityRoot.Value is not null
+                && normalized == _resolvedBasePath.Value
+                && UnityProjectResolver.IsUnityProject(_currentUnityRoot.Value)
             )
             {
                 return true;
             }
 
-            _currentUnityRoot = UnityProjectResolver.Resolve(basePath);
-            _resolvedBasePath = normalized;
-            if (!UnityProjectResolver.IsUnityProject(_currentUnityRoot))
+            _currentUnityRoot.Value = UnityProjectResolver.Resolve(basePath);
+            _resolvedBasePath.Value = normalized;
+            if (!UnityProjectResolver.IsUnityProject(_currentUnityRoot.Value))
             {
                 PluginLog.Write("[ExcelToLua] 未确定 Unity 项目根，跳过导表。");
                 LogDisplay.RecordLine(
@@ -295,10 +338,12 @@ namespace NumDesTools.ExcelToLua
 
             if (File.Exists(path) && File.ReadAllText(path).Replace("\r\n", "\n") == text)
             {
+                _recordOutput.Value?.Invoke(path);
                 return;
             }
 
             File.WriteAllText(path, text);
+            _recordOutput.Value?.Invoke(path);
         }
 
         private static void CopyDirectory(string src, string dst)
@@ -378,7 +423,11 @@ namespace NumDesTools.ExcelToLua
         {
             List<SheetData> list = ExcelReader.Read(file, 1, 1, !isAll, exportType == 2);
             if (list.Count == 0 || list[0].fields.Count == 0)
+            {
+                if (_strictFullExport.Value)
+                    throw new InvalidDataException($"没有可导出的配置 Sheet: {file}");
                 return;
+            }
             int count = 1;
             if (isAll)
             {
@@ -477,6 +526,8 @@ namespace NumDesTools.ExcelToLua
                 {
                     if (data.name.Contains("#"))
                     {
+                        if (_strictFullExport.Value)
+                            throw new InvalidDataException($"跳过包含 # 的 Sheet: {file} / {data.name}");
                         continue;
                     }
 
@@ -493,6 +544,8 @@ namespace NumDesTools.ExcelToLua
                         PluginLog.Write(
                             $"配表名称非法 ：<<{fileName}>> 已跳过该表，相关策划需确认"
                         );
+                        if (_strictFullExport.Value)
+                            throw new InvalidDataException($"配表名称非法: {fileName}");
                         continue;
                     }
 
@@ -502,6 +555,8 @@ namespace NumDesTools.ExcelToLua
                     {
                         if (!ExportConstantLuaTable(data, output))
                         {
+                            if (_strictFullExport.Value)
+                                throw new InvalidDataException($"常量表未生成输出: {file}");
                             continue;
                         }
                         // ExportConstantLuaTable(data, output);
@@ -525,6 +580,8 @@ namespace NumDesTools.ExcelToLua
                             )
                         )
                         {
+                            if (_strictFullExport.Value)
+                                throw new InvalidDataException($"配置表未生成输出: {file} / {fileName}");
                             continue;
                         }
                     }
@@ -807,59 +864,46 @@ __RELATE_LOCALIZATION_TABLE_DATA()"
             Lua lua = null
         )
         {
-            #region 尝试模拟编译检测
-
-            if (name != "Localizations") // todo 检测黑名单(如果之后需要过滤多个表，再做hash处理)
-            {
-                var createLua = false; // 是否内部创建lua
-                if (lua == null)
-                {
-                    lua = new Lua();
-                    createLua = true;
-                }
-
-                try
-                {
-                    //创建必要的table信息，饱和罗列
-                    string s =
-                        @$"
-			Tables = {{}}	-- Tables 实例化，共用
-			{name.Split('_')[0]} = {{}} -- 子表用，父表实例化
-			Tables.SetDataTableMetatable = function() end -- 父表用，设置元表
-			Tables.SetSubTableMetatable = function() end -- 子表用，设置元表
-";
-                    string c = s + contents;
-                    // Debug.LogError(c);
-                    lua.DoString(c);
-                }
-                catch (Exception e)
-                {
-                    LogDisplay.RecordLine(
-                        "[{0}] ,配表导出文件无法正确编译，请检查配置。   :{1}",
-                        DateTime.Now.ToString(CultureInfo.InvariantCulture),
-                        name
-                    );
-
-                    LogDisplay.Show();
-
-                    PluginLog.Write(
-                        $"配表导出文件无法正确编译，请检查配置。   : {name}\n{e.Message}"
-                    ); //
-                    if (_suppressCliUi)
-                        throw new InvalidOperationException(
-                            $"配表导出文件无法正确编译，请检查配置。表: {name}",
-                            e
-                        );
-                }
-                if (createLua)
-                    lua.Dispose();
-            }
-
-            #endregion 尝试模拟编译检测
-
+            ValidateLua(name, contents, lua);
             WriteTextLfIfChanged(path, contents);
             if (!File.Exists(path + ".meta"))
-                _newFiles.Add(path);
+                NewFiles.Add(path);
+        }
+
+        private static void ValidateLua(string name, string contents, Lua lua)
+        {
+            if (name == "Localizations")
+                return;
+
+            var ownLua = lua is null;
+            if (ownLua)
+                lua = new Lua();
+            try
+            {
+                string setup = @$"
+            Tables = {{}}
+            {name.Split('_')[0]} = {{}}
+            Tables.SetDataTableMetatable = function() end
+            Tables.SetSubTableMetatable = function() end
+";
+                lua.DoString(setup + contents);
+            }
+            catch (Exception e)
+            {
+                LogDisplay.RecordLine(
+                    "[{0}] ,配表导出文件无法正确编译，请检查配置。   :{1}",
+                    DateTime.Now.ToString(CultureInfo.InvariantCulture),
+                    name
+                );
+                LogDisplay.Show();
+                PluginLog.Write($"配表导出文件无法正确编译，请检查配置。   : {name}\n{e.Message}");
+                throw new InvalidOperationException($"配表导出文件无法正确编译，请检查配置。表: {name}", e);
+            }
+            finally
+            {
+                if (ownLua)
+                    lua.Dispose();
+            }
         }
 
         public static void MergeLocalizationLuaFile()

@@ -286,7 +286,9 @@ public static class ConfigValidator
                 needed.Add(mapped.Replace("Tables.", "") + ".xlsx");
 
             if (rules.TypeMultiSubTableRules.TryGetValue(typeStr, out var multi))
-                foreach (var xls in multi) needed.Add(xls);
+                foreach (var entry in multi)
+                    if (!string.IsNullOrWhiteSpace(entry.Table))
+                        needed.Add(entry.Table.Replace("Tables.", "") + ".xlsx");
         }
 
         return all.Where(d => needed.Contains(d.ExcelFile)).ToList();

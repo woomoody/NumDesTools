@@ -48,35 +48,69 @@ public class FullExportScannerTests
     }
 
     [Fact]
-    public void CleanTablesOutput_DeletesTxt_KeepsMetaAndNonOutputTableSubdir()
+    public void PruneObsoleteOutputs_UsesActualExportPaths_KeepsActiveGuidAndNonOutputTable()
     {
         var tables = MkTempRoot("fclean_");
         Directory.CreateDirectory(tables);
         try
         {
-            // Tables 下：a.lua.txt, a.lua.txt.meta, b.lua.txt, b.lua.txt.meta + NonOutputTable/c.lua.txt
-            File.WriteAllText(Path.Combine(tables, "a.lua.txt"), "x");
-            File.WriteAllText(Path.Combine(tables, "a.lua.txt.meta"), "x");
-            File.WriteAllText(Path.Combine(tables, "b.lua.txt"), "x");
-            File.WriteAllText(Path.Combine(tables, "b.lua.txt.meta"), "x");
+            File.WriteAllText(Path.Combine(tables, "UIs.lua.txt"), "active");
+            File.WriteAllText(Path.Combine(tables, "UIs.lua.txt.meta"), "guid-active");
+            File.WriteAllText(Path.Combine(tables, "Old.lua.txt"), "old");
+            File.WriteAllText(Path.Combine(tables, "Old.lua.txt.meta"), "guid-old");
+            File.WriteAllText(Path.Combine(tables, "README.txt"), "manual notes");
             Directory.CreateDirectory(Path.Combine(tables, "NonOutputTable"));
-            File.WriteAllText(Path.Combine(tables, "NonOutputTable", "c.lua.txt"), "x");
-            File.WriteAllText(Path.Combine(tables, "NonOutputTable", "c.lua.txt.meta"), "x");
+            File.WriteAllText(Path.Combine(tables, "NonOutputTable", "Keep.lua.txt"), "keep");
 
-            FullExportScanner.CleanTablesOutput(tables);
+            FullExportScanner.PruneObsoleteOutputs(tables, new[] { Path.Combine(tables, "UIs.lua.txt") });
 
-            // .txt 删了，.meta 保留（防 GUID 重置）
-            Assert.False(File.Exists(Path.Combine(tables, "a.lua.txt")));
-            Assert.True(File.Exists(Path.Combine(tables, "a.lua.txt.meta")));
-            Assert.False(File.Exists(Path.Combine(tables, "b.lua.txt")));
-            Assert.True(File.Exists(Path.Combine(tables, "b.lua.txt.meta")));
-            // NonOutputTable 子文件夹 + 里面文件保留
-            Assert.True(Directory.Exists(Path.Combine(tables, "NonOutputTable")));
-            Assert.True(File.Exists(Path.Combine(tables, "NonOutputTable", "c.lua.txt")));
+            Assert.Equal("active", File.ReadAllText(Path.Combine(tables, "UIs.lua.txt")));
+            Assert.Equal("guid-active", File.ReadAllText(Path.Combine(tables, "UIs.lua.txt.meta")));
+            Assert.False(File.Exists(Path.Combine(tables, "Old.lua.txt")));
+            Assert.False(File.Exists(Path.Combine(tables, "Old.lua.txt.meta")));
+            Assert.Equal("keep", File.ReadAllText(Path.Combine(tables, "NonOutputTable", "Keep.lua.txt")));
+            Assert.Equal("manual notes", File.ReadAllText(Path.Combine(tables, "README.txt")));
         }
         finally
         {
             Cleanup(root: tables);
+        }
+    }
+
+    [Fact]
+    public void PruneObsoleteOutputs_EmptyRecordedOutputs_DoesNotDeleteAnything()
+    {
+        var tables = MkTempRoot("fempty_");
+        Directory.CreateDirectory(tables);
+        try
+        {
+            File.WriteAllText(Path.Combine(tables, "Old.lua.txt"), "old");
+            File.WriteAllText(Path.Combine(tables, "Old.lua.txt.meta"), "guid");
+            Assert.Throws<ArgumentException>(() => FullExportScanner.PruneObsoleteOutputs(tables, []));
+            Assert.Equal("old", File.ReadAllText(Path.Combine(tables, "Old.lua.txt")));
+            Assert.Equal("guid", File.ReadAllText(Path.Combine(tables, "Old.lua.txt.meta")));
+        }
+        finally
+        {
+            Cleanup(tables);
+        }
+    }
+
+    [Fact]
+    public void PruneObsoleteOutputs_RejectsOutputsOutsideTablesRoot()
+    {
+        var tables = MkTempRoot("fsafe_");
+        Directory.CreateDirectory(tables);
+        try
+        {
+            File.WriteAllText(Path.Combine(tables, "Old.lua.txt"), "old");
+            Assert.Throws<ArgumentException>(() =>
+                FullExportScanner.PruneObsoleteOutputs(tables, new[] { Path.Combine(tables, "..", "Elsewhere.lua.txt") }));
+            Assert.Equal("old", File.ReadAllText(Path.Combine(tables, "Old.lua.txt")));
+        }
+        finally
+        {
+            Cleanup(tables);
         }
     }
 

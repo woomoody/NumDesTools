@@ -228,13 +228,10 @@ internal sealed class ExcelIndexManager
         if (idx == null)
             return null;
 
-        var hits = idx.SearchByContains(keyword, StringComparison.OrdinalIgnoreCase);
+        var hits = idx.SearchByContains(keyword, StringComparison.OrdinalIgnoreCase, colFilter: colFilter);
         var root = _excelsRoot ?? "";
-        var query = hits.AsEnumerable();
-        if (colFilter > 0)
-            query = query.Where(h => h.Col == colFilter);
 
-        return query
+        return hits
             .Select(h =>
                 (
                     Path.Combine(
