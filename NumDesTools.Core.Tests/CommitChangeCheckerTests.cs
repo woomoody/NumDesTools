@@ -1,4 +1,5 @@
 using NumDesTools.Scanner;
+using OfficeOpenXml;
 using Xunit;
 
 namespace NumDesTools.Core.Tests;
@@ -64,5 +65,63 @@ public sealed class CommitChangeCheckerTests
             "迷你宾果玩法", ["764201", "764251", "764271"], "ActivityClientData.xlsx");
         Assert.Equal(3, fam.Ids.Count);
         Assert.Equal("ActivityClientData.xlsx", fam.SourceFile);
+    }
+
+    [Fact]
+    public void BuildFamilyIndex_StripsVariantLetterSuffix_GroupsIntoOneFamily()
+    {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        var path = Path.Combine(Path.GetTempPath(), $"acd-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            using (var pkg = new ExcelPackage())
+            {
+                var ws = pkg.Workbook.Worksheets.Add("Sheet1");
+                ws.Cells[5, 2].Value = "764201";
+                ws.Cells[5, 3].Value = "宾果-A";
+                ws.Cells[6, 2].Value = "764251";
+                ws.Cells[6, 3].Value = "宾果-B";
+                pkg.SaveAs(new FileInfo(path));
+            }
+
+            var families = CommitChangeChecker.BuildFamilyIndex(path);
+
+            var family = Assert.Single(families);
+            Assert.Equal("宾果", family.BaseName);
+            Assert.Equal(["764201", "764251"], family.Ids);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void DiffXlsxStreams_RowInsertedInMiddle_ReportsOnlyNewAndChangedRows()
+    {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        static MemoryStream Book(params (string Id, string Remark, string Value)[] rows)
+        {
+            using var pkg = new ExcelPackage();
+            var ws = pkg.Workbook.Worksheets.Add("Sheet1");
+            ws.Cells[2, 2].Value = "id";
+            ws.Cells[2, 3].Value = "remark";
+            ws.Cells[2, 4].Value = "value";
+            for (var i = 0; i < rows.Length; i++)
+            {
+                ws.Cells[5 + i, 2].Value = rows[i].Id;
+                ws.Cells[5 + i, 3].Value = rows[i].Remark;
+                ws.Cells[5 + i, 4].Value = rows[i].Value;
+            }
+            return new MemoryStream(pkg.GetAsByteArray());
+        }
+
+        using var oldBook = Book(("1", "a", "10"), ("2", "b", "20"), ("3", "c", "30"));
+        using var newBook = Book(("1", "a", "10"), ("9", "new", "90"), ("2", "b", "20"), ("3", "c", "31"));
+
+        var changes = CommitChangeChecker.DiffXlsxStreams(oldBook, newBook, "T.xlsx");
+
+        Assert.Equal(["9", "3"], changes.Select(c => c.RowId));
+        Assert.Equal("31", Assert.Single(changes[1].Cells).NewValue);
     }
 }

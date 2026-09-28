@@ -71,15 +71,17 @@ public static partial class CommitCheckRunner
             ?? throw new InvalidOperationException($"找不到区间终点提交: {until}");
         var sinceCommit = ResolveRev(repo, since);
 
-        // 从 until 往回走到 since（不含），只留非 merge（parents<=1）
-        var commits = new List<Commit>();
-        foreach (var c in repo.Commits)
+        // since..until（git 区间语义，since 不含），只留非 merge（parents<=1）。
+        var filter = new CommitFilter
         {
-            if (c.Sha == sinceCommit?.Sha) break;
-            if (c.Parents.Count() <= 1)
-                commits.Add(c);
-            if (commits.Count >= maxCommits) break;
-        }
+            IncludeReachableFrom = untilCommit,
+            ExcludeReachableFrom = sinceCommit,
+            SortBy = CommitSortStrategies.Topological | CommitSortStrategies.Time,
+        };
+        var commits = repo.Commits.QueryBy(filter)
+            .Where(c => c.Parents.Count() <= 1)
+            .Take(maxCommits)
+            .ToList();
         Console.WriteLine($"[check-commit] 待检提交（非 merge）: {commits.Count}");
         Console.WriteLine();
 

@@ -29,6 +29,18 @@ if (-not $hasLfs) {
     Write-Output "Unpushed commits contain LFS files (or detection failed) → push with LFS check."
 }
 
+# 新分支没有 upstream 时 pull 必然失败：直接 push -u 建立跟踪
+git rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    git symbolic-ref -q HEAD 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Output "Detached HEAD, nothing to push."; exit 1 }
+    Write-Output "No upstream, pushing new branch..."
+    git push -u origin HEAD
+    if ($LASTEXITCODE -eq 0) { Write-Output "Pushed successfully (upstream set)." }
+    else { Write-Output "Push failed (exit $LASTEXITCODE)." }
+    exit $LASTEXITCODE
+}
+
 Write-Output "Pulling with rebase..."
 git pull --rebase
 if ($LASTEXITCODE -eq 0) {

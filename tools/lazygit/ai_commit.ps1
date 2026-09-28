@@ -111,10 +111,10 @@ questions = {"commit_type": {"type": "choice", "options": ["feat","fix","refacto
         $ans = ($raw | ConvertFrom-Json).commit_type
         $jevType = $ans.choice
         $conf = [double]$ans.confidence
-        if ($jevType -and $conf -ge 0.6 -and $Subject -notmatch ('【' + $jevType + '】')) {
-            $fixed = $Subject -replace '^【AI生成】[a-z]+】', ('【AI生成】' + $jevType + '】')
+        if ($jevType -and $conf -ge 0.6 -and $Subject -notmatch ('^【AI生成】' + $jevType + '【')) {
+            $fixed = $Subject -replace '^【AI生成】[a-z]+(?=【)', ('【AI生成】' + $jevType)
             if ($fixed -ne $Subject) {
-                Write-Output "[judge] type corrected: $jevType (confidence=$([math]::Round($conf,2)))"
+                Write-Host "[judge] type corrected: $jevType (confidence=$([math]::Round($conf,2)))"
                 return $fixed
             }
         }

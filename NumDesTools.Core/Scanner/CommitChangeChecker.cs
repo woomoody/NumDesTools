@@ -94,7 +94,7 @@ public static partial class CommitChangeChecker
             if (string.IsNullOrEmpty(remark)) return "";
             // 去掉结尾的 -A/-B/-C/_A 等或孤字变体
             var s = Regex.Replace(remark, @"[-_\s]*[ABCD]{1,2}$", "");
-            s = Regex.Replace(remark, @"[-_]*\d+$", "");
+            s = Regex.Replace(s, @"[-_]*\d+$", "");
             return s.TrimEnd('-', '_', ' ');
         }
 
@@ -169,6 +169,7 @@ public static partial class CommitChangeChecker
         List<CellChange> Cells);
 
     /// <summary>用 EPPlus 对比两个 xlsx 流，输出行级变更（含 id 列与备注列定位）。</summary>
+    /// <remarks>按第 2 列 id 对齐行、按第 2 行字段名对齐列：中间插行/插列不会把后续整表判为变更。</remarks>
     public static List<RowChange> DiffXlsxStreams(Stream oldStream, Stream newStream, string fileLabel)
     {
         var result = new List<RowChange>();
@@ -180,40 +181,64 @@ public static partial class CommitChangeChecker
         foreach (var newWs in newPkg.Workbook.Worksheets)
         {
             var oldWs = oldPkg.Workbook.Worksheets[newWs.Name];
-            if (oldWs == null) continue;
+            if (oldWs?.Dimension == null || newWs.Dimension == null) continue;
 
-            // 表头识别：第2行字段名，第3行类型；id=第2列，备注=第3列
-            var maxRow = Math.Min(newWs.Dimension?.End.Row ?? 0, 500000);
-            for (var row = 5; row <= maxRow; row++)
+            var oldCols = ColumnsByName(oldWs);
+            var oldRows = RowsById(oldWs);
+            var newMaxCol = Math.Min(newWs.Dimension.End.Column, 200);
+            var newMaxRow = Math.Min(newWs.Dimension.End.Row, 500000);
+
+            for (var row = 5; row <= newMaxRow; row++)
             {
                 var newId = newWs.Cells[row, 2].Text?.Trim() ?? "";
-                var oldId = oldWs.Cells[row, 2].Text?.Trim() ?? "";
+                if (string.IsNullOrEmpty(newId)) continue;
+                var remark = newWs.Cells[row, 3].Text?.Trim() ?? "";
+
+                if (!oldRows.TryGetValue(newId, out var oldRow))
+                {
+                    result.Add(new RowChange(fileLabel, newWs.Name, row, newId, remark,
+                        [new CellChange(newWs.Name, row, "id", "", newId)]));
+                    continue;
+                }
 
                 var cells = new List<CellChange>();
-                var maxCol = Math.Min(newWs.Dimension?.End.Column ?? 0, 200);
-                for (var col = 3; col <= maxCol; col++)
+                for (var col = 3; col <= newMaxCol; col++)
                 {
-                    var ov = oldWs.Cells[row, col].Text ?? "";
+                    var name = newWs.Cells[2, col].Text?.Trim() ?? "";
                     var nv = newWs.Cells[row, col].Text ?? "";
+                    var ov = oldCols.TryGetValue(name, out var oldCol)
+                        ? oldWs.Cells[oldRow, oldCol].Text ?? ""
+                        : "";
                     if (ov != nv)
-                        cells.Add(new CellChange(newWs.Name, row,
-                            newWs.Cells[2, col].Text?.Trim() ?? $"col{col}", ov, nv));
+                        cells.Add(new CellChange(newWs.Name, row, name.Length > 0 ? name : $"col{col}", ov, nv));
                 }
 
                 if (cells.Count > 0)
-                {
-                    var remark = newWs.Cells[row, 3].Text?.Trim() ?? "";
                     result.Add(new RowChange(fileLabel, newWs.Name, row, newId, remark, cells));
-                }
-                else if (!string.IsNullOrEmpty(newId) && newId != oldId)
-                {
-                    // id 列本身变化（新增/改 id）
-                    result.Add(new RowChange(fileLabel, newWs.Name, row, newId,
-                        newWs.Cells[row, 3].Text?.Trim() ?? "",
-                        [new CellChange(newWs.Name, row, "id", oldId, newId)]));
-                }
             }
         }
         return result;
+    }
+
+    private static Dictionary<string, int> ColumnsByName(ExcelWorksheet ws)
+    {
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var col = 3; col <= Math.Min(ws.Dimension.End.Column, 200); col++)
+        {
+            var name = ws.Cells[2, col].Text?.Trim();
+            if (!string.IsNullOrEmpty(name)) map.TryAdd(name, col);
+        }
+        return map;
+    }
+
+    private static Dictionary<string, int> RowsById(ExcelWorksheet ws)
+    {
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var row = 5; row <= Math.Min(ws.Dimension.End.Row, 500000); row++)
+        {
+            var id = ws.Cells[row, 2].Text?.Trim();
+            if (!string.IsNullOrEmpty(id)) map.TryAdd(id, row);
+        }
+        return map;
     }
 }

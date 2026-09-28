@@ -91,11 +91,10 @@ public static class TypeSafeClient
             temperature = 0,
         }, JsonOpts);
 
-        var req = BuildHttpRequest(endpoint, payload, apiKey);
-
-        // 偶发空回包/网关闪断：整体重试一次
+        // 偶发空回包：整体重试一次（HttpRequestMessage 不可复用，每次重建）
         for (var attempt = 1; ; attempt++)
         {
+            using var req = BuildHttpRequest(endpoint, payload, apiKey);
             using var resp = await Client.SendAsync(req, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
@@ -107,9 +106,6 @@ public static class TypeSafeClient
             }
             catch (InvalidOperationException) when (attempt == 1)
             {
-                // 回包缺 JSON：重建消息再试一次（SendAsync 后 req.Content 可能被释放，重建请求）
-                req.Dispose();
-                req = BuildHttpRequest(endpoint, payload, apiKey);
             }
         }
     }

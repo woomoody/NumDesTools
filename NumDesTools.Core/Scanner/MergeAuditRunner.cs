@@ -71,6 +71,12 @@ public static class MergeAuditRunner
         Console.WriteLine($"[check-merge] 区间内变更 xlsx: {xlsxFiles.Count} 个");
         Console.WriteLine();
 
+        // LibGit2Sharp Repository 非线程安全：对侧 first-parent 链先在主线程物化成纯数据
+        var theirsChain = new List<HistoryCommit>();
+        for (var cur = theirs; cur != null && cur.Sha != baseCommit.Sha && theirsChain.Count < maxHistoryCommits;
+             cur = cur.Parents.FirstOrDefault())
+            theirsChain.Add(new HistoryCommit(cur.Sha, cur.Author.Name, cur.Author.When));
+
         int totalRevert = 0;
         int totalSameValue = 0;
 
@@ -86,7 +92,7 @@ public static class MergeAuditRunner
             var path = item.p;
             try
             {
-                var baseData = ReadRows(ExportBlob(repoPath, $"{baseCommit.Sha}:{path}"), out var header);
+                var baseData = ReadRows(ExportBlob(repoPath, $"{baseCommit.Sha}:{path}"), out var headers);
                 var oursData = ReadRows(ExportBlob(repoPath, $"{ours.Sha}:{path}"), out _);
                 var theirsData = ReadRows(ExportBlob(repoPath, $"{theirs.Sha}:{path}"), out _);
                 var mergedData = ReadRows(ExportBlob(repoPath, $"{mergeCommit.Sha}:{path}"), out _);
@@ -94,8 +100,7 @@ public static class MergeAuditRunner
                     return;
 
                 var (revert, sameValue) = AuditRows(
-                    repo, repoPath, theirs, baseCommit, path, header, baseData, oursData,
-                    theirsData, mergedData, maxHistoryCommits);
+                    repoPath, theirsChain, path, headers, baseData, oursData, theirsData, mergedData);
 
                 auditResults[path] = (revert, sameValue);
             }
@@ -133,11 +138,11 @@ public static class MergeAuditRunner
     }
 
     // ── 行级读取 ────────────────────────────────────────────────
-    // 返回: sheet → (rowKey → fullRow 文本数组)；读完删除临时文件
+    // 返回: sheet → (rowKey → fullRow 文本数组)；headers: sheet → 第 2 行字段名；读完删除临时文件
     private static Dictionary<string, Dictionary<string, string[]>>? ReadRows(
-            string? path, out string[] header)
+            string? path, out Dictionary<string, string[]> headers)
     {
-        header = [];
+        headers = new Dictionary<string, string[]>(StringComparer.Ordinal);
         if (path == null) return null;
         try
         {
@@ -145,20 +150,13 @@ public static class MergeAuditRunner
             using var pkg = new ExcelPackage(new FileInfo(path));
             var result = new Dictionary<string, Dictionary<string, string[]>>(StringComparer.Ordinal);
 
-            // 表头：第 2 行字段名（列名→下标），供审计列过滤与列定位
-            string[] hdrOut = [];
-            var ws0 = pkg.Workbook.Worksheets.FirstOrDefault();
-            if (ws0?.Dimension != null)
-            {
-                hdrOut = new string[ws0.Dimension.End.Column + 1];
-                for (var c = 1; c <= ws0.Dimension.End.Column; c++)
-                    hdrOut[c] = ws0.Cells[2, c].Text?.Trim() ?? $"col{c}";
-            }
-            header = hdrOut;
-
             foreach (var ws in pkg.Workbook.Worksheets)
             {
                 if (ws.Dimension == null) continue;
+                var hdr = new string[ws.Dimension.End.Column + 1];
+                for (var c = 1; c <= ws.Dimension.End.Column; c++)
+                    hdr[c] = ws.Cells[2, c].Text?.Trim() ?? $"col{c}";
+                headers[ws.Name] = hdr;
                 var rows = new Dictionary<string, string[]>(StringComparer.Ordinal);
                 for (var row = 5; row <= ws.Dimension.End.Row; row++)
                 {
@@ -181,13 +179,12 @@ public static class MergeAuditRunner
 
     // ── 行级审计 ────────────────────────────────────────────────
     private static (List<string> Revert, List<string> SameValue) AuditRows(
-        Repository repo, string repoPath, Commit theirsCommit, Commit baseCommit, string relPath,
-        string[] header,
+        string repoPath, List<HistoryCommit> chain, string relPath,
+        Dictionary<string, string[]> headers,
         Dictionary<string, Dictionary<string, string[]>> baseData,
         Dictionary<string, Dictionary<string, string[]>> oursData,
         Dictionary<string, Dictionary<string, string[]>> theirsData,
-        Dictionary<string, Dictionary<string, string[]>> mergedData,
-        int maxHistoryCommits)
+        Dictionary<string, Dictionary<string, string[]>> mergedData)
     {
         var revert = new List<string>();
         var sameValue = new List<string>();
@@ -197,7 +194,8 @@ public static class MergeAuditRunner
         {
             if (!baseData.TryGetValue(sheet, out var bSheet)
                 || !oursData.TryGetValue(sheet, out var oSheet)
-                || !theirsData.TryGetValue(sheet, out var tSheet))
+                || !theirsData.TryGetValue(sheet, out var tSheet)
+                || !headers.TryGetValue(sheet, out var header))
                 continue;
 
             foreach (var (rowKey, mRow) in mergedSheet)
@@ -238,15 +236,6 @@ public static class MergeAuditRunner
         // ── 批量历史核查: 每提交解一次全表, 查全部可疑位置 ──
         if (pendingProbes.Count > 0)
         {
-            // 走 first-parent 链: theirs → base(不含)
-            var chain = new List<Commit>();
-            var cur = theirsCommit;
-            while (cur != null && cur.Sha != baseCommit.Sha && chain.Count < maxHistoryCommits)
-            {
-                chain.Add(cur);
-                cur = cur.Parents.FirstOrDefault();
-            }
-
             // 逐提交解析, 记录每个 probe 首次出现 ≠base 值的提交
             var probeVerdicts = new (string? Hist, bool Verified)[pendingProbes.Count];
             var resolved = new bool[pendingProbes.Count];
@@ -256,17 +245,18 @@ public static class MergeAuditRunner
                 if (tmp == null) continue;
                 try
                 {
-                    var tbl = ReadFullTable(tmp, pendingProbes[0].Sheet);
+                    var tables = ReadSheets(tmp, pendingProbes.Select(p => p.Sheet).ToHashSet());
                     for (var i = 0; i < pendingProbes.Count; i++)
                     {
                         if (resolved[i]) continue;
                         var probe = pendingProbes[i];
-                        if (!tbl.TryGetValue(probe.RowKey, out var vals)) continue;
+                        if (!tables.TryGetValue(probe.Sheet, out var tbl)
+                            || !tbl.TryGetValue(probe.RowKey, out var vals)) continue;
                         var v = probe.ColIdx < vals.Length ? vals[probe.ColIdx] ?? "" : "";
                         if (v != probe.BaseValue)
                         {
                             probeVerdicts[i] = (
-                                $"{Trunc(v, 20)} @ {commit.Sha[..9]} {commit.Author.Name} {commit.Author.When.LocalDateTime:MM-dd HH:mm}",
+                                $"{Trunc(v, 20)} @ {commit.Sha[..9]} {commit.Author} {commit.When.LocalDateTime:MM-dd HH:mm}",
                                 true);
                             resolved[i] = true;
                         }
@@ -298,25 +288,31 @@ public static class MergeAuditRunner
         return (revert, sameValue);
     }
 
-    /// <summary>读单 sheet 全表: rowKey → 行文本数组（含表头下标对齐）。</summary>
-    private static Dictionary<string, string[]> ReadFullTable(string path, string sheet)
+    /// <summary>读指定 sheet 全表: sheet → (rowKey → 行文本数组)，列下标与 ReadRows 对齐。</summary>
+    private static Dictionary<string, Dictionary<string, string[]>> ReadSheets(string path, HashSet<string> sheets)
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
         using var pkg = new ExcelPackage(new FileInfo(path));
-        var ws = pkg.Workbook.Worksheets[sheet] ?? pkg.Workbook.Worksheets.FirstOrDefault();
-        var rows = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        if (ws?.Dimension == null) return rows;
-        for (var row = 5; row <= ws.Dimension.End.Row; row++)
+        var result = new Dictionary<string, Dictionary<string, string[]>>(StringComparer.Ordinal);
+        foreach (var ws in pkg.Workbook.Worksheets)
         {
-            var key = ws.Cells[row, 2].Text?.Trim();
-            if (string.IsNullOrEmpty(key)) continue;
-            var vals = new string[ws.Dimension.End.Column + 1];
-            for (var c = 1; c <= ws.Dimension.End.Column; c++)
-                vals[c] = ws.Cells[row, c].Text ?? "";
-            rows[key] = vals;
+            if (!sheets.Contains(ws.Name) || ws.Dimension == null) continue;
+            var rows = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            for (var row = 5; row <= ws.Dimension.End.Row; row++)
+            {
+                var key = ws.Cells[row, 2].Text?.Trim();
+                if (string.IsNullOrEmpty(key)) continue;
+                var vals = new string[ws.Dimension.End.Column + 1];
+                for (var c = 1; c <= ws.Dimension.End.Column; c++)
+                    vals[c] = ws.Cells[row, c].Text ?? "";
+                rows[key] = vals;
+            }
+            result[ws.Name] = rows;
         }
-        return rows;
+        return result;
     }
+
+    private sealed record HistoryCommit(string Sha, string Author, DateTimeOffset When);
 
     private static bool IsAuditColumn(string colName) =>
         AuditColumns.Any(a => colName.Contains(a, StringComparison.OrdinalIgnoreCase));
