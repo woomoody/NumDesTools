@@ -508,6 +508,8 @@ namespace NumDesTools.Config
             var tmp = Path.GetTempFileName();
             try
             {
+                // 新机器首次运行时配置目录不存在，不建的话 Move 失败、配置永远存不下来
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
                 File.WriteAllText(
                     tmp,
                     content,
