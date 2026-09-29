@@ -1956,7 +1956,7 @@ public static class PubMetToExcelFunc
         if (isWrite)
         {
             MessageBox.Show($"已全量匹配所有目标Id的图片，提交时注意分辨是否为自己主观更改！！！");
-            targetExcel.Save();
+            LargeTableSave.SaveAndNotify(targetExcel, "图标同步");
         }
         else
         {
@@ -2066,7 +2066,7 @@ public static class PubMetToExcelFunc
                         if (isWrite)
                         {
                             activeSheet.View.TabSelected = true;
-                            package.Save();
+                            LargeTableSave.SaveAndNotify(package, "清理冗余列");
                         }
                     }
                     catch

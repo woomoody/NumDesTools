@@ -712,13 +712,17 @@ public partial class LteData
 
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
         // 另存一份备份，不让这一个文件的问题拖垮其他本该正常导出的文件。
+        var cfRemoved = new Dictionary<string, int>();
         foreach (var (path, package) in packageCache)
         {
             try
             {
                 sw.Restart();
                 if (dirtyPaths.Contains(path))
-                    SaveFast(package, path, journal.For(path));
+                    cfRemoved[Path.GetFileName(path)] = LargeTableSave.Save(
+                        package,
+                        journal.For(path)
+                    );
                 var name = Path.GetFileNameWithoutExtension(path);
                 timing.TryGetValue(name, out var t);
                 timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
@@ -757,6 +761,14 @@ public partial class LteData
                 $"[Timing] LTE导出 {name}: open={t.Open}ms write={t.Write}ms save={t.Save}ms"
             );
 
+        if (LargeTableSave.Notice(cfRemoved) is { } notice)
+            MessageBox.Show(
+                notice,
+                "LTE导出 —— 已清除大表条件格式",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information
+            );
+
         // 展示Excel单元格数据格式错误
         if (checkResult.Count > 0)
         {
@@ -781,35 +793,6 @@ public partial class LteData
             SaveDictionaryToFile(strDictionary, filePath);
         }
     }
-
-    // 大表只追加/覆盖格子时，EPPlus 全量保存要十几秒（Item.xlsx 约 15s），手术式写回约 4s。
-    // 任何不支持的结构都回退 EPPlus，结果以 EPPlus 为准。
-    private static void SaveFast(
-        ExcelPackage package,
-        string path,
-        IReadOnlyDictionary<string, IReadOnlyList<CellWrite>>? writes
-    )
-    {
-        if (writes is { Count: > 0 } && new FileInfo(path).Length >= SurgicalMinBytes)
-        {
-            try
-            {
-                SurgicalXlsxWriter.Write(path, writes);
-                PluginLog.Write($"[LTEData] 手术式写回: {Path.GetFileName(path)}");
-                return;
-            }
-            catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
-            {
-                PluginLog.Write(
-                    $"[LTEData] 手术式写回不支持，回退 EPPlus: {Path.GetFileName(path)} ({ex.Message})"
-                );
-            }
-        }
-        FileLockHelper.SaveWithRetry(package);
-    }
-
-    // 小表 EPPlus 保存本来就只要几十毫秒，没必要冒险
-    private const long SurgicalMinBytes = 1_000_000;
 
     // 原文件写不进去时，把这次要写入的数据另存一份，方便用户手动打开对比、合并进原文件
     private static string SaveBackupCopy(ExcelPackage package, string originalPath)
