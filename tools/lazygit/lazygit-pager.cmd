@@ -1,14 +1,17 @@
 @echo off
 setlocal
 set "file_path=%~1"
-rem git diff --no-index (lazygit untracked files) passes "nul" as the path; use the new-file arg instead
+rem git diff --no-index (lazygit untracked files) passes nul or /dev/null as the path; use the new-file arg instead
 if /I "%file_path%"=="nul" set "file_path=%~5"
+if /I "%file_path%"=="/dev/null" set "file_path=%~5"
 for %%E in ("%file_path%") do set "ext=%%~xE"
-set "text_exts=.txt .lua .cs .json .yaml .yml .xml .md .asset .prefab .meta .anim .controller .shader .hlsl .csv"
-for %%F in ("%file_path%") do set "base_name=%%~nxF"
-if /I "%base_name%"==".gitignore" goto text_diff
-if /I "%base_name%"==".gitattributes" goto text_diff
-for %%E in (%text_exts%) do if /I "%%E"=="%ext%" goto text_diff
+rem Only Excel workbooks need the textconv/snapshot pipeline; everything else is a plain git diff
+rem (git itself prints "Binary files differ" for real binaries such as png/dll).
+set "excel_exts=.xlsx .xlsm .xls"
+for %%E in (%excel_exts%) do if /I "%%E"=="%ext%" goto excel_diff
+goto text_diff
+
+:excel_diff
 pwsh -NoProfile -File "%~dp0lazygit-pager.ps1" %*
 exit /b %errorlevel%
 

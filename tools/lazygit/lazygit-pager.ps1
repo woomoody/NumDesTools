@@ -10,10 +10,11 @@ $old  = $args[1]
 $unused = $args[2]
 $unused2 = $args[3]
 $new  = $args[4]
-# git diff --no-index（lazygit 预览新增文件）第 1 个参数是 nul，用新文件路径判断类型
-if ($path -ieq 'nul') { $path = $new }
+# git diff --no-index（lazygit 预览新增文件）第 1 个参数是 nul 或 /dev/null，用新文件路径判断类型
+if ($path -ieq 'nul' -or $path -eq '/dev/null') { $path = $new }
 $cols = if ($env:LAZYGIT_COLUMNS) { $env:LAZYGIT_COLUMNS } else { 120 }
-$isText = $path -match '(?i)(^|[\\/])\.(gitignore|gitattributes)$|\.(txt|lua|cs|json|yaml|yml|xml|md|asset|prefab|meta|anim|controller|shader|hlsl|csv)$'
+# 与 .cmd 一致：只有 Excel 工作簿走 textconv/快照，其余一律按文本（真二进制 git 自己会报 Binary files differ）
+$isText = $path -notmatch '(?i)\.(xlsx|xlsm|xls)$'
 $cacheDir = Join-Path $env:TEMP 'lazygit-pager'
 if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
 
