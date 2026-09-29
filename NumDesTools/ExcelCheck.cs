@@ -161,16 +161,18 @@ public static partial class PubMetToExcel
     }
 
     // 检查Excel单元格值的合法性
+    // 批量调用方（LTE 导出每格都查）必须传 config：不传时每次都会重新读一遍 NumDesGlobalKey.json
     public static List<(string, int, int, string, string, string)> ExcelCellValueFormatCheck(
         string cellValue,
         string typeCell,
         string sheetName,
         string filePath,
         int rowIndex,
-        int colIndex
+        int colIndex,
+        GlobalVariable? config = null
     )
     {
-        var config = new GlobalVariable();
+        config ??= new GlobalVariable();
         var normalCharactersCheck = config.NormaKeyList;
         var specialCharactersCheck = config.SpecialKeyList;
         var coupleCharactersCheck = config.CoupleKeyList;

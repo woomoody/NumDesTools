@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Documents;
 using Microsoft.VisualBasic;
+using NumDesTools.Config;
 using NumDesTools.UI;
 using OfficeOpenXml;
 
@@ -206,7 +207,8 @@ public partial class LteData
         Dictionary<string, List<string>> BaseData,
         string Id,
         HashSet<string> DataRepeatWritten,
-        List<(string, int, int, string, string, string)> CheckResult
+        List<(string, int, int, string, string, string)> CheckResult,
+        GlobalVariable CheckConfig
     );
 
     private static void BaseSheet(
@@ -280,6 +282,9 @@ public partial class LteData
                 continue;
             activeTypes.Add(typeList[i] ?? "");
         }
+
+        // 格式检查规则整次导出只读一次；原来每格 new GlobalVariable() 重读 JSON，Item 写入 8s 大半耗在这
+        var checkConfig = new GlobalVariable();
 
         var skipped = 0;
         foreach (var modelSheet in modelValueAll)
@@ -357,7 +362,8 @@ public partial class LteData
                     baseData,
                     id,
                     dataRepeatWritten,
-                    checkResult
+                    checkResult,
+                    checkConfig
                 );
 
                 var indexMs = phaseSw.ElapsedMilliseconds;
@@ -542,7 +548,8 @@ public partial class LteData
                             targetSheet.Name,
                             targetExcel.File.FullName,
                             rowIndex - 1,
-                            col - 1
+                            col - 1,
+                            checkConfig
                         );
                         foreach (var e in newErrors)
                             PluginLog.Write(
@@ -803,7 +810,8 @@ public partial class LteData
                 ctx.TargetSheet.Name,
                 ctx.TargetExcel.File.FullName,
                 writeRow - 1,
-                j - 1
+                j - 1,
+                ctx.CheckConfig
             );
             foreach (var e in newErrors)
                 PluginLog.Write(
