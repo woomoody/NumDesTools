@@ -1,9 +1,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using System.Windows.Forms;
+using Newtonsoft.Json;
 using NumDesTools;
 
 namespace NumDesTools.ExcelToLua;
@@ -17,12 +16,8 @@ namespace NumDesTools.ExcelToLua;
 static class UnityProjectResolver
 {
     // 缓存存进 NumDesGlobalKey.json 的 "UnityProjectMap" 字段（复用现有配置，不新开文件）
-
-    // 默认 Encoder 会把中文路径转成 \uXXXX，配置文件里不可读
-    static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
+    // 用 Newtonsoft 序列化：默认不转义中文。曾用 System.Text.Json + JavaScriptEncoder，
+    // Excel 进程里该程序集版本对不上，类型初始化直接失败，缓存永远存不下、每次导表都弹窗
 
     public static string Normalize(string path)
     {
@@ -179,7 +174,7 @@ static class UnityProjectResolver
             var json = NumDesAddIn.GlobalValue?.Value.GetValueOrDefault("UnityProjectMap", "");
             return string.IsNullOrEmpty(json)
                 ? new Dictionary<string, string>()
-                : JsonSerializer.Deserialize<Dictionary<string, string>>(json)
+                : JsonConvert.DeserializeObject<Dictionary<string, string>>(json)
                     ?? new Dictionary<string, string>();
         }
         catch
@@ -192,10 +187,7 @@ static class UnityProjectResolver
     {
         try
         {
-            NumDesAddIn.GlobalValue.Value["UnityProjectMap"] = JsonSerializer.Serialize(
-                map,
-                _jsonOptions
-            );
+            NumDesAddIn.GlobalValue.Value["UnityProjectMap"] = JsonConvert.SerializeObject(map);
             NumDesAddIn.GlobalValue.SaveConfig();
         }
         catch (Exception ex)
