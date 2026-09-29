@@ -24,6 +24,7 @@ internal sealed class SheetProbe
     public int EndRow { get; init; }
     public int EndCol { get; init; }
 
+    /// headerRows 与 extraRows 里每行的 列→值（两者共用一张表，按行号取）
     public required Dictionary<int, Dictionary<int, string>> Header { get; init; }
 
     /// keyCol 列在 keyFromRow 及之后每行的非空值
@@ -37,7 +38,8 @@ internal sealed class SheetProbe
         string sheetName,
         IReadOnlyCollection<int> headerRows,
         int keyCol,
-        int keyFromRow
+        int keyFromRow,
+        IReadOnlyCollection<int>? extraRows = null
     )
     {
         // 与 EPPlus 一样允许文件被别的进程以读写方式打开着
@@ -52,7 +54,10 @@ internal sealed class SheetProbe
         var dateStyles = DateStyles(zip);
         List<string>? shared = null;
 
-        var header = headerRows.ToDictionary(r => r, _ => new Dictionary<int, string>());
+        var header = headerRows
+            .Concat(extraRows ?? [])
+            .Distinct()
+            .ToDictionary(r => r, _ => new Dictionary<int, string>());
         var keys = new List<(int, string)>();
         int endRow = 0,
             endCol = 0,

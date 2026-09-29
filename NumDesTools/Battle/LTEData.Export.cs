@@ -339,6 +339,31 @@ public partial class LteData
 
             sw.Restart();
             if (
+                !isFirst
+                && dataStatusListNew != null
+                && TryUpdateByProbe(
+                    modelSheet,
+                    modelSheetName,
+                    idList,
+                    typeList,
+                    dataStatusList,
+                    exportWildcardData,
+                    strDictionary,
+                    baseData,
+                    id,
+                    checkResult,
+                    checkConfig,
+                    probeWrites,
+                    probeRows,
+                    packageCache
+                )
+            )
+            {
+                timing.TryGetValue(modelSheetName, out var pu);
+                timing[modelSheetName] = (pu.Open, pu.Write + sw.ElapsedMilliseconds, 0);
+                continue;
+            }
+            if (
                 isFirst
                 && TryAppendByProbe(
                     modelSheet,
@@ -877,10 +902,19 @@ public partial class LteData
         }
     }
 
-    // 同一文件同一 sheet 被多个模版条目追加时共享"下一空行"（对应 EPPlus 路径每次取 Dimension.End.Row+1）
+    // 同一文件同一 sheet 被多个模版条目写入时共享的"当前表状态"：下一空行（对应 EPPlus 路径的
+    // Dimension.End.Row+1），以及本次已写过的格子——后面的条目比对旧值、查 id 时要看到它们，
+    // 与 EPPlus 路径在同一个 package 上连续写的效果一致。
     private sealed class ProbeState(int nextRow)
     {
         public int NextRow = nextRow;
+        public readonly Dictionary<(int Row, int Col), string> Written = [];
+
+        public void Record(List<CellWrite> writes, int row, int col, string value)
+        {
+            writes.Add(new CellWrite(row, col, value));
+            Written[(row, col)] = value;
+        }
     }
 
     /// <summary>
@@ -1003,7 +1037,7 @@ public partial class LteData
                         ($"itemId={itemId} {e.Item1}", e.Item2, e.Item3, e.Item4, e.Item5, e.Item6)
                     );
                 }
-                writes.Add(new CellWrite(writeRow, j, value));
+                state.Record(writes, writeRow, j, value);
                 wroteAny = true;
             }
             // EPPlus 路径下行号取 Dimension.End.Row+1，写了才会推进
@@ -1011,6 +1045,317 @@ public partial class LteData
                 state.NextRow++;
         }
         return true;
+    }
+
+    /// <summary>
+    /// 更新导出（+/-/*）的流式快路径。只覆盖不改表结构的情况：已有 id 的 * 原地改值、
+    /// 新 id 没有同前缀组可插（落到表尾）。出现 - 删行或需要插到相似 id 组后面的新行，
+    /// 返回 false 走 EPPlus（它负责行号平移）。计划与写入规则逐条对照 BaseSheet 的 EPPlus 路径。
+    /// </summary>
+    private static bool TryUpdateByProbe(
+        KeyValuePair<string, Dictionary<(object, object), string>> modelSheet,
+        string modelSheetName,
+        List<string> idList,
+        List<string> typeList,
+        List<string> dataStatusList,
+        Dictionary<string, string> exportWildcardData,
+        Dictionary<string, Dictionary<string, List<string>>> strDictionary,
+        Dictionary<string, List<string>> baseData,
+        string id,
+        List<(string, int, int, string, string, string)> checkResult,
+        GlobalVariable checkConfig,
+        Dictionary<string, Dictionary<string, List<CellWrite>>> probeWrites,
+        Dictionary<(string File, string Sheet), ProbeState> probeRows,
+        Dictionary<string, ExcelPackage> packageCache
+    )
+    {
+        var (path, sheetName, _) = PubMetToExcel.ResolveLteTarget(WkPath, modelSheetName);
+        if (packageCache.ContainsKey(path) || !LargeTableSave.IsLarge(path))
+            return false;
+
+        SheetProbe probe;
+        try
+        {
+            probe = SheetProbe.Read(path, sheetName, [2, 3], keyCol: 2, keyFromRow: 2);
+        }
+        catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
+        {
+            if (probeWrites.ContainsKey(path))
+                throw new InvalidOperationException(
+                    $"{Path.GetFileName(path)} 已走流式写入，另一 sheet 却无法探测（{ex.Message}）",
+                    ex
+                );
+            PluginLog.Write(
+                $"[LTEData] 流式探测不支持，走 EPPlus: {modelSheetName} ({ex.Message})"
+            );
+            return false;
+        }
+
+        probeRows.TryGetValue((path, sheetName), out var state);
+        state ??= new ProbeState(probe.EndRow + 1);
+
+        var writeCol = probe.EndCol;
+        var colTitles = new string[writeCol + 1];
+        var colTypes = new string[writeCol + 1];
+        for (var j = 2; j <= writeCol; j++)
+        {
+            colTitles[j] = Current(probe, state, 2, j);
+            colTypes[j] = Current(probe, state, 3, j);
+        }
+
+        // 当前表的 id 列（原文件 + 本次已追加/改过的），同一 id 多行时后出现的覆盖前面的，与 EPPlus 路径建索引一致
+        var idColumn = new SortedDictionary<int, string>();
+        foreach (var (row, value) in probe.Keys)
+            idColumn[row] = value;
+        foreach (var ((row, col), value) in state.Written)
+            if (col == 2)
+                idColumn[row] = value;
+        var idRowIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (row, value) in idColumn)
+            if (value != "")
+                idRowIndex[value] = row;
+
+        // ── 计划（照抄 EPPlus 路径的阶段一）──────────────────────────────────
+        var modelTypes = new HashSet<object>(modelSheet.Value.Keys.Select(k => k.Item1));
+        var dyData = new Dictionary<string, string>(exportWildcardData);
+        var updateOps = new List<(int Row, int IdCount)>();
+        var insertOps = new List<(string ItemId, int IdCount)>();
+        var appendOps = new List<int>();
+        for (var idCount = 0; idCount < idList.Count; idCount++)
+        {
+            var itemId = idList[idCount] ?? "";
+            if (itemId == "")
+                continue;
+            var itemType = typeList[idCount] ?? "";
+            if (!modelTypes.Contains(itemType))
+                continue;
+            var status = dataStatusList[idCount] ?? "";
+            if (status is not ("+" or "-" or "*"))
+                continue;
+
+            foreach (var wildcardDy in exportWildcardData)
+                GetDyWildcardValue(baseData, dyData, wildcardDy.Key, wildcardDy.Value, idCount);
+            var lookupId =
+                colTitles[2] != ""
+                && modelSheet.Value.TryGetValue((itemType, (object)colTitles[2]), out var idModel)
+                    ? AnalyzeWildcard(
+                        idModel,
+                        exportWildcardData,
+                        dyData,
+                        strDictionary,
+                        baseData,
+                        id,
+                        itemId
+                    )
+                    : itemId;
+            if (string.IsNullOrEmpty(lookupId))
+                lookupId = itemId;
+
+            if (idRowIndex.TryGetValue(lookupId, out var existingRow))
+            {
+                if (status == "-")
+                    return Decline(modelSheetName, "有删除行");
+                if (status == "*")
+                    updateOps.Add((existingRow, idCount));
+            }
+            else if (status != "-")
+            {
+                if (itemId.Length >= 6)
+                    insertOps.Add((itemId, idCount));
+                else
+                    appendOps.Add(idCount);
+            }
+        }
+
+        // 新行能找到同前缀组时 EPPlus 路径会插到组后面（结构变更），交给它
+        foreach (var (itemId, _) in insertOps)
+        {
+            var prefix = new Regex($"^{itemId[..6]}\\d{{4}}$");
+            if (idColumn.Values.Any(prefix.IsMatch))
+                return Decline(modelSheetName, $"新行 {itemId} 需插到相似 id 组后");
+        }
+        var tail = insertOps.Select(o => o.IdCount).Concat(appendOps).ToList();
+        if (updateOps.Count == 0 && tail.Count == 0)
+            return probeWrites.ContainsKey(path) || Claim();
+
+        // 第二遍：取要比对旧值的那些行
+        if (updateOps.Count > 0)
+        {
+            try
+            {
+                probe = SheetProbe.Read(
+                    path,
+                    sheetName,
+                    [2, 3],
+                    keyCol: 2,
+                    keyFromRow: 2,
+                    extraRows: updateOps.Select(u => u.Row).ToList()
+                );
+            }
+            catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
+            {
+                if (probeWrites.ContainsKey(path))
+                    throw;
+                return Decline(modelSheetName, ex.Message);
+            }
+        }
+
+        Claim();
+        var writes = probeWrites[path][sheetName];
+        AppServices.App.StatusBar = $"导出：{modelSheetName}";
+        var repeat = new HashSet<string>();
+
+        // ── 2b. 原地更新 ──────────────────────────────────────────────────
+        foreach (var (row, idCount) in updateOps)
+        {
+            var itemId = idList[idCount] ?? "";
+            var itemType = typeList[idCount] ?? "";
+            foreach (var wildcardDy in exportWildcardData)
+                GetDyWildcardValue(baseData, dyData, wildcardDy.Key, wildcardDy.Value, idCount);
+
+            var changes = new List<(int Col, string Value)>();
+            for (var j = 2; j <= writeCol; j++)
+            {
+                var title = colTitles[j];
+                if (
+                    title == ""
+                    || !modelSheet.Value.TryGetValue((itemType, (object)title), out var model)
+                )
+                    continue;
+                var value = AnalyzeWildcard(
+                    model,
+                    exportWildcardData,
+                    dyData,
+                    strDictionary,
+                    baseData,
+                    id,
+                    itemId
+                );
+                if (j == 2 && (value == string.Empty || !repeat.Add(value)))
+                    break;
+                if (Current(probe, state, row, j) != value)
+                    changes.Add((j, value));
+            }
+            foreach (var (col, value) in changes)
+            {
+                CheckFormat(
+                    value,
+                    colTypes[col],
+                    sheetName,
+                    path,
+                    row,
+                    col,
+                    itemId,
+                    checkResult,
+                    checkConfig
+                );
+                state.Record(writes, row, col, value);
+            }
+        }
+
+        // ── 表尾追加（与 WriteRowData(isFirst: true) 同规则）─────────────
+        foreach (var idCount in tail)
+        {
+            var itemId = idList[idCount] ?? "";
+            var itemType = typeList[idCount] ?? "";
+            foreach (var wildcardDy in exportWildcardData)
+                GetDyWildcardValue(baseData, dyData, wildcardDy.Key, wildcardDy.Value, idCount);
+            var row = state.NextRow;
+            var wroteAny = false;
+            for (var j = 2; j <= writeCol; j++)
+            {
+                var title = colTitles[j];
+                if (
+                    title == ""
+                    || !modelSheet.Value.TryGetValue((itemType, (object)title), out var model)
+                )
+                    continue;
+                var value = AnalyzeWildcard(
+                    model,
+                    exportWildcardData,
+                    dyData,
+                    strDictionary,
+                    baseData,
+                    id,
+                    itemId
+                );
+                if (j == 2 && (value == string.Empty || !repeat.Add(value)))
+                    break;
+                CheckFormat(
+                    value,
+                    colTypes[j],
+                    sheetName,
+                    path,
+                    row,
+                    j,
+                    itemId,
+                    checkResult,
+                    checkConfig
+                );
+                state.Record(writes, row, j, value);
+                wroteAny = true;
+            }
+            if (wroteAny)
+                state.NextRow++;
+        }
+        return true;
+
+        bool Claim()
+        {
+            probeRows[(path, sheetName)] = state;
+            if (!probeWrites.TryGetValue(path, out var sheets))
+                probeWrites[path] = sheets = new Dictionary<string, List<CellWrite>>();
+            if (!sheets.ContainsKey(sheetName))
+                sheets[sheetName] = [];
+            return true;
+        }
+
+        bool Decline(string entry, string reason)
+        {
+            if (probeWrites.ContainsKey(path))
+                throw new InvalidOperationException(
+                    $"{Path.GetFileName(path)} 已走流式写入，{entry} 却需要 EPPlus（{reason}）"
+                );
+            PluginLog.Write($"[LTEData] 更新走 EPPlus: {entry}（{reason}）");
+            return false;
+        }
+    }
+
+    // 本次导出写过的值优先，否则取原文件
+    private static string Current(SheetProbe probe, ProbeState state, int row, int col) =>
+        state.Written.TryGetValue((row, col), out var v) ? v : probe.HeaderValue(row, col);
+
+    private static void CheckFormat(
+        string value,
+        string colType,
+        string sheetName,
+        string path,
+        int row,
+        int col,
+        string itemId,
+        List<(string, int, int, string, string, string)> checkResult,
+        GlobalVariable checkConfig
+    )
+    {
+        foreach (
+            var e in PubMetToExcel.ExcelCellValueFormatCheck(
+                value,
+                colType,
+                sheetName,
+                path,
+                row - 1,
+                col - 1,
+                checkConfig
+            )
+        )
+        {
+            PluginLog.Write(
+                $"[LTEData][格式错误] itemId={itemId} {e.Item4} R{e.Item2}C{e.Item3}: {e.Item5} = {e.Item1}"
+            );
+            checkResult.Add(
+                ($"itemId={itemId} {e.Item1}", e.Item2, e.Item3, e.Item4, e.Item5, e.Item6)
+            );
+        }
     }
 
     private static bool WriteRowData(
