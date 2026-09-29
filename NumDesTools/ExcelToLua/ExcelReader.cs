@@ -1,6 +1,8 @@
 using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
 
+#nullable enable
+
 namespace NumDesTools.ExcelToLua
 {
     public static class FieldTypeDefine
@@ -156,8 +158,61 @@ namespace NumDesTools.ExcelToLua
         }
     }
 
+    // [插件侧专属] 读取层抽象：导表默认走 FastXlsxReader 流式解析，碰到不支持的结构回退 NPOI。
+    // 与 Unity 源只做逻辑同步（字段/行解析规则对齐），不再逐行同步本文件。
+    internal interface ISheetView
+    {
+        string SheetName { get; }
+        int LastRowNum { get; }
+        IRowView? GetRow(int rowNum);
+    }
+
+    internal interface IRowView
+    {
+        int LastCellNum { get; }
+        int CellCount { get; }
+
+        /// 等价 NPOI ICell.ToString()
+        string GetString(int col);
+
+        /// 等价原 GetCellValue(IRow, int)：公式取缓存值
+        string GetExportValue(int col);
+    }
+
+    internal sealed class NpoiSheetView(ISheet sheet) : ISheetView
+    {
+        public string SheetName => sheet.SheetName;
+        public int LastRowNum => sheet.LastRowNum;
+
+        public IRowView? GetRow(int rowNum) =>
+            sheet.GetRow(rowNum) is { } row ? new NpoiRowView(row) : null;
+    }
+
+    internal sealed class NpoiRowView(IRow row) : IRowView
+    {
+        public int LastCellNum => row.LastCellNum;
+        public int CellCount => row.Cells.Count;
+
+        public string GetString(int col) => row.GetCell(col)?.ToString() ?? "";
+
+        public string GetExportValue(int col)
+        {
+            var cell = row.GetCell(col);
+            if (cell?.CellType == CellType.Formula)
+            {
+                if (cell.CachedFormulaResultType == CellType.Numeric)
+                    return cell.NumericCellValue.ToString(CultureInfo.InvariantCulture);
+                return cell.StringCellValue ?? "";
+            }
+            return cell?.ToString() ?? "";
+        }
+    }
+
     public class ExcelReader
     {
+        /// 置 false 可整体退回 NPOI（排查导出差异用）
+        internal static bool UseFastReader = true;
+
         public static List<ISheet> GetSheets(string filepath, bool isLog = true)
         {
             if (isLog)
@@ -196,6 +251,9 @@ namespace NumDesTools.ExcelToLua
             return sheet.GetRow(i)?.GetCell(j)?.ToString() ?? "";
         }
 
+        internal static string GetCellValue(ISheetView sheet, int i, int j) =>
+            sheet.GetRow(i)?.GetString(j) ?? "";
+
         public static bool IsValidSheet(ISheet sheet, bool isClient)
         {
             if (CheckStringChinese(sheet.SheetName))
@@ -211,6 +269,46 @@ namespace NumDesTools.ExcelToLua
             if (sheet.SheetName.StartsWith("#"))
                 return false;
             return true;
+        }
+
+        internal static bool IsValidSheet(ISheetView sheet, bool isClient)
+        {
+            if (CheckStringChinese(sheet.SheetName))
+                return false;
+            if (sheet.GetRow(0) is not { CellCount: > 0 })
+                return false;
+            if (isClient && sheet.SheetName.StartsWith("s_"))
+                return false;
+            if (!isClient && sheet.SheetName.StartsWith("c_"))
+                return false;
+            if (sheet.SheetName.StartsWith("#"))
+                return false;
+            return true;
+        }
+
+        internal static string GetCellValue(IRowView? row, int i, string sheetName)
+        {
+            try
+            {
+                return row?.GetExportValue(i) ?? "";
+            }
+            catch (FastXlsxUnsupportedException)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                LogDisplay.RecordLine(
+                    "[{0}] ,{1}",
+                    DateTime.Now.ToString(CultureInfo.InvariantCulture),
+                    $"{e} ~!: {sheetName} {row?.GetString(i)}"
+                );
+
+                LogDisplay.Show();
+
+                PluginLog.Verbose($"{e} ~!: {sheetName} {row?.GetString(i)}");
+                throw;
+            }
         }
 
         public static string GetCellValue(IRow row, int i)
@@ -321,10 +419,13 @@ namespace NumDesTools.ExcelToLua
             }
         }
 
-        public static void ReadSheetFields(ISheet sheet, ref SheetData data)
+        public static void ReadSheetFields(ISheet sheet, ref SheetData data) =>
+            ReadSheetFields(new NpoiSheetView(sheet), ref data);
+
+        internal static void ReadSheetFields(ISheetView sheet, ref SheetData data)
         {
             // 记录前两行非数值信息 字段名称 字段类型
-            int colCount = sheet.GetRow(1).LastCellNum;
+            int colCount = sheet.GetRow(1)!.LastCellNum;
 
             for (int j = data.startCol; j < colCount; j++)
             {
@@ -360,7 +461,10 @@ namespace NumDesTools.ExcelToLua
             }
         }
 
-        public static void ReadSheetRows(ISheet sheet, ref SheetData data)
+        public static void ReadSheetRows(ISheet sheet, ref SheetData data) =>
+            ReadSheetRows(new NpoiSheetView(sheet), ref data);
+
+        internal static void ReadSheetRows(ISheetView sheet, ref SheetData data)
         {
             if (!IsValidSheet(sheet, true) || data.fields.Count == 0)
             {
@@ -372,12 +476,12 @@ namespace NumDesTools.ExcelToLua
             int maxRow = sheet.LastRowNum;
             for (int i = data.startRow + 3; i <= maxRow; i++)
             {
-                IRow row = sheet.GetRow(i);
+                IRowView? row = sheet.GetRow(i);
                 RowData rowData = new RowData();
                 for (int j = 0; j < fieldCols.Count; j++)
                 {
                     int col = fieldCols[j];
-                    string value = GetCellValue(row, col);
+                    string value = GetCellValue(row, col, sheet.SheetName);
                     if (j == 0)
                     {
                         string id = value.Trim();
@@ -434,17 +538,86 @@ namespace NumDesTools.ExcelToLua
             bool isLog = true
         )
         {
+            if (UseFastReader)
+            {
+                try
+                {
+                    return ReadFast(
+                        excelfile,
+                        startRow,
+                        startCol,
+                        singleSheetMode,
+                        ignoreRowData,
+                        isLog
+                    );
+                }
+                catch (FastXlsxUnsupportedException e)
+                {
+                    PluginLog.Write(
+                        $"[ExcelReader] 流式读取不支持，回退 NPOI: {Path.GetFileName(excelfile)} ({e.Message})"
+                    );
+                    isLog = false;
+                }
+            }
+
             List<ISheet> sheets = GetSheets(excelfile, isLog);
+            var views = sheets.Select(s => (ISheetView)new NpoiSheetView(s)).ToList();
+            var result = ReadViews(
+                views,
+                excelfile,
+                startRow,
+                startCol,
+                singleSheetMode,
+                ignoreRowData
+            );
+
+            // [插件侧专属，非Unity源移植内容，同步时请保留] XSSFWorkbook 实现 IDisposable 但
+            // GetSheets() 从未释放，每次导出都会泄漏一份完整解析后的文档对象图。这里等所有
+            // sheet 数据都提取完才释放（IWorkbook 通过 ISheet.Workbook 拿到），提前释放会让
+            // 上面的 ReadSheetFields/ReadSheetRows 读到已释放对象报错。
+            sheets.FirstOrDefault()?.Workbook?.Dispose();
+
+            return result;
+        }
+
+        private static List<SheetData> ReadFast(
+            string excelfile,
+            int startRow,
+            int startCol,
+            bool singleSheetMode,
+            bool ignoreRowData,
+            bool isLog
+        )
+        {
+            if (isLog)
+                PluginLog.Verbose($"file Name:{excelfile}");
+            using var wb = FastXlsxWorkbook.Open(excelfile);
+            var views = wb.Sheets.Where(s => IsValidSheet(s, true)).Cast<ISheetView>().ToList();
+            return ReadViews(views, excelfile, startRow, startCol, singleSheetMode, ignoreRowData);
+        }
+
+        private static List<SheetData> ReadViews(
+            List<ISheetView> sheets,
+            string excelfile,
+            int startRow,
+            int startCol,
+            bool singleSheetMode,
+            bool ignoreRowData
+        )
+        {
             List<SheetData> list = new List<SheetData>();
             for (int i = 0; i < sheets.Count; i++)
             {
-                ISheet sheet = sheets[i];
+                ISheetView sheet = sheets[i];
                 SheetData data = new SheetData(startRow, startCol);
                 data.name = sheet.SheetName;
                 data.desc = GetCellValue(sheet, 0, 1);
                 ReadSheetFields(sheet, ref data);
                 if (!ignoreRowData)
+                {
+                    (sheet as FastSheet)?.RestrictColumns(data.GetFieldCols(), data.startRow + 3);
                     ReadSheetRows(sheet, ref data);
+                }
                 string filename = singleSheetMode
                     ? Path.GetFileNameWithoutExtension(excelfile)
                     : sheet.SheetName;
@@ -453,12 +626,6 @@ namespace NumDesTools.ExcelToLua
                 if (singleSheetMode)
                     break;
             }
-
-            // [插件侧专属，非Unity源移植内容，同步时请保留] XSSFWorkbook 实现 IDisposable 但
-            // GetSheets() 从未释放，每次导出都会泄漏一份完整解析后的文档对象图。这里等所有
-            // sheet 数据都提取完才释放（IWorkbook 通过 ISheet.Workbook 拿到），提前释放会让
-            // 上面的 ReadSheetFields/ReadSheetRows 读到已释放对象报错。
-            sheets.FirstOrDefault()?.Workbook?.Dispose();
 
             return list;
         }
