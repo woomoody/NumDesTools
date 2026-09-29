@@ -9,24 +9,27 @@ namespace NumDesTools.UI
 {
     public class TextHighlighterConverter : IValueConverter
     {
+        // 列表每渲染一行都会调一次：规则只在首次用到时读配置，之后复用编译好的正则。
+        // 改了高亮字符配置需要重开结果窗口（新实例）才生效。
+        private Regex? _regex;
+
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
-            var config = new GlobalVariable();
-            var normalCharactersCheck = config.NormaKeyList;
-            var specialCharactersCheck = config.SpecialKeyList;
-            // 合并两个列表
-            List<string> charactersToCheck = [];
-            charactersToCheck.AddRange(normalCharactersCheck);
-            charactersToCheck.AddRange(specialCharactersCheck);
-            // 浮点数的点高亮
-            charactersToCheck.AddRange(new List<string> { "." });
+            if (_regex is null)
+            {
+                var config = new GlobalVariable();
+                List<string> charactersToCheck = [];
+                charactersToCheck.AddRange(config.NormaKeyList);
+                charactersToCheck.AddRange(config.SpecialKeyList);
+                // 浮点数的点高亮
+                charactersToCheck.Add(".");
+                _regex = new Regex(string.Join("|", charactersToCheck.ConvertAll(Regex.Escape)));
+            }
 
             if (value is string text)
             {
                 var textBlock = new TextBlock();
-                string pattern = string.Join("|", charactersToCheck.ConvertAll(Regex.Escape));
-                Regex regex = new Regex(pattern);
-                var matches = regex.Matches(text);
+                var matches = _regex.Matches(text);
 
                 int lastIndex = 0;
                 foreach (Match match in matches)
@@ -40,7 +43,7 @@ namespace NumDesTools.UI
 
                     var highlightRun = new Run(match.Value)
                     {
-                        Foreground = Brushes.Red // 高亮颜色
+                        Foreground = Brushes.Red, // 高亮颜色
                     };
                     textBlock.Inlines.Add(highlightRun);
 
