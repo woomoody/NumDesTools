@@ -318,6 +318,11 @@ public partial class LteData
         // 格式检查规则整次导出只读一次；原来每格 new GlobalVariable() 重读 JSON，Item 写入 8s 大半耗在这
         var checkConfig = new GlobalVariable();
         var journal = new SurgicalJournal();
+        // 首次导出只追加行：大表不开 EPPlus，读表头/id 用流式探测，写入直接记账后手术式写回
+        var probeWrites = new Dictionary<string, Dictionary<string, List<CellWrite>>>(
+            StringComparer.OrdinalIgnoreCase
+        );
+        var probeRows = new Dictionary<(string File, string Sheet), ProbeState>();
 
         var skipped = 0;
         foreach (var modelSheet in modelValueAll)
@@ -333,6 +338,35 @@ public partial class LteData
             }
 
             sw.Restart();
+            if (
+                isFirst
+                && TryAppendByProbe(
+                    modelSheet,
+                    modelSheetName,
+                    idList,
+                    typeList,
+                    exportWildcardData,
+                    strDictionary,
+                    baseData,
+                    id,
+                    checkResult,
+                    checkConfig,
+                    probeWrites,
+                    probeRows,
+                    packageCache
+                )
+            )
+            {
+                timing.TryGetValue(modelSheetName, out var pt);
+                timing[modelSheetName] = (pt.Open, pt.Write + sw.ElapsedMilliseconds, 0);
+                continue;
+            }
+            if (
+                probeWrites.ContainsKey(PubMetToExcel.ResolveLteTarget(WkPath, modelSheetName).Path)
+            )
+                throw new InvalidOperationException(
+                    $"{modelSheetName} 所在文件已走流式写入，不能再用 EPPlus 打开（会覆盖流式写入的行）"
+                );
             PubMetToExcel.SetExcelObjectEpPlus(
                 WkPath,
                 modelSheetName,
@@ -713,6 +747,37 @@ public partial class LteData
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
         // 另存一份备份，不让这一个文件的问题拖垮其他本该正常导出的文件。
         var cfRemoved = new Dictionary<string, int>();
+        foreach (var (path, sheets) in probeWrites)
+        {
+            sw.Restart();
+            try
+            {
+                cfRemoved[Path.GetFileName(path)] = SurgicalXlsxWriter.Write(
+                    path,
+                    sheets.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<CellWrite>)kv.Value),
+                    removeConditionalFormats: true
+                );
+                PluginLog.Write($"[LTEData] 流式追加写回: {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                // 流式写回失败时还没动过原文件（先写临时文件再替换），改用 EPPlus 重放同样的写入
+                PluginLog.Write(
+                    $"[LTEData] 流式追加写回失败，改用 EPPlus: {Path.GetFileName(path)} ({ex.Message})"
+                );
+                using var pkg = new ExcelPackage(new FileInfo(path));
+                foreach (var (sheetName, writes) in sheets)
+                {
+                    var ws = pkg.Workbook.Worksheets[sheetName];
+                    foreach (var w in writes)
+                        CellValueNormalizer.ApplyTo(ws.Cells[w.Row, w.Col], w.Value);
+                }
+                cfRemoved[Path.GetFileName(path)] = LargeTableSave.Save(pkg, null);
+            }
+            var name = Path.GetFileNameWithoutExtension(path);
+            timing.TryGetValue(name, out var t);
+            timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
+        }
         foreach (var (path, package) in packageCache)
         {
             try
@@ -810,6 +875,142 @@ public partial class LteData
             PluginLog.Write($"[LTEData] backup save also failed for {originalPath}: {ex.Message}");
             return "（备份也失败了，具体原因见插件日志）";
         }
+    }
+
+    // 同一文件同一 sheet 被多个模版条目追加时共享"下一空行"（对应 EPPlus 路径每次取 Dimension.End.Row+1）
+    private sealed class ProbeState(int nextRow)
+    {
+        public int NextRow = nextRow;
+    }
+
+    /// <summary>
+    /// 首次导出的流式快路径：首次模式本来就只往表尾追加（不插行、不删行、不读旧值），
+    /// 所以只要表够大（&gt;1.2MB）且这次导出里还没被 EPPlus 打开过，就不开 EPPlus。
+    /// 探测失败返回 false，走原 EPPlus 路径，行为不变。
+    /// </summary>
+    private static bool TryAppendByProbe(
+        KeyValuePair<string, Dictionary<(object, object), string>> modelSheet,
+        string modelSheetName,
+        List<string> idList,
+        List<string> typeList,
+        Dictionary<string, string> exportWildcardData,
+        Dictionary<string, Dictionary<string, List<string>>> strDictionary,
+        Dictionary<string, List<string>> baseData,
+        string id,
+        List<(string, int, int, string, string, string)> checkResult,
+        GlobalVariable checkConfig,
+        Dictionary<string, Dictionary<string, List<CellWrite>>> probeWrites,
+        Dictionary<(string File, string Sheet), ProbeState> probeRows,
+        Dictionary<string, ExcelPackage> packageCache
+    )
+    {
+        var (path, sheetName, _) = PubMetToExcel.ResolveLteTarget(WkPath, modelSheetName);
+        // 同一文件要么全程 EPPlus，要么全程流式：混用会让后写的一方覆盖先写的
+        if (packageCache.ContainsKey(path) || !LargeTableSave.IsLarge(path))
+            return false;
+
+        var modelTypes = new HashSet<object>(modelSheet.Value.Keys.Select(k => k.Item1));
+        var rows = Enumerable
+            .Range(0, idList.Count)
+            .Where(i => !string.IsNullOrEmpty(idList[i]) && modelTypes.Contains(typeList[i] ?? ""))
+            .ToList();
+        if (rows.Count == 0)
+            return probeWrites.ContainsKey(path);
+
+        SheetProbe probe;
+        try
+        {
+            probe = SheetProbe.Read(path, sheetName, [2, 3], keyCol: 2, keyFromRow: 2);
+        }
+        catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
+        {
+            if (probeWrites.ContainsKey(path))
+                throw new InvalidOperationException(
+                    $"{Path.GetFileName(path)} 已走流式写入，另一 sheet 却无法探测（{ex.Message}）",
+                    ex
+                );
+            PluginLog.Write(
+                $"[LTEData] 流式探测不支持，走 EPPlus: {modelSheetName} ({ex.Message})"
+            );
+            return false;
+        }
+
+        var writeCol = probe.EndCol;
+        var colTitles = new string[writeCol + 1];
+        var colTypes = new string[writeCol + 1];
+        for (var j = 2; j <= writeCol; j++)
+        {
+            colTitles[j] = probe.HeaderValue(2, j);
+            colTypes[j] = probe.HeaderValue(3, j);
+        }
+
+        if (!probeRows.TryGetValue((path, sheetName), out var state))
+            probeRows[(path, sheetName)] = state = new ProbeState(probe.EndRow + 1);
+        if (!probeWrites.TryGetValue(path, out var sheets))
+            probeWrites[path] = sheets = new Dictionary<string, List<CellWrite>>();
+        if (!sheets.TryGetValue(sheetName, out var writes))
+            sheets[sheetName] = writes = [];
+
+        AppServices.App.StatusBar = $"导出：{modelSheetName}";
+        var dyData = new Dictionary<string, string>(exportWildcardData);
+        // 与 EPPlus 路径一致：id 去重按模版条目算，不跨条目
+        var written = new HashSet<string>();
+        foreach (var i in rows)
+        {
+            var itemId = idList[i];
+            var itemType = typeList[i] ?? "";
+            foreach (var wildcardDy in exportWildcardData)
+                GetDyWildcardValue(baseData, dyData, wildcardDy.Key, wildcardDy.Value, i);
+
+            var writeRow = state.NextRow;
+            var wroteAny = false;
+            for (var j = 2; j <= writeCol; j++)
+            {
+                var title = colTitles[j];
+                if (
+                    title == ""
+                    || !modelSheet.Value.TryGetValue((itemType, (object)title), out var model)
+                )
+                    continue;
+                var value = AnalyzeWildcard(
+                    model,
+                    exportWildcardData,
+                    dyData,
+                    strDictionary,
+                    baseData,
+                    id,
+                    itemId
+                );
+                if (j == 2 && (value == string.Empty || !written.Add(value)))
+                    break;
+
+                foreach (
+                    var e in PubMetToExcel.ExcelCellValueFormatCheck(
+                        value,
+                        colTypes[j],
+                        sheetName,
+                        path,
+                        writeRow - 1,
+                        j - 1,
+                        checkConfig
+                    )
+                )
+                {
+                    PluginLog.Write(
+                        $"[LTEData][格式错误] itemId={itemId} {e.Item4} R{e.Item2}C{e.Item3}: {e.Item5} = {e.Item1}"
+                    );
+                    checkResult.Add(
+                        ($"itemId={itemId} {e.Item1}", e.Item2, e.Item3, e.Item4, e.Item5, e.Item6)
+                    );
+                }
+                writes.Add(new CellWrite(writeRow, j, value));
+                wroteAny = true;
+            }
+            // EPPlus 路径下行号取 Dimension.End.Row+1，写了才会推进
+            if (wroteAny)
+                state.NextRow++;
+        }
+        return true;
     }
 
     private static bool WriteRowData(

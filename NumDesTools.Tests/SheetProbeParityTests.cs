@@ -1,0 +1,119 @@
+using System.Diagnostics;
+using NumDesTools.Xlsx;
+using OfficeOpenXml;
+using Xunit.Abstractions;
+
+namespace NumDesTools.Tests;
+
+/// SheetProbe 替代 EPPlus 打开的前提：对 LTE 导出会写的表，Dimension.End、第 2/3 行表头、
+/// 第 2 列 id→行号 这三样必须与 EPPlus 读出的完全一致。
+public sealed class SheetProbeParityTests(ITestOutputHelper output)
+{
+    private static readonly int[] HeaderRows = [2, 3];
+
+    [Trait("Category", "LocalData")]
+    [Fact]
+    public void AllLargeTables_MatchEpplus()
+    {
+        var root = @"C:\M1Work\Public\Excels\Tables";
+        if (!Directory.Exists(root))
+            return;
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+
+        var files = Directory
+            .GetFiles(root, "*.xlsx")
+            .Where(f =>
+                Path.GetFileName(f) is var n
+                && !n.StartsWith('~')
+                && !n.Contains('#')
+                && new FileInfo(f).Length >= 300_000
+            )
+            .ToList();
+        var diffs = new List<string>();
+        var unsupported = new List<string>();
+        long epMs = 0,
+            probeMs = 0;
+        var sw = new Stopwatch();
+
+        foreach (var f in files)
+        {
+            // 先用 EPPlus 取期望值再释放，probe 读文件时不与 EPPlus 同时持有句柄
+            sw.Restart();
+            var expected = ReadWithEpplus(f);
+            epMs += sw.ElapsedMilliseconds;
+
+            foreach (var (sheet, exp) in expected)
+            {
+                var tag = $"{Path.GetFileName(f)}[{sheet}]";
+                sw.Restart();
+                SheetProbe probe;
+                try
+                {
+                    probe = SheetProbe.Read(f, sheet, HeaderRows, keyCol: 2, keyFromRow: 2);
+                }
+                catch (SurgicalWriteUnsupportedException e)
+                {
+                    unsupported.Add($"{tag}: {e.Message}");
+                    continue;
+                }
+                probeMs += sw.ElapsedMilliseconds;
+
+                if (probe.EndRow != exp.EndRow || probe.EndCol != exp.EndCol)
+                    diffs.Add(
+                        $"{tag} Dimension epplus=({exp.EndRow},{exp.EndCol}) probe=({probe.EndRow},{probe.EndCol})"
+                    );
+                foreach (var ((r, c), e) in exp.Header)
+                    if (probe.HeaderValue(r, c) is var a && a != e)
+                        diffs.Add($"{tag} R{r}C{c} epplus=[{e}] probe=[{a}]");
+                if (!exp.Keys.SequenceEqual(probe.Keys))
+                {
+                    var first = exp.Keys.Zip(probe.Keys).FirstOrDefault(z => z.First != z.Second);
+                    diffs.Add(
+                        $"{tag} keys epplus={exp.Keys.Count} probe={probe.Keys.Count} first={first.First}/{first.Second}"
+                    );
+                }
+            }
+            if (diffs.Count > 40)
+                break;
+        }
+
+        output.WriteLine(
+            $"files={files.Count} epplus={epMs}ms probe={probeMs}ms unsupported={unsupported.Count}"
+        );
+        foreach (var u in unsupported.Take(15))
+            output.WriteLine("unsupported " + u);
+        foreach (var d in diffs.Take(40))
+            output.WriteLine(d);
+        Assert.Empty(diffs);
+    }
+
+    private sealed record Expected(
+        int EndRow,
+        int EndCol,
+        Dictionary<(int, int), string> Header,
+        List<(int, string)> Keys
+    );
+
+    private static Dictionary<string, Expected> ReadWithEpplus(string path)
+    {
+        var result = new Dictionary<string, Expected>();
+        using var p = new ExcelPackage(new FileInfo(path));
+        foreach (var ws in p.Workbook.Worksheets)
+        {
+            if (ws.Dimension is null)
+                continue;
+            var endRow = ws.Dimension.End.Row;
+            var endCol = ws.Dimension.End.Column;
+            var header = new Dictionary<(int, int), string>();
+            foreach (var r in HeaderRows)
+                for (var c = 2; c <= endCol; c++)
+                    header[(r, c)] = ws.Cells[r, c].Value?.ToString() ?? "";
+            var keys = new List<(int, string)>();
+            for (var r = 2; r <= endRow; r++)
+                if (ws.Cells[r, 2].Value?.ToString() is { Length: > 0 } v)
+                    keys.Add((r, v));
+            result[ws.Name] = new Expected(endRow, endCol, header, keys);
+        }
+        return result;
+    }
+}
