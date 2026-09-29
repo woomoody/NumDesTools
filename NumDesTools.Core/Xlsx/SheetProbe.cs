@@ -24,7 +24,7 @@ internal sealed class SheetProbe
     public int EndRow { get; init; }
     public int EndCol { get; init; }
 
-    /// headerRows 与 extraRows 里每行的 列→值（两者共用一张表，按行号取）
+    /// headerRows 与 extraRows 里每行的 列→值（两者共用一张表，按行号取）；allRows 时是整张表
     public required Dictionary<int, Dictionary<int, string>> Header { get; init; }
 
     /// keyCol 列在 keyFromRow 及之后每行的非空值
@@ -39,7 +39,8 @@ internal sealed class SheetProbe
         IReadOnlyCollection<int> headerRows,
         int keyCol,
         int keyFromRow,
-        IReadOnlyCollection<int>? extraRows = null
+        IReadOnlyCollection<int>? extraRows = null,
+        bool allRows = false
     )
     {
         // 与 EPPlus 一样允许文件被别的进程以读写方式打开着
@@ -95,6 +96,8 @@ internal sealed class SheetProbe
             endRow = Math.Max(endRow, row);
             endCol = Math.Max(endCol, col);
 
+            if (allRows && !header.ContainsKey(row))
+                header[row] = new Dictionary<int, string>();
             var wantHeader = header.TryGetValue(row, out var h);
             var wantKey = col == keyCol && row >= keyFromRow;
             if (!wantHeader && !wantKey)

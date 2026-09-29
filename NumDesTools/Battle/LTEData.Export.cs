@@ -774,6 +774,9 @@ public partial class LteData
         var cfRemoved = new Dictionary<string, int>();
         foreach (var (path, sheets) in probeWrites)
         {
+            // 更新导出里值全没变时一个格子都不写：不重写文件（EPPlus 路径同样不会标脏保存）
+            if (sheets.Values.All(w => w.Count == 0))
+                continue;
             sw.Restart();
             try
             {
@@ -905,9 +908,10 @@ public partial class LteData
     // 同一文件同一 sheet 被多个模版条目写入时共享的"当前表状态"：下一空行（对应 EPPlus 路径的
     // Dimension.End.Row+1），以及本次已写过的格子——后面的条目比对旧值、查 id 时要看到它们，
     // 与 EPPlus 路径在同一个 package 上连续写的效果一致。
-    private sealed class ProbeState(int nextRow)
+    private sealed class ProbeState(SheetProbe probe)
     {
-        public int NextRow = nextRow;
+        public readonly SheetProbe Probe = probe;
+        public int NextRow = probe.EndRow + 1;
         public readonly Dictionary<(int Row, int Col), string> Written = [];
 
         public void Record(List<CellWrite> writes, int row, int col, string value)
@@ -951,10 +955,10 @@ public partial class LteData
         if (rows.Count == 0)
             return probeWrites.ContainsKey(path);
 
-        SheetProbe probe;
+        ProbeState state;
         try
         {
-            probe = SheetProbe.Read(path, sheetName, [2, 3], keyCol: 2, keyFromRow: 2);
+            state = LoadProbe(probeRows, path, sheetName);
         }
         catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
         {
@@ -969,6 +973,7 @@ public partial class LteData
             return false;
         }
 
+        var probe = state.Probe;
         var writeCol = probe.EndCol;
         var colTitles = new string[writeCol + 1];
         var colTypes = new string[writeCol + 1];
@@ -978,8 +983,6 @@ public partial class LteData
             colTypes[j] = probe.HeaderValue(3, j);
         }
 
-        if (!probeRows.TryGetValue((path, sheetName), out var state))
-            probeRows[(path, sheetName)] = state = new ProbeState(probe.EndRow + 1);
         if (!probeWrites.TryGetValue(path, out var sheets))
             probeWrites[path] = sheets = new Dictionary<string, List<CellWrite>>();
         if (!sheets.TryGetValue(sheetName, out var writes))
@@ -1073,10 +1076,10 @@ public partial class LteData
         if (packageCache.ContainsKey(path) || !LargeTableSave.IsLarge(path))
             return false;
 
-        SheetProbe probe;
+        ProbeState state;
         try
         {
-            probe = SheetProbe.Read(path, sheetName, [2, 3], keyCol: 2, keyFromRow: 2);
+            state = LoadProbe(probeRows, path, sheetName);
         }
         catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
         {
@@ -1091,8 +1094,7 @@ public partial class LteData
             return false;
         }
 
-        probeRows.TryGetValue((path, sheetName), out var state);
-        state ??= new ProbeState(probe.EndRow + 1);
+        var probe = state.Probe;
 
         var writeCol = probe.EndCol;
         var colTitles = new string[writeCol + 1];
@@ -1177,28 +1179,6 @@ public partial class LteData
         var tail = insertOps.Select(o => o.IdCount).Concat(appendOps).ToList();
         if (updateOps.Count == 0 && tail.Count == 0)
             return probeWrites.ContainsKey(path) || Claim();
-
-        // 第二遍：取要比对旧值的那些行
-        if (updateOps.Count > 0)
-        {
-            try
-            {
-                probe = SheetProbe.Read(
-                    path,
-                    sheetName,
-                    [2, 3],
-                    keyCol: 2,
-                    keyFromRow: 2,
-                    extraRows: updateOps.Select(u => u.Row).ToList()
-                );
-            }
-            catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
-            {
-                if (probeWrites.ContainsKey(path))
-                    throw;
-                return Decline(modelSheetName, ex.Message);
-            }
-        }
 
         Claim();
         var writes = probeWrites[path][sheetName];
@@ -1302,7 +1282,6 @@ public partial class LteData
 
         bool Claim()
         {
-            probeRows[(path, sheetName)] = state;
             if (!probeWrites.TryGetValue(path, out var sheets))
                 probeWrites[path] = sheets = new Dictionary<string, List<CellWrite>>();
             if (!sheets.ContainsKey(sheetName))
@@ -1319,6 +1298,27 @@ public partial class LteData
             PluginLog.Write($"[LTEData] 更新走 EPPlus: {entry}（{reason}）");
             return false;
         }
+    }
+
+    // 同一文件同一 sheet 整次导出只扫一遍：大表单次全表扫描约 2.5s，带全部行和只带表头几乎一样快，
+    // 所以第一次就把所有行读进来，后续条目（比对旧值、查 id）直接用
+    private static ProbeState LoadProbe(
+        Dictionary<(string File, string Sheet), ProbeState> probeRows,
+        string path,
+        string sheetName
+    )
+    {
+        if (probeRows.TryGetValue((path, sheetName), out var state))
+            return state;
+        var probe = SheetProbe.Read(
+            path,
+            sheetName,
+            [2, 3],
+            keyCol: 2,
+            keyFromRow: 2,
+            allRows: true
+        );
+        return probeRows[(path, sheetName)] = new ProbeState(probe);
     }
 
     // 本次导出写过的值优先，否则取原文件

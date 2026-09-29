@@ -136,6 +136,38 @@ public sealed class SheetProbeParityTests(ITestOutputHelper output)
         Assert.Empty(diffs);
     }
 
+    [Trait("Category", "LocalData")]
+    [Fact]
+    public void ProbeCost_Item()
+    {
+        var path = @"C:\M1Work\Public\Excels\Tables\Item.xlsx";
+        if (!File.Exists(path))
+            return;
+        var sw = Stopwatch.StartNew();
+        SheetProbe.Read(path, "Sheet1", [2, 3], 2, 2);
+        var a = sw.ElapsedMilliseconds;
+        sw.Restart();
+        SheetProbe.Read(
+            path,
+            "Sheet1",
+            [2, 3],
+            2,
+            2,
+            extraRows: Enumerable.Range(5, 3000).ToList()
+        );
+        var b = sw.ElapsedMilliseconds;
+        GC.Collect();
+        var before = GC.GetTotalMemory(true);
+        sw.Restart();
+        var all = SheetProbe.Read(path, "Sheet1", [2, 3], 2, 2, allRows: true);
+        var c = sw.ElapsedMilliseconds;
+        var mem = (GC.GetTotalMemory(false) - before) / 1024 / 1024;
+        output.WriteLine(
+            $"probe={a}ms probe+3000rows={b}ms allRows={c}ms mem~{mem}MB rows={all.Header.Count}"
+        );
+        GC.KeepAlive(all);
+    }
+
     private sealed record Expected(
         int EndRow,
         int EndCol,
