@@ -2923,6 +2923,12 @@ public partial class NumDesAddIn
 
         if (!wkFileName.Contains("#"))
         {
+            // 检查规则所有 sheet 共享，只读一次配置
+            var checkConfig = new NumDesTools.Config.GlobalVariable();
+            var normalChars = checkConfig.NormaKeyList;
+            var specialChars = checkConfig.SpecialKeyList;
+            var coupleRegexes = PubMetToExcelFunc.BuildCoupleRegexes(checkConfig.CoupleKeyList);
+
             var sheetNames = MiniExcel.GetSheetNames(wkFullPath);
             foreach (var sheetName in sheetNames)
             {
@@ -2940,7 +2946,15 @@ public partial class NumDesAddIn
                 sourceData.AddRange(PubMetToExcelFunc.CheckRepeatValue(rows, sheetName));
 
                 // 数据合法性
-                sourceData.AddRange(PubMetToExcelFunc.CheckValueFormat(rows, sheetName));
+                sourceData.AddRange(
+                    PubMetToExcelFunc.CheckValueFormat(
+                        rows,
+                        sheetName,
+                        normalChars,
+                        specialChars,
+                        coupleRegexes
+                    )
+                );
             }
         }
 

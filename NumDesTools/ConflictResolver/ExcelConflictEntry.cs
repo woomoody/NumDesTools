@@ -155,7 +155,11 @@ public static class ExcelConflictEntry
         // 流式：首屏同步扫最多 50 条合并找异常条目（1-3 秒），秒开窗口；
         // 滚动触底后后台继续扫描（每批 20 条、每次最多扫 200 条）
         var scanner = new MergeCommitScanner(gitRoot);
+        var sw = Stopwatch.StartNew();
         var entries = scanner.ScanAbnormalMerges(want: FirstPageSize, maxScan: FirstScanLimit);
+        PluginLog.Write(
+            $"[Timing] 重新合并首屏扫描: {sw.ElapsedMilliseconds}ms scanned={scanner.ScannedCount} hit={entries.Count}"
+        );
         if (entries.Count == 0 && scanner.ScanDone && scanner.ScannedCount == 0)
         {
             System.Windows.MessageBox.Show("当前分支找不到任何 merge commit。", "重新合并");
@@ -182,7 +186,9 @@ public static class ExcelConflictEntry
         (MergeReapplyStatus Status, string Message) result;
         try
         {
+            sw.Restart();
             result = MergeReapply.Reapply(gitRoot, picker.SelectedSha);
+            PluginLog.Write($"[Timing] 重新合并执行: {sw.ElapsedMilliseconds}ms");
         }
         catch (Exception ex)
         {
@@ -1230,6 +1236,8 @@ public static class ExcelConflictEntry
         var waitWin = new DiffProgressWindow();
         var thread = new System.Threading.Thread(() =>
         {
+            // Ribbon 总耗时含用户操作窗口的时间，这里单独记机器计算部分
+            var sw = Stopwatch.StartNew();
             try
             {
                 using var history =
@@ -1251,6 +1259,9 @@ public static class ExcelConflictEntry
             }
             finally
             {
+                PluginLog.Write(
+                    $"[Timing] 冲突 diff {Path.GetFileName(relativePath ?? oursPath)}: {sw.ElapsedMilliseconds}ms"
+                );
                 SafeClose(waitWin);
             }
         })

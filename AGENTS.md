@@ -50,7 +50,7 @@ Post-build 调用 `packFromBin\ReNamePack.bat`，把打包出的 XLL 重命名�
 
 **Advance 命名空间：** `ExcelDataToDB.cs`、`IdPrefixIndex.cs` — 游戏数据提取和跨表索引。
 
-**ExcelToLua 命名空间：** `ExcelReader.cs` — 把 Excel 表结构（第2行=列名，第3行=类型，第4行=中文标签）转成带类型定义的 Lua。
+**ExcelToLua 命名空间：** `ExcelReader.cs` — 把 Excel 表结构（第2行=列名，第3行=类型，第4行=中文标签）转成带类型定义的 Lua。读取默认走 `FastXlsxReader.cs`（XmlReader 流式，逐条对齐 NPOI 2.7.4 取值规则），遇到不支持的结构（数组公式、表头共享公式、乱序行列等）抛 `FastXlsxUnsupportedException` 整表回退 NPOI。`ExcelReader.cs` 与 Unity 源只做逻辑同步（字段/行解析规则），不再逐行同步。**改读取逻辑后必须跑 `FastXlsxReaderParityTests`（全量真实表新旧 SheetData 逐格比对）**，其余 3 个移植文件（LuaCodeGenerator/ExcelExporter/JsonCodeGenerator）仍只在同步任务里改。
 
 ### 数据约定（Excel 表）
 

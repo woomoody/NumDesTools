@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Documents;
 using Microsoft.VisualBasic;
+using NumDesTools.Config;
 using NumDesTools.UI;
 using OfficeOpenXml;
 
@@ -206,7 +207,8 @@ public partial class LteData
         Dictionary<string, List<string>> BaseData,
         string Id,
         HashSet<string> DataRepeatWritten,
-        List<(string, int, int, string, string, string)> CheckResult
+        List<(string, int, int, string, string, string)> CheckResult,
+        GlobalVariable CheckConfig
     );
 
     private static void BaseSheet(
@@ -264,11 +266,40 @@ public partial class LteData
         var dirtyPaths = new HashSet<string>();
 
         //替换通配符生成数据
+        // 首次导出日志中位 32s，按文件记打开/写入/保存三段，下次跑完就能定位瓶颈
+        var timing = new Dictionary<string, (long Open, long Write, long Save)>();
+        var phase = new Dictionary<string, (long Index, long Plan, long Rows)>();
+        var sw = Stopwatch.StartNew();
+        var phaseSw = new Stopwatch();
+
+        // 本批数据里实际出现的类型（更新模式只算带 +/-/* 标记的行），与下面各阶段的行过滤条件一致
+        var activeTypes = new HashSet<object>();
+        for (int i = 0; i < idList.Count; i++)
+        {
+            if (string.IsNullOrEmpty(idList[i]))
+                continue;
+            if (dataStatusListNew != null && (dataStatusList[i] ?? "") is not ("+" or "-" or "*"))
+                continue;
+            activeTypes.Add(typeList[i] ?? "");
+        }
+
+        // 格式检查规则整次导出只读一次；原来每格 new GlobalVariable() 重读 JSON，Item 写入 8s 大半耗在这
+        var checkConfig = new GlobalVariable();
+
+        var skipped = 0;
         foreach (var modelSheet in modelValueAll)
         {
             // 同名表格需要导出多套数据时，需要过滤正确的文件名称
             string modelSheetName = Regex.Replace(modelSheet.Key, @"No\d+", "");
 
+            // 这批数据没有该模版覆盖的类型时，打开工作簿也不会写任何一行，直接跳过
+            if (!modelSheet.Value.Keys.Any(k => activeTypes.Contains(k.Item1)))
+            {
+                skipped++;
+                continue;
+            }
+
+            sw.Restart();
             PubMetToExcel.SetExcelObjectEpPlus(
                 WkPath,
                 modelSheetName,
@@ -276,6 +307,8 @@ public partial class LteData
                 out ExcelPackage targetExcel,
                 packageCache
             );
+            var openMs = sw.ElapsedMilliseconds;
+            sw.Restart();
 
             if (targetSheet == null)
             {
@@ -299,6 +332,7 @@ public partial class LteData
                     colTypes[j] = targetSheet.Cells[3, j].Value?.ToString() ?? "";
                 }
 
+                phaseSw.Restart();
                 // 预建 ID→行号索引，消灭 FindSourceRow 的 O(n) 循环
                 var idRowIndex = new Dictionary<string, int>(StringComparer.Ordinal);
                 var endRow = targetSheet.Dimension.End.Row;
@@ -328,9 +362,12 @@ public partial class LteData
                     baseData,
                     id,
                     dataRepeatWritten,
-                    checkResult
+                    checkResult,
+                    checkConfig
                 );
 
+                var indexMs = phaseSw.ElapsedMilliseconds;
+                phaseSw.Restart();
                 // 阶段一：收集操作意图，不修改表
                 var deleteRows = new List<int>(); // 要删除的行号
                 var updateOps = new List<(int rowIndex, int idCount)>(); // 原地覆写
@@ -420,6 +457,8 @@ public partial class LteData
                     }
                 }
 
+                var planMs = phaseSw.ElapsedMilliseconds;
+                phaseSw.Restart();
                 // 阶段二执行：先删（倒序），再更新，最后插入/追加
 
                 // 2a. 删除：倒序，避免行号偏移
@@ -509,7 +548,8 @@ public partial class LteData
                             targetSheet.Name,
                             targetExcel.File.FullName,
                             rowIndex - 1,
-                            col - 1
+                            col - 1,
+                            checkConfig
                         );
                         foreach (var e in newErrors)
                             PluginLog.Write(
@@ -620,7 +660,15 @@ public partial class LteData
 
                 if (dataWritten)
                     dirtyPaths.Add(targetExcel.File.FullName);
+                phase.TryGetValue(modelSheetName, out var ph);
+                phase[modelSheetName] = (
+                    ph.Index + indexMs,
+                    ph.Plan + planMs,
+                    ph.Rows + phaseSw.ElapsedMilliseconds
+                );
             }
+            timing.TryGetValue(modelSheetName, out var t);
+            timing[modelSheetName] = (t.Open + openMs, t.Write + sw.ElapsedMilliseconds, 0);
         }
 
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
@@ -629,8 +677,12 @@ public partial class LteData
         {
             try
             {
+                sw.Restart();
                 if (dirtyPaths.Contains(path))
                     FileLockHelper.SaveWithRetry(package);
+                var name = Path.GetFileNameWithoutExtension(path);
+                timing.TryGetValue(name, out var t);
+                timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
             }
             catch (Exception ex)
             {
@@ -652,6 +704,20 @@ public partial class LteData
                 package.Dispose();
             }
         }
+        PluginLog.Write($"[Timing] LTE导出 按类型跳过 {skipped} 个模版条目（未打开工作簿）");
+        foreach (var (name, ph) in phase.OrderByDescending(kv => kv.Value.Rows).Take(8))
+            PluginLog.Write(
+                $"[Timing] LTE写入细分 {name}: idIndex={ph.Index}ms plan={ph.Plan}ms rows={ph.Rows}ms"
+            );
+        foreach (
+            var (name, t) in timing.OrderByDescending(kv =>
+                kv.Value.Open + kv.Value.Write + kv.Value.Save
+            )
+        )
+            PluginLog.Write(
+                $"[Timing] LTE导出 {name}: open={t.Open}ms write={t.Write}ms save={t.Save}ms"
+            );
+
         // 展示Excel单元格数据格式错误
         if (checkResult.Count > 0)
         {
@@ -744,7 +810,8 @@ public partial class LteData
                 ctx.TargetSheet.Name,
                 ctx.TargetExcel.File.FullName,
                 writeRow - 1,
-                j - 1
+                j - 1,
+                ctx.CheckConfig
             );
             foreach (var e in newErrors)
                 PluginLog.Write(
