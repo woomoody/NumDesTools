@@ -5,6 +5,7 @@ using System.Windows.Documents;
 using Microsoft.VisualBasic;
 using NumDesTools.Config;
 using NumDesTools.UI;
+using NumDesTools.Xlsx;
 using OfficeOpenXml;
 
 namespace NumDesTools.Battle;
@@ -208,8 +209,39 @@ public partial class LteData
         string Id,
         HashSet<string> DataRepeatWritten,
         List<(string, int, int, string, string, string)> CheckResult,
-        GlobalVariable CheckConfig
+        GlobalVariable CheckConfig,
+        SurgicalJournal Journal
     );
+
+    // 记下对每个工作簿的全部写格操作，保存时能用手术式写回代替 EPPlus 全量保存。
+    // 一旦出现插行/删行，该文件标记为 Structural，只能走 EPPlus。
+    private sealed class SurgicalJournal
+    {
+        private readonly Dictionary<ExcelWorkbook, string> _paths = [];
+        private readonly Dictionary<string, Dictionary<string, List<CellWrite>>> _byFile = new(
+            StringComparer.OrdinalIgnoreCase
+        );
+        private readonly HashSet<string> _structural = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Track(ExcelPackage package) => _paths[package.Workbook] = package.File.FullName;
+
+        public void Cell(ExcelWorksheet sheet, int row, int col, string? value)
+        {
+            var file = _paths[sheet.Workbook];
+            if (!_byFile.TryGetValue(file, out var sheets))
+                _byFile[file] = sheets = [];
+            if (!sheets.TryGetValue(sheet.Name, out var list))
+                sheets[sheet.Name] = list = [];
+            list.Add(new CellWrite(row, col, value));
+        }
+
+        public void Structural(ExcelWorksheet sheet) => _structural.Add(_paths[sheet.Workbook]);
+
+        public IReadOnlyDictionary<string, IReadOnlyList<CellWrite>>? For(string file) =>
+            _structural.Contains(file) || !_byFile.TryGetValue(file, out var sheets)
+                ? null
+                : sheets.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<CellWrite>)kv.Value);
+    }
 
     private static void BaseSheet(
         Dictionary<string, List<string>> baseData,
@@ -285,6 +317,7 @@ public partial class LteData
 
         // 格式检查规则整次导出只读一次；原来每格 new GlobalVariable() 重读 JSON，Item 写入 8s 大半耗在这
         var checkConfig = new GlobalVariable();
+        var journal = new SurgicalJournal();
 
         var skipped = 0;
         foreach (var modelSheet in modelValueAll)
@@ -309,6 +342,8 @@ public partial class LteData
             );
             var openMs = sw.ElapsedMilliseconds;
             sw.Restart();
+            if (targetExcel is not null)
+                journal.Track(targetExcel);
 
             if (targetSheet == null)
             {
@@ -363,7 +398,8 @@ public partial class LteData
                     id,
                     dataRepeatWritten,
                     checkResult,
-                    checkConfig
+                    checkConfig,
+                    journal
                 );
 
                 var indexMs = phaseSw.ElapsedMilliseconds;
@@ -466,6 +502,7 @@ public partial class LteData
                 foreach (var rowToDel in deleteRows)
                 {
                     targetSheet.DeleteRow(rowToDel);
+                    journal.Structural(targetSheet);
                     // 修正 updateOps 中受影响的行号
                     for (int i = 0; i < updateOps.Count; i++)
                     {
@@ -570,6 +607,7 @@ public partial class LteData
                         // val 来自 AnalyzeWildcard，永远是 string；本该是数字的字段直接写会
                         // 落成 sharedStrings 引用，纯数字大多不重复，去重零收益，纯体积浪费。
                         CellValueNormalizer.ApplyTo(targetSheet.Cells[rowIndex, col], val);
+                        journal.Cell(targetSheet, rowIndex, col, val);
                     }
                     dataWritten = true;
                 }
@@ -608,6 +646,7 @@ public partial class LteData
                     string itemType = typeList[idCount] ?? "";
                     int writeRow = baseRow + 1 + rowOffset;
                     targetSheet.InsertRow(writeRow, 1);
+                    journal.Structural(targetSheet);
                     rowOffset++;
 
                     foreach (var wildcardDy in exportWildcardData)
@@ -679,7 +718,7 @@ public partial class LteData
             {
                 sw.Restart();
                 if (dirtyPaths.Contains(path))
-                    FileLockHelper.SaveWithRetry(package);
+                    SaveFast(package, path, journal.For(path));
                 var name = Path.GetFileNameWithoutExtension(path);
                 timing.TryGetValue(name, out var t);
                 timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
@@ -742,6 +781,35 @@ public partial class LteData
             SaveDictionaryToFile(strDictionary, filePath);
         }
     }
+
+    // 大表只追加/覆盖格子时，EPPlus 全量保存要十几秒（Item.xlsx 约 15s），手术式写回约 4s。
+    // 任何不支持的结构都回退 EPPlus，结果以 EPPlus 为准。
+    private static void SaveFast(
+        ExcelPackage package,
+        string path,
+        IReadOnlyDictionary<string, IReadOnlyList<CellWrite>>? writes
+    )
+    {
+        if (writes is { Count: > 0 } && new FileInfo(path).Length >= SurgicalMinBytes)
+        {
+            try
+            {
+                SurgicalXlsxWriter.Write(path, writes);
+                PluginLog.Write($"[LTEData] 手术式写回: {Path.GetFileName(path)}");
+                return;
+            }
+            catch (Exception ex) when (ex is SurgicalWriteUnsupportedException or IOException)
+            {
+                PluginLog.Write(
+                    $"[LTEData] 手术式写回不支持，回退 EPPlus: {Path.GetFileName(path)} ({ex.Message})"
+                );
+            }
+        }
+        FileLockHelper.SaveWithRetry(package);
+    }
+
+    // 小表 EPPlus 保存本来就只要几十毫秒，没必要冒险
+    private const long SurgicalMinBytes = 1_000_000;
 
     // 原文件写不进去时，把这次要写入的数据另存一份，方便用户手动打开对比、合并进原文件
     private static string SaveBackupCopy(ExcelPackage package, string originalPath)
@@ -823,6 +891,7 @@ public partial class LteData
                 )
             );
             CellValueNormalizer.ApplyTo(ctx.TargetSheet.Cells[writeRow, j], cellRealValue);
+            ctx.Journal.Cell(ctx.TargetSheet, writeRow, j, cellRealValue);
             wrote = true;
         }
         return wrote;
