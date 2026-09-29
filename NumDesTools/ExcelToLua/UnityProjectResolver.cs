@@ -49,8 +49,18 @@ static class UnityProjectResolver
         if (File.Exists(basePath))
             basePath = Path.GetDirectoryName(basePath);
 
-        var normalized = Normalize(basePath);
         var map = LoadMap();
+        if (Lookup(map, Normalize(basePath)) is { } hit)
+            return hit;
+
+        // 没缓存过时，表目录的兄弟项目里只有一个 Unity 工程就直接用（与导表弹窗的默认候选一致）
+        var candidates = FindUnityProjectCandidates(basePath);
+        return candidates.Count == 1 ? candidates[0] : null;
+    }
+
+    // key 可能是 Unity 根，也可能是表所在的 Excels 根：路径等于 key 或在 key 之下都算命中
+    static string Lookup(Dictionary<string, string> map, string normalized)
+    {
         if (map.TryGetValue(normalized, out var exact) && IsUnityProject(exact))
             return exact;
         foreach (var kv in map)
@@ -84,31 +94,37 @@ static class UnityProjectResolver
         foreach (var k in dirty)
             map.Remove(k);
 
-        // 1. 精确命中：key 直接对应已缓存的 Unity 根
-        if (map.TryGetValue(normalized, out var cachedExact) && IsUnityProject(cachedExact))
-            return cachedExact;
+        if (Lookup(map, normalized) is { } cached)
+            return cached;
 
-        // 2. 路径前缀命中：basePath 是某个已缓存 Unity 根的子目录
-        foreach (var kv in map)
-        {
-            if (
-                normalized.StartsWith(kv.Key + "/", StringComparison.Ordinal)
-                && IsUnityProject(kv.Value)
-            )
-                return kv.Value;
-        }
-
-        // 3. miss → 推断候选 + 弹窗
+        // miss → 推断候选 + 弹窗
         var candidates = FindUnityProjectCandidates(basePath);
         var chosen = PromptForUnityRoot(candidates, basePath);
         if (chosen is null || !IsUnityProject(chosen))
             return null;
 
-        // 存缓存：key 用 Unity 项目根（这样该项目的所有子目录都命中）
-        var unityKey = Normalize(chosen);
-        map[unityKey] = chosen;
+        // 存两个 key：Unity 根（它的子目录都命中），以及表所在的 Excels 根——表目录与 Unity 工程
+        // 通常是兄弟目录（M1Work\Public vs M1Work\Code），只存 Unity 根的话表路径永远匹配不上，
+        // 导表每次都弹窗、"谁的锅"只读缓存也永远 miss
+        map[Normalize(chosen)] = chosen;
+        map[Normalize(ExcelsRoot(basePath))] = chosen;
         SaveMap(map);
         return chosen;
+    }
+
+    // 向上找名为 Excels 的目录作为表根；找不到就用表所在目录本身
+    internal static string ExcelsRoot(string basePath)
+    {
+        for (
+            var dir = Path.GetFullPath(basePath);
+            dir is not null;
+            dir = Path.GetDirectoryName(dir)
+        )
+        {
+            if (Path.GetFileName(dir).Equals("Excels", StringComparison.OrdinalIgnoreCase))
+                return dir;
+        }
+        return basePath;
     }
 
     internal static List<string> FindUnityProjectCandidates(string basePath)

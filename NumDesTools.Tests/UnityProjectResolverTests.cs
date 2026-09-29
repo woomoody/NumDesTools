@@ -123,6 +123,30 @@ public class UnityProjectResolverTests
         }
     }
 
+    // 表目录与 Unity 工程是兄弟目录时，缓存必须按 Excels 根也存一份，否则表路径永远匹配不上
+    [Fact]
+    public void ExcelsRoot_WalksUpToExcelsFolder()
+    {
+        var root = MkTempRoot("upr_excels_");
+        try
+        {
+            var tables = Path.Combine(root, "Public", "Excels", "Tables", "Sub");
+            Directory.CreateDirectory(tables);
+            Assert.Equal(
+                Path.GetFullPath(Path.Combine(root, "Public", "Excels")),
+                UnityProjectResolver.ExcelsRoot(tables)
+            );
+
+            var plain = Path.Combine(root, "NoExcelsHere");
+            Directory.CreateDirectory(plain);
+            Assert.Equal(plain, UnityProjectResolver.ExcelsRoot(plain));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
     static string MkTempRoot(string prefix) =>
         Path.Combine(Path.GetTempPath(), $"ndt_{prefix}{System.Guid.NewGuid():N}");
 
