@@ -5,6 +5,7 @@ using System.Windows.Documents;
 using Microsoft.VisualBasic;
 using NumDesTools.Config;
 using NumDesTools.UI;
+using NumDesTools.Xlsx;
 using OfficeOpenXml;
 
 namespace NumDesTools.Battle;
@@ -208,8 +209,39 @@ public partial class LteData
         string Id,
         HashSet<string> DataRepeatWritten,
         List<(string, int, int, string, string, string)> CheckResult,
-        GlobalVariable CheckConfig
+        GlobalVariable CheckConfig,
+        SurgicalJournal Journal
     );
+
+    // 记下对每个工作簿的全部写格操作，保存时能用手术式写回代替 EPPlus 全量保存。
+    // 一旦出现插行/删行，该文件标记为 Structural，只能走 EPPlus。
+    private sealed class SurgicalJournal
+    {
+        private readonly Dictionary<ExcelWorkbook, string> _paths = [];
+        private readonly Dictionary<string, Dictionary<string, List<CellWrite>>> _byFile = new(
+            StringComparer.OrdinalIgnoreCase
+        );
+        private readonly HashSet<string> _structural = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Track(ExcelPackage package) => _paths[package.Workbook] = package.File.FullName;
+
+        public void Cell(ExcelWorksheet sheet, int row, int col, string? value)
+        {
+            var file = _paths[sheet.Workbook];
+            if (!_byFile.TryGetValue(file, out var sheets))
+                _byFile[file] = sheets = [];
+            if (!sheets.TryGetValue(sheet.Name, out var list))
+                sheets[sheet.Name] = list = [];
+            list.Add(new CellWrite(row, col, value));
+        }
+
+        public void Structural(ExcelWorksheet sheet) => _structural.Add(_paths[sheet.Workbook]);
+
+        public IReadOnlyDictionary<string, IReadOnlyList<CellWrite>>? For(string file) =>
+            _structural.Contains(file) || !_byFile.TryGetValue(file, out var sheets)
+                ? null
+                : sheets.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<CellWrite>)kv.Value);
+    }
 
     private static void BaseSheet(
         Dictionary<string, List<string>> baseData,
@@ -285,6 +317,7 @@ public partial class LteData
 
         // 格式检查规则整次导出只读一次；原来每格 new GlobalVariable() 重读 JSON，Item 写入 8s 大半耗在这
         var checkConfig = new GlobalVariable();
+        var journal = new SurgicalJournal();
 
         var skipped = 0;
         foreach (var modelSheet in modelValueAll)
@@ -309,6 +342,8 @@ public partial class LteData
             );
             var openMs = sw.ElapsedMilliseconds;
             sw.Restart();
+            if (targetExcel is not null)
+                journal.Track(targetExcel);
 
             if (targetSheet == null)
             {
@@ -363,7 +398,8 @@ public partial class LteData
                     id,
                     dataRepeatWritten,
                     checkResult,
-                    checkConfig
+                    checkConfig,
+                    journal
                 );
 
                 var indexMs = phaseSw.ElapsedMilliseconds;
@@ -466,6 +502,7 @@ public partial class LteData
                 foreach (var rowToDel in deleteRows)
                 {
                     targetSheet.DeleteRow(rowToDel);
+                    journal.Structural(targetSheet);
                     // 修正 updateOps 中受影响的行号
                     for (int i = 0; i < updateOps.Count; i++)
                     {
@@ -570,6 +607,7 @@ public partial class LteData
                         // val 来自 AnalyzeWildcard，永远是 string；本该是数字的字段直接写会
                         // 落成 sharedStrings 引用，纯数字大多不重复，去重零收益，纯体积浪费。
                         CellValueNormalizer.ApplyTo(targetSheet.Cells[rowIndex, col], val);
+                        journal.Cell(targetSheet, rowIndex, col, val);
                     }
                     dataWritten = true;
                 }
@@ -608,6 +646,7 @@ public partial class LteData
                     string itemType = typeList[idCount] ?? "";
                     int writeRow = baseRow + 1 + rowOffset;
                     targetSheet.InsertRow(writeRow, 1);
+                    journal.Structural(targetSheet);
                     rowOffset++;
 
                     foreach (var wildcardDy in exportWildcardData)
@@ -673,13 +712,17 @@ public partial class LteData
 
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
         // 另存一份备份，不让这一个文件的问题拖垮其他本该正常导出的文件。
+        var cfRemoved = new Dictionary<string, int>();
         foreach (var (path, package) in packageCache)
         {
             try
             {
                 sw.Restart();
                 if (dirtyPaths.Contains(path))
-                    FileLockHelper.SaveWithRetry(package);
+                    cfRemoved[Path.GetFileName(path)] = LargeTableSave.Save(
+                        package,
+                        journal.For(path)
+                    );
                 var name = Path.GetFileNameWithoutExtension(path);
                 timing.TryGetValue(name, out var t);
                 timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
@@ -716,6 +759,14 @@ public partial class LteData
         )
             PluginLog.Write(
                 $"[Timing] LTE导出 {name}: open={t.Open}ms write={t.Write}ms save={t.Save}ms"
+            );
+
+        if (LargeTableSave.Notice(cfRemoved) is { } notice)
+            MessageBox.Show(
+                notice,
+                "LTE导出 —— 已清除大表条件格式",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information
             );
 
         // 展示Excel单元格数据格式错误
@@ -823,6 +874,7 @@ public partial class LteData
                 )
             );
             CellValueNormalizer.ApplyTo(ctx.TargetSheet.Cells[writeRow, j], cellRealValue);
+            ctx.Journal.Cell(ctx.TargetSheet, writeRow, j, cellRealValue);
             wrote = true;
         }
         return wrote;

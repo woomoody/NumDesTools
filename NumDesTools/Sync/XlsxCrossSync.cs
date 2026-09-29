@@ -509,7 +509,7 @@ internal static class XlsxCrossSync
     {
         try
         {
-            pkg.Save();
+            LargeTableSave.SaveAndNotify(pkg, caption);
             return true;
         }
         catch (InvalidOperationException ex) when (ex.InnerException is IOException)

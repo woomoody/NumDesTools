@@ -128,7 +128,7 @@ public class ExcelDataAutoInsertNumChanges
             }
 
             if (changeValueCount > 0)
-                excelTarget.Save();
+                LargeTableSave.SaveAndNotify(excelTarget, "数值替换");
         }
     }
 

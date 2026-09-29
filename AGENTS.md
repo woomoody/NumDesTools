@@ -104,6 +104,7 @@ Post-build 调用 `packFromBin\ReNamePack.bat`，把打包出的 XLL 重命名�
 - 判断标准：如果任务主要是“读很多、筛很多、尽快找到值”，优先考虑 MiniExcel；如果任务涉及写回、样式、图片、合并单元格、工作表结构、精确单元格控制，使用 EPPlus。
 - 主插件里如果走 MiniExcel，统一传 `NumDesAddIn.OnOffMiniExcelCatches`。
 - **MiniExcel 只用于读取，不用于写入**。
+- **往配置表写入后保存，用 `LargeTableSave` 而不是直接 `package.Save()`**：超过 1.2MB 的大表会自动清除条件格式（大表手改卡顿主因）并弹提示；能提供写格记录且没插删行时还能走 `SurgicalXlsxWriter` 手术式写回（Item.xlsx 保存 15s→4s）。手术式写回只支持"覆盖格子 + 在空行号新增"，改了它必须跑 `SurgicalXlsxWriterParityTests`（EPPlus 与手术式写出逐格比对 值/文本/数字格式/字体/填充）。
 - 每个 EPPlus 入口必须先调用 `ExcelPackage.License.SetNonCommercialPersonal("NumDesTools")`。
 - **不要为本项目新增 Python 生成 xlsx 的路径**。生成的文件结构不规范会触发 Excel 修复提示；xlsx 产物统一走 C# + EPPlus。
 - 需要更细的步骤或示例时：Claude 侧参考 `.claude/skills/xlsx-rw/SKILL.md`，Codex/plugin 侧参考 `.agents/plugins/plugins/numdestools-codex/skills/numdestools-xlsx-rw/SKILL.md`。

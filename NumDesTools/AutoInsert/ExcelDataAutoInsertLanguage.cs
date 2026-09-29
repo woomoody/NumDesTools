@@ -465,7 +465,7 @@ public static class ExcelDataAutoInsertLanguage
                 }
             }
 
-            targetExcel.Save();
+            LargeTableSave.SaveAndNotify(targetExcel, "多语言写入");
             var excelCount = i / 2 + 1;
             app.StatusBar =
                 "写入数据" + "<" + excelCount + "/" + fixDataList.Count / 2 + ">" + fixFileName;
@@ -926,7 +926,7 @@ public static class ExcelDataAutoInsertLanguage
                 }
             }
 
-            targetExcel.Save();
+            LargeTableSave.SaveAndNotify(targetExcel, "多语言写入");
             var excelCount = i / 2 + 1;
             app.StatusBar =
                 "写入数据" + "<" + excelCount + "/" + fixDataList.Count / 2 + ">" + fixFileName;
@@ -1215,7 +1215,7 @@ public static class ExcelDataAutoInsertLanguage
             }
             if (dataWritten) // 只有在写入数据时才保存
             {
-                targetExcel.Save();
+                LargeTableSave.SaveAndNotify(targetExcel, "多语言写入");
                 AppServices.App.StatusBar = $"导出：{fixSheetName}";
             }
             targetExcel?.Dispose();

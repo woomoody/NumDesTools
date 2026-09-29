@@ -129,7 +129,7 @@ public static class ExcelDataSyncHelper
             );
         }
 
-        package.Save();
+        LargeTableSave.SaveAndNotify(package, "数据同步");
     }
 
     private static void SyncAllDataToTargetFile(
@@ -184,7 +184,7 @@ public static class ExcelDataSyncHelper
             }
         }
 
-        package.Save();
+        LargeTableSave.SaveAndNotify(package, "数据同步");
     }
 
     private static void WriteRowData(

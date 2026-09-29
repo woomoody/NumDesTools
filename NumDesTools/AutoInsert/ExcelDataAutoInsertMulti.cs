@@ -429,7 +429,7 @@ public static class ExcelDataAutoInsertMulti
             writeRow += count;
         }
 
-        excel.Save();
+        LargeTableSave.SaveAndNotify(excel, "自动填表");
         excelNew?.Dispose();
 
         errorList.Add(("-1", errorExcelLog, excelName));
