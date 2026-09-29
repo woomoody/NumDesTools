@@ -10,6 +10,8 @@ $old  = $args[1]
 $unused = $args[2]
 $unused2 = $args[3]
 $new  = $args[4]
+# git diff --no-index（lazygit 预览新增文件）第 1 个参数是 nul，用新文件路径判断类型
+if ($path -ieq 'nul') { $path = $new }
 $cols = if ($env:LAZYGIT_COLUMNS) { $env:LAZYGIT_COLUMNS } else { 120 }
 $isText = $path -match '(?i)(^|[\\/])\.(gitignore|gitattributes)$|\.(txt|lua|cs|json|yaml|yml|xml|md|asset|prefab|meta|anim|controller|shader|hlsl|csv)$'
 $cacheDir = Join-Path $env:TEMP 'lazygit-pager'
