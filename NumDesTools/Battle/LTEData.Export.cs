@@ -264,11 +264,15 @@ public partial class LteData
         var dirtyPaths = new HashSet<string>();
 
         //替换通配符生成数据
+        // 首次导出日志中位 32s，按文件记打开/写入/保存三段，下次跑完就能定位瓶颈
+        var timing = new Dictionary<string, (long Open, long Write, long Save)>();
+        var sw = Stopwatch.StartNew();
         foreach (var modelSheet in modelValueAll)
         {
             // 同名表格需要导出多套数据时，需要过滤正确的文件名称
             string modelSheetName = Regex.Replace(modelSheet.Key, @"No\d+", "");
 
+            sw.Restart();
             PubMetToExcel.SetExcelObjectEpPlus(
                 WkPath,
                 modelSheetName,
@@ -276,6 +280,8 @@ public partial class LteData
                 out ExcelPackage targetExcel,
                 packageCache
             );
+            var openMs = sw.ElapsedMilliseconds;
+            sw.Restart();
 
             if (targetSheet == null)
             {
@@ -621,6 +627,8 @@ public partial class LteData
                 if (dataWritten)
                     dirtyPaths.Add(targetExcel.File.FullName);
             }
+            timing.TryGetValue(modelSheetName, out var t);
+            timing[modelSheetName] = (t.Open + openMs, t.Write + sw.ElapsedMilliseconds, 0);
         }
 
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
@@ -629,8 +637,12 @@ public partial class LteData
         {
             try
             {
+                sw.Restart();
                 if (dirtyPaths.Contains(path))
                     FileLockHelper.SaveWithRetry(package);
+                var name = Path.GetFileNameWithoutExtension(path);
+                timing.TryGetValue(name, out var t);
+                timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
             }
             catch (Exception ex)
             {
@@ -652,6 +664,15 @@ public partial class LteData
                 package.Dispose();
             }
         }
+        foreach (
+            var (name, t) in timing.OrderByDescending(kv =>
+                kv.Value.Open + kv.Value.Write + kv.Value.Save
+            )
+        )
+            PluginLog.Write(
+                $"[Timing] LTE导出 {name}: open={t.Open}ms write={t.Write}ms save={t.Save}ms"
+            );
+
         // 展示Excel单元格数据格式错误
         if (checkResult.Count > 0)
         {
