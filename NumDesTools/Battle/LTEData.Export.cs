@@ -266,11 +266,33 @@ public partial class LteData
         //替换通配符生成数据
         // 首次导出日志中位 32s，按文件记打开/写入/保存三段，下次跑完就能定位瓶颈
         var timing = new Dictionary<string, (long Open, long Write, long Save)>();
+        var phase = new Dictionary<string, (long Index, long Plan, long Rows)>();
         var sw = Stopwatch.StartNew();
+        var phaseSw = new Stopwatch();
+
+        // 本批数据里实际出现的类型（更新模式只算带 +/-/* 标记的行），与下面各阶段的行过滤条件一致
+        var activeTypes = new HashSet<object>();
+        for (int i = 0; i < idList.Count; i++)
+        {
+            if (string.IsNullOrEmpty(idList[i]))
+                continue;
+            if (dataStatusListNew != null && (dataStatusList[i] ?? "") is not ("+" or "-" or "*"))
+                continue;
+            activeTypes.Add(typeList[i] ?? "");
+        }
+
+        var skipped = 0;
         foreach (var modelSheet in modelValueAll)
         {
             // 同名表格需要导出多套数据时，需要过滤正确的文件名称
             string modelSheetName = Regex.Replace(modelSheet.Key, @"No\d+", "");
+
+            // 这批数据没有该模版覆盖的类型时，打开工作簿也不会写任何一行，直接跳过
+            if (!modelSheet.Value.Keys.Any(k => activeTypes.Contains(k.Item1)))
+            {
+                skipped++;
+                continue;
+            }
 
             sw.Restart();
             PubMetToExcel.SetExcelObjectEpPlus(
@@ -305,6 +327,7 @@ public partial class LteData
                     colTypes[j] = targetSheet.Cells[3, j].Value?.ToString() ?? "";
                 }
 
+                phaseSw.Restart();
                 // 预建 ID→行号索引，消灭 FindSourceRow 的 O(n) 循环
                 var idRowIndex = new Dictionary<string, int>(StringComparer.Ordinal);
                 var endRow = targetSheet.Dimension.End.Row;
@@ -337,6 +360,8 @@ public partial class LteData
                     checkResult
                 );
 
+                var indexMs = phaseSw.ElapsedMilliseconds;
+                phaseSw.Restart();
                 // 阶段一：收集操作意图，不修改表
                 var deleteRows = new List<int>(); // 要删除的行号
                 var updateOps = new List<(int rowIndex, int idCount)>(); // 原地覆写
@@ -426,6 +451,8 @@ public partial class LteData
                     }
                 }
 
+                var planMs = phaseSw.ElapsedMilliseconds;
+                phaseSw.Restart();
                 // 阶段二执行：先删（倒序），再更新，最后插入/追加
 
                 // 2a. 删除：倒序，避免行号偏移
@@ -626,6 +653,12 @@ public partial class LteData
 
                 if (dataWritten)
                     dirtyPaths.Add(targetExcel.File.FullName);
+                phase.TryGetValue(modelSheetName, out var ph);
+                phase[modelSheetName] = (
+                    ph.Index + indexMs,
+                    ph.Plan + planMs,
+                    ph.Rows + phaseSw.ElapsedMilliseconds
+                );
             }
             timing.TryGetValue(modelSheetName, out var t);
             timing[modelSheetName] = (t.Open + openMs, t.Write + sw.ElapsedMilliseconds, 0);
@@ -664,6 +697,11 @@ public partial class LteData
                 package.Dispose();
             }
         }
+        PluginLog.Write($"[Timing] LTE导出 按类型跳过 {skipped} 个模版条目（未打开工作簿）");
+        foreach (var (name, ph) in phase.OrderByDescending(kv => kv.Value.Rows).Take(8))
+            PluginLog.Write(
+                $"[Timing] LTE写入细分 {name}: idIndex={ph.Index}ms plan={ph.Plan}ms rows={ph.Rows}ms"
+            );
         foreach (
             var (name, t) in timing.OrderByDescending(kv =>
                 kv.Value.Open + kv.Value.Write + kv.Value.Save
