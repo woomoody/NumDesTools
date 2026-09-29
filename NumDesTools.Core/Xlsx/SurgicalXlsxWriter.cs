@@ -330,7 +330,7 @@ internal static class SurgicalXlsxWriter
         return head[..m.Index] + repl + head[(m.Index + m.Length)..];
     }
 
-    private static string ResolveSheetPath(ZipArchive zip, string sheetName)
+    internal static string ResolveSheetPath(ZipArchive zip, string sheetName)
     {
         var wb = ReadEntry(zip, "xl/workbook.xml");
         var sheet = Regex.Match(

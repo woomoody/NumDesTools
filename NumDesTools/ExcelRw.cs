@@ -52,18 +52,13 @@ public static partial class PubMetToExcel
         return errorList;
     }
 
-    public static List<(string, string, string)> SetExcelObjectEpPlus(
-        dynamic excelPath,
-        dynamic excelName,
-        out ExcelWorksheet sheet,
-        out ExcelPackage excel,
-        Dictionary<string, ExcelPackage> packageCache = null
+    /// LTE 模版条目名 → (文件路径, sheet 名, 显示名)。条目名支持 "目录##文件##sheet"、"文件#sheet"、
+    /// "DorllarXxxSharpSheet" 等写法；与 SetExcelObjectEpPlus 共用，流式探测也按同一规则找文件。
+    public static (string Path, string SheetName, string DisplayName) ResolveLteTarget(
+        string excelPath,
+        string excelName
     )
     {
-        sheet = null;
-        excel = null;
-        string errorExcelLog;
-        var errorList = new List<(string, string, string)>();
         string path;
         var newPath = Path.GetDirectoryName(Path.GetDirectoryName(excelPath));
         string sheetRealName = "Sheet1";
@@ -117,6 +112,26 @@ public static partial class PubMetToExcel
                     break;
             }
         }
+
+        return (path, sheetRealName, excelRealName);
+    }
+
+    public static List<(string, string, string)> SetExcelObjectEpPlus(
+        dynamic excelPath,
+        dynamic excelName,
+        out ExcelWorksheet sheet,
+        out ExcelPackage excel,
+        Dictionary<string, ExcelPackage> packageCache = null
+    )
+    {
+        sheet = null;
+        excel = null;
+        string errorExcelLog;
+        var errorList = new List<(string, string, string)>();
+        (string path, string sheetRealName, string excelRealName) = ResolveLteTarget(
+            (string)excelPath,
+            (string)excelName
+        );
 
         var fileExists = File.Exists(path);
         if (fileExists == false)
