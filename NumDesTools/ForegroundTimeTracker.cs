@@ -1,19 +1,20 @@
 namespace NumDesTools;
 
 /// <summary>
-/// 休息提醒时长累计器。
-/// 语义（2026-09-21 应用户要求调整）：Excel 开着就累计——无论前台后台，
-/// 达到阈值即触发黑洞提醒。isForeground 参数保留但不影响累计
-/// （调用方 BreakReminderController 仍传入，未来若要"仅前台"策略可恢复）。
+/// 休息提醒时长累计器：统计"连续在用电脑"的时间（全系统键鼠，不限 Excel）。
+/// 键鼠连续空闲达到 <see cref="RestThreshold"/> 视为已休息，计时清零；空闲期间不累计。
 /// </summary>
 internal sealed class ForegroundTimeTracker
 {
+    internal static readonly TimeSpan RestThreshold = TimeSpan.FromMinutes(5);
+
     private TimeSpan _elapsed;
 
-    internal bool Advance(bool isForeground, TimeSpan elapsed, TimeSpan threshold)
+    internal bool Advance(TimeSpan idle, TimeSpan elapsed, TimeSpan threshold)
     {
-        // Excel 是否前台不再影响累计：开着就算时间（含后台）
-        if (elapsed > TimeSpan.Zero)
+        if (idle >= RestThreshold)
+            _elapsed = TimeSpan.Zero;
+        else if (elapsed > TimeSpan.Zero)
             _elapsed += elapsed;
         return _elapsed >= threshold;
     }

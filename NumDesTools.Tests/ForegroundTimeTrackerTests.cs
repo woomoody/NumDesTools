@@ -2,37 +2,46 @@ namespace NumDesTools.Tests;
 
 public class ForegroundTimeTrackerTests
 {
-    [Fact]
-    public void Background_TimeStillAccumulates()
-    {
-        // 2026-09-21 语义变更：Excel 后台也累计（不再清零）
-        var tracker = new NumDesTools.ForegroundTimeTracker();
-        var threshold = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan Threshold = TimeSpan.FromMinutes(45);
 
-        Assert.False(tracker.Advance(true, TimeSpan.FromMinutes(4), threshold));
-        // 后台 1 分钟也要计入
-        Assert.True(tracker.Advance(false, TimeSpan.FromMinutes(1), threshold));
+    [Fact]
+    public void ActiveTime_ReachesThreshold()
+    {
+        var tracker = new NumDesTools.ForegroundTimeTracker();
+
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), Threshold));
     }
 
     [Fact]
-    public void ForegroundTime_ReachesConfiguredThreshold()
+    public void LongIdle_CountsAsRest_AndResets()
     {
         var tracker = new NumDesTools.ForegroundTimeTracker();
-        var threshold = TimeSpan.FromMinutes(5);
 
-        Assert.False(tracker.Advance(true, TimeSpan.FromMinutes(4), threshold));
-        Assert.True(tracker.Advance(true, TimeSpan.FromMinutes(1), threshold));
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(40), Threshold));
+        // 离开 5 分钟 = 休息过了
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1), Threshold));
+        Assert.Equal(TimeSpan.Zero, tracker.Accumulated);
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(10), Threshold));
+    }
+
+    [Fact]
+    public void ShortIdle_StillAccumulates()
+    {
+        var tracker = new NumDesTools.ForegroundTimeTracker();
+
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(40), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(5), Threshold));
     }
 
     [Fact]
     public void Reset_RestartsAccumulation()
     {
         var tracker = new NumDesTools.ForegroundTimeTracker();
-        var threshold = TimeSpan.FromMinutes(5);
 
-        Assert.False(tracker.Advance(true, TimeSpan.FromMinutes(4), threshold));
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
         tracker.Reset();
-        Assert.False(tracker.Advance(true, TimeSpan.FromMinutes(4), threshold));
-        Assert.True(tracker.Advance(true, TimeSpan.FromMinutes(1), threshold));
+        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(1), Threshold));
     }
 }
