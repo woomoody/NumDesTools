@@ -256,6 +256,15 @@ internal sealed class ExcelIndexManager
 
     private void BuildIndex(CancellationToken ct, int generation, string root)
     {
+        // 与增量更新共用一把锁：两边同时建就是两份新索引同时在内存
+        try
+        {
+            _buildGate.Wait(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
         try
         {
             var jsonPath = ExcelSearchIndex.GetIndexPath(root);
@@ -316,6 +325,10 @@ internal sealed class ExcelIndexManager
         catch (Exception ex)
         {
             PluginLog.Write($"[ExcelIndex] build error: {ex.Message}");
+        }
+        finally
+        {
+            _buildGate.Release();
         }
     }
 

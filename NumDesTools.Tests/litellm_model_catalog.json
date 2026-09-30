@@ -1,14 +1,15 @@
 {
-  "date": "2026-09-28",
+  "date": "2026-09-30",
   "models": [
     "claude-haiku-4-5-20251001",
     "claude-opus-5-5",
     "claude-sonnet-5",
+    "claude-sonnet-5-5",
     "deepseek-v4-flash",
     "deepseek-v4-flash-0731",
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
-    "deepseek/deepseek-flash",
+    "deepseek-v4.1-flash",
     "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
     "gemini-3.1-pro-preview-customtools",
@@ -20,6 +21,7 @@
     "gpt-5.6-terra",
     "gpt-6-luna",
     "gpt-6-sol",
+    "gpt-6.1-sol",
     "gpt-image-2",
     "text-embedding-3-small"
   ]
