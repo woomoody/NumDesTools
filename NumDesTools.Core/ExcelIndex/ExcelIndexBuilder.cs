@@ -136,7 +136,47 @@ internal class ExcelIndexBuilder
         }
     }
 
+    private static bool IncludeSheet(string sheetName) =>
+        !sheetName.Contains('#') && !(sheetName.Contains("Sheet") && sheetName != "Sheet1");
+
     private void ScanFile(
+        string absPath,
+        ConcurrentBag<(string, string, string, int, int, string)> bag
+    )
+    {
+        // 快速扫描与 MiniExcel 逐格一致（FastIndexScanParityTests 覆盖全部配置表）；
+        // 它不支持的文件整份交回 MiniExcel，保证结果只多快、不多变
+        List<(string Sheet, string Val, int Row, int Col)> hits = [];
+        try
+        {
+            FastIndexScan.Scan(
+                absPath,
+                IncludeSheet,
+                (sheet, val, row, col) =>
+                {
+                    if (row >= 4 && col >= 2)
+                        hits.Add((sheet, val, row, col));
+                }
+            );
+        }
+        catch
+        {
+            ScanFileMiniExcel(absPath, bag);
+            return;
+        }
+        try
+        {
+            var relPath = ToRelative(absPath);
+            var md5 = ComputeMd5(absPath);
+            foreach (var (sheet, val, row, col) in hits)
+                bag.Add((relPath, sheet, val, row, col, md5));
+        }
+        catch
+        { /* 单文件失败不中断整体 */
+        }
+    }
+
+    internal void ScanFileMiniExcel(
         string absPath,
         ConcurrentBag<(string, string, string, int, int, string)> bag
     )
@@ -149,10 +189,7 @@ internal class ExcelIndexBuilder
 
             foreach (var sheetName in sheetNames)
             {
-                if (
-                    sheetName.Contains('#')
-                    || (sheetName.Contains("Sheet") && sheetName != "Sheet1")
-                )
+                if (!IncludeSheet(sheetName))
                     continue;
 
                 var rows = MiniExcel.Query(
