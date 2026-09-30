@@ -826,11 +826,12 @@ public partial class LteData
             timing.TryGetValue(name, out var t);
             timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
         }
+        PluginLog.Write($"[Timing] LTE收尾 流式写回段: {stage.ElapsedMilliseconds}ms");
         foreach (var (path, package) in packageCache)
         {
+            sw.Restart();
             try
             {
-                sw.Restart();
                 if (dirtyPaths.Contains(path))
                     cfRemoved[Path.GetFileName(path)] = LargeTableSave.Save(
                         package,
@@ -857,9 +858,18 @@ public partial class LteData
             }
             finally
             {
+                var saveMs = sw.ElapsedMilliseconds;
+                // EPPlus 默认每次 Dispose 都 GC.Collect()，Excel 进程堆大，一次 ~250ms，十几个包就是几秒；
+                // 关掉逐个回收，循环结束统一收一次
+                package.Settings.DoGarbageCollectOnDispose = false;
                 package.Dispose();
+                PluginLog.Write(
+                    $"[Timing] LTE保存 {Path.GetFileName(path)}: dirty={dirtyPaths.Contains(path)} save={saveMs}ms dispose={sw.ElapsedMilliseconds - saveMs}ms"
+                );
             }
         }
+        if (packageCache.Count > 0)
+            GC.Collect();
         PluginLog.Write($"[Timing] LTE收尾 保存全部文件: {stage.ElapsedMilliseconds}ms");
         PluginLog.Write($"[Timing] LTE导出 按类型跳过 {skipped} 个模版条目（未打开工作簿）");
         foreach (var (name, ph) in phase.OrderByDescending(kv => kv.Value.Rows).Take(8))

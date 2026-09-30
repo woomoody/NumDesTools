@@ -31,6 +31,7 @@ internal sealed class BreakReminderController : IDisposable
     private bool _triggered;
     private bool _blackholeRunning;
     private bool _disposed;
+
     internal BreakReminderController(AppConfig config)
     {
         _config = config;
@@ -53,7 +54,9 @@ internal sealed class BreakReminderController : IDisposable
     {
         if (!IsEligibleGitUser() || _disposed)
         {
-            PluginLog.Write($"[BreakReminder] ShowControl skipped: eligible={IsEligibleGitUserSafe()}, disposed={_disposed}");
+            PluginLog.Write(
+                $"[BreakReminder] ShowControl skipped: eligible={IsEligibleGitUserSafe()}, disposed={_disposed}"
+            );
             return;
         }
 
@@ -76,12 +79,20 @@ internal sealed class BreakReminderController : IDisposable
         });
     }
 
-    private int _diagTickCount;
-
     private void Tick(object? state)
     {
         if (_disposed)
             return;
+
+        var idle = GetSystemIdleTime();
+
+        // 黑洞开着但人已经走了：自动关掉，不让它空跑几小时
+        if (_blackholeRunning && idle >= ForegroundTimeTracker.RestThreshold)
+        {
+            PluginLog.Write($"[BreakReminder] user away {idle.TotalMinutes:0}min; auto close");
+            RunOnWpfDispatcher(() => _window?.Close());
+            return;
+        }
 
         // 提示窗口打开期间暂停计时；窗口关闭后才重新累计/触发下一轮
         if (_window != null)
@@ -93,15 +104,6 @@ internal sealed class BreakReminderController : IDisposable
         if (elapsed < TimeSpan.Zero || elapsed > TimeSpan.FromSeconds(5))
             elapsed = TimeSpan.FromSeconds(1);
 
-        // 诊断：每 10 次 tick 打一次实际间隔与累计进度（排查 Excel 内 timer 延迟）
-        if (++_diagTickCount % 10 == 0)
-        {
-            PluginLog.Write(
-                $"[BreakReminder][diag] tick#{_diagTickCount} gap={elapsed.TotalSeconds:0.0}s " +
-                $"accum={_foregroundTracker.Accumulated.TotalSeconds:0.0s}/" +
-                $"{_config.BreakReminder.Threshold.TotalSeconds:0.0}s");
-        }
-
         lock (_gate)
         {
             if (_triggered)
@@ -111,13 +113,15 @@ internal sealed class BreakReminderController : IDisposable
                 {
                     _triggered = false;
                     _foregroundTracker.Reset();
-                    PluginLog.Write("[BreakReminder] watchdog: triggered but window never shown; reset");
+                    PluginLog.Write(
+                        "[BreakReminder] watchdog: triggered but window never shown; reset"
+                    );
                 }
                 return;
             }
 
             var reached = _foregroundTracker.Advance(
-                IsExcelForeground(),
+                idle,
                 elapsed,
                 _config.BreakReminder.Threshold
             );
@@ -151,7 +155,9 @@ internal sealed class BreakReminderController : IDisposable
         {
             if (_window == null)
             {
-                PluginLog.Write("[BreakReminder] prompt window missing after ShowControl; requeueing");
+                PluginLog.Write(
+                    "[BreakReminder] prompt window missing after ShowControl; requeueing"
+                );
                 lock (_gate)
                 {
                     _triggered = false;
@@ -205,12 +211,14 @@ internal sealed class BreakReminderController : IDisposable
                 LimitFlags = JobObjectLimitKillOnJobClose,
             },
         };
-        if (!SetInformationJobObject(
+        if (
+            !SetInformationJobObject(
                 _blackholeJob,
                 JobObjectExtendedLimitInformationClass,
                 ref info,
-                Marshal.SizeOf<JobObjectExtendedLimitInformation>())
-            || !AssignProcessToJobObject(_blackholeJob, _blackholeProcess.Handle))
+                Marshal.SizeOf<JobObjectExtendedLimitInformation>()
+            ) || !AssignProcessToJobObject(_blackholeJob, _blackholeProcess.Handle)
+        )
         {
             CloseHandle(_blackholeJob);
             _blackholeJob = IntPtr.Zero;
@@ -236,7 +244,9 @@ internal sealed class BreakReminderController : IDisposable
             }
         }
 
-        PluginLog.Write("[BreakReminder] blackhole exe not found (tools / Documents / dev path all missing)");
+        PluginLog.Write(
+            "[BreakReminder] blackhole exe not found (tools / Documents / dev path all missing)"
+        );
         return null;
     }
 
@@ -286,15 +296,17 @@ internal sealed class BreakReminderController : IDisposable
         try
         {
             _blackholeProcess?.Dispose();
-            _blackholeProcess = Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = "--break",
-                WorkingDirectory = Path.GetDirectoryName(exePath)!,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            });
+            _blackholeProcess = Process.Start(
+                new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = "--break",
+                    WorkingDirectory = Path.GetDirectoryName(exePath)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                }
+            );
             AttachBlackholeToJob();
             PluginLog.Write($"[BreakReminder] blackhole started pid={_blackholeProcess?.Id}");
             _blackholeRunning = _blackholeProcess is { HasExited: false };
@@ -321,6 +333,12 @@ internal sealed class BreakReminderController : IDisposable
         if (_disposed)
             return;
 
+        StopBlackholeAndResetTimer();
+        PluginLog.Write("[BreakReminder] prompt window closed; blackhole stopped, timer restarted");
+    }
+
+    private void StopBlackholeAndResetTimer()
+    {
         StopProcess(_blackholeProcess, "blackhole");
         CloseBlackholeJob();
         _promptTimer?.Stop();
@@ -334,7 +352,6 @@ internal sealed class BreakReminderController : IDisposable
             _foregroundTracker.Reset();
             _lastTickUtc = DateTime.UtcNow;
         }
-        PluginLog.Write("[BreakReminder] prompt window closed; blackhole stopped, timer restarted");
     }
 
     private void CloseBlackhole()
@@ -344,19 +361,7 @@ internal sealed class BreakReminderController : IDisposable
 
     private void CloseBlackholeCore()
     {
-        StopProcess(_blackholeProcess, "blackhole");
-        CloseBlackholeJob();
-        _promptTimer?.Stop();
-        _promptTimer = null;
-        _promptRemainingSeconds = 0;
-        _blackholeProcess = null;
-        _blackholeRunning = false;
-        lock (_gate)
-        {
-            _triggered = false;
-            _foregroundTracker.Reset();
-            _lastTickUtc = DateTime.UtcNow;
-        }
+        StopBlackholeAndResetTimer();
         RunOnWpfDispatcher(() => _window?.SetTriggered(false));
         PluginLog.Write("[BreakReminder] blackhole closed; timer reset");
     }
@@ -384,14 +389,16 @@ internal sealed class BreakReminderController : IDisposable
 
         try
         {
-            _configProcess = Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = "--config",
-                WorkingDirectory = Path.GetDirectoryName(exePath)!,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            });
+            _configProcess = Process.Start(
+                new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = "--config",
+                    WorkingDirectory = Path.GetDirectoryName(exePath)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                }
+            );
             if (_configProcess == null)
                 return;
 
@@ -444,14 +451,13 @@ internal sealed class BreakReminderController : IDisposable
         }
     }
 
-    private static bool IsExcelForeground()
+    // 全系统最后一次键鼠输入距今多久（不限 Excel）
+    private static TimeSpan GetSystemIdleTime()
     {
-        var foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero)
-            return false;
-
-        GetWindowThreadProcessId(foreground, out var processId);
-        return processId == (uint)Environment.ProcessId;
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info))
+            return TimeSpan.Zero;
+        return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time));
     }
 
     private static void RunOnWpfDispatcher(System.Action action)
@@ -493,26 +499,10 @@ internal sealed class BreakReminderController : IDisposable
         var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
         if (hwnd != IntPtr.Zero)
         {
-            SetWindowPos(
-                hwnd,
-                HwndTopmost,
-                0,
-                0,
-                0,
-                0,
-                SwpNomove | SwpNosize | SwpShowwindow
-            );
+            SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNomove | SwpNosize | SwpShowwindow);
             ShowWindow(hwnd, SwShow);
             SetForegroundWindow(hwnd);
-            SetWindowPos(
-                hwnd,
-                HwndTopmost,
-                0,
-                0,
-                0,
-                0,
-                SwpNomove | SwpNosize | SwpShowwindow
-            );
+            SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNomove | SwpNosize | SwpShowwindow);
         }
         window.Topmost = true;
     }
@@ -578,8 +568,12 @@ internal sealed class BreakReminderController : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct IoCounters
     {
-        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
-        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        public ulong ReadOperationCount,
+            WriteOperationCount,
+            OtherOperationCount;
+        public ulong ReadTransferCount,
+            WriteTransferCount,
+            OtherTransferCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -587,7 +581,10 @@ internal sealed class BreakReminderController : IDisposable
     {
         public JobObjectBasicLimitInformation BasicLimitInformation;
         public IoCounters IoInfo;
-        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        public UIntPtr ProcessMemoryLimit,
+            JobMemoryLimit,
+            PeakProcessMemoryUsed,
+            PeakJobMemoryUsed;
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -598,7 +595,8 @@ internal sealed class BreakReminderController : IDisposable
         IntPtr job,
         int infoClass,
         ref JobObjectExtendedLimitInformation info,
-        int length);
+        int length
+    );
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
@@ -606,8 +604,15 @@ internal sealed class BreakReminderController : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+        public uint Time;
+    }
+
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(
@@ -619,9 +624,6 @@ internal sealed class BreakReminderController : IDisposable
         int cy,
         uint flags
     );
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);

@@ -20,7 +20,7 @@ public partial class BreakReminderWindow : System.Windows.Window
         _enterBlackhole = enterBlackhole;
         _closeBlackhole = closeBlackhole;
         _configureBlackhole = configureBlackhole;
-        ReminderText.Text = $"看表时间超过 {FormatThreshold(threshold)}，请休息一下";
+        ReminderText.Text = $"连续使用电脑超过 {FormatThreshold(threshold)}，请休息一下";
         EnterButton.Visibility = triggered
             ? System.Windows.Visibility.Collapsed
             : System.Windows.Visibility.Visible;
@@ -31,13 +31,12 @@ public partial class BreakReminderWindow : System.Windows.Window
     private static string FormatThreshold(TimeSpan threshold) =>
         threshold.TotalSeconds < 60
             ? $"{threshold.TotalSeconds:0.###} 秒"
-            : $"{threshold.TotalSeconds:0.###} 秒";
+            : $"{threshold.TotalMinutes:0.#} 分钟";
 
     internal void SetCountdown(int remainingSeconds)
     {
-        CountdownText.Text = remainingSeconds > 0
-            ? $"{remainingSeconds}s 后进入黑洞（倒计时）"
-            : "即将进入黑洞";
+        CountdownText.Text =
+            remainingSeconds > 0 ? $"{remainingSeconds}s 后进入黑洞（倒计时）" : "即将进入黑洞";
     }
 
     internal void SetTriggered(bool triggered)
@@ -46,9 +45,7 @@ public partial class BreakReminderWindow : System.Windows.Window
         EnterButton.Visibility = triggered
             ? System.Windows.Visibility.Collapsed
             : System.Windows.Visibility.Visible;
-        StatusText.Text = triggered
-            ? "黑洞状态：运行中"
-            : "黑洞状态：已关闭，计时已重新开始";
+        StatusText.Text = triggered ? "黑洞状态：运行中" : "黑洞状态：已关闭，计时已重新开始";
     }
 
     private void EnterBlackhole_Click(object sender, System.Windows.RoutedEventArgs e) =>
