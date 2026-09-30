@@ -340,6 +340,9 @@ public partial class LteData
             StringComparer.OrdinalIgnoreCase
         );
         var probeRows = new Dictionary<(string File, string Sheet), ProbeState>();
+        sw.Restart();
+        PreloadProbes(modelValueAll, activeTypes, probeRows);
+        PluginLog.Write($"[Timing] LTE收尾 并行预读大表: {sw.ElapsedMilliseconds}ms");
 
         var skipped = 0;
         foreach (var modelSheet in modelValueAll)
@@ -1370,6 +1373,59 @@ public partial class LteData
             PluginLog.Write($"[LTEData] 更新走 EPPlus: {entry}（{reason}）");
             return false;
         }
+    }
+
+    // 写表循环里第一次碰到大表才读会串行排队（10 张约 6s），这里按同样的过滤条件先并行读好（约 2.7s）。
+    // 读失败的不放进缓存，留给循环里的 LoadProbe 按原逻辑处理（报错/改走 EPPlus）
+    private static void PreloadProbes(
+        Dictionary<string, Dictionary<(object, object), string>> modelValueAll,
+        HashSet<object> activeTypes,
+        Dictionary<(string File, string Sheet), ProbeState> probeRows
+    )
+    {
+        var targets = modelValueAll
+            .Where(m => m.Value.Keys.Any(k => activeTypes.Contains(k.Item1)))
+            .Select(m =>
+            {
+                var (path, sheetName, _) = PubMetToExcel.ResolveLteTarget(
+                    WkPath,
+                    Regex.Replace(m.Key, @"No\d+", "")
+                );
+                return (Path: path, Sheet: sheetName);
+            })
+            .Distinct()
+            .Where(t => File.Exists(t.Path) && LargeTableSave.IsLarge(t.Path))
+            .ToArray();
+        var loaded = new ProbeState?[targets.Length];
+        Parallel.For(
+            0,
+            targets.Length,
+            i =>
+            {
+                try
+                {
+                    loaded[i] = new ProbeState(
+                        SheetProbe.Read(
+                            targets[i].Path,
+                            targets[i].Sheet,
+                            [2, 3],
+                            keyCol: 2,
+                            keyFromRow: 2,
+                            allRows: true
+                        )
+                    );
+                }
+                catch (Exception ex)
+                {
+                    PluginLog.Write(
+                        $"[LTEData] 预读跳过 {Path.GetFileName(targets[i].Path)}: {ex.Message}"
+                    );
+                }
+            }
+        );
+        for (var i = 0; i < targets.Length; i++)
+            if (loaded[i] is { } state)
+                probeRows[targets[i]] = state;
     }
 
     // 同一文件同一 sheet 整次导出只扫一遍：大表单次全表扫描约 2.5s，带全部行和只带表头几乎一样快，
