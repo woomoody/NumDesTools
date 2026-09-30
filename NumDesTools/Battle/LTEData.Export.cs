@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows.Documents;
 using Microsoft.VisualBasic;
 using NumDesTools.Config;
@@ -792,26 +793,53 @@ public partial class LteData
         );
         stage.Restart();
         var cfRemoved = new Dictionary<string, int>();
-        foreach (var (path, sheets) in probeWrites)
-        {
-            // 更新导出里值全没变时一个格子都不写：不重写文件（EPPlus 路径同样不会标脏保存）
-            if (sheets.Values.All(w => w.Count == 0))
-                continue;
-            sw.Restart();
-            try
+        // 各文件互不相干、都是先写临时文件再替换，并行写（10 张大表串行 5.9s → 并行 1.7s）。
+        // 只并行流式写回；失败的文件之后串行用 EPPlus 重放，避免多个 EPPlus 大包同时进内存
+        var surgical = probeWrites
+            .Where(kv => !kv.Value.Values.All(w => w.Count == 0))
+            .Select(kv =>
+                (Path: kv.Key, Sheets: kv.Value, Removed: 0, Ms: 0L, Error: (Exception?)null)
+            )
+            .ToArray();
+        Parallel.For(
+            0,
+            surgical.Length,
+            i =>
             {
-                cfRemoved[Path.GetFileName(path)] = SurgicalXlsxWriter.Write(
-                    path,
-                    sheets.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<CellWrite>)kv.Value),
-                    removeConditionalFormats: true
-                );
-                PluginLog.Write($"[LTEData] 流式追加写回: {Path.GetFileName(path)}");
+                var item = surgical[i];
+                var fileSw = Stopwatch.StartNew();
+                try
+                {
+                    item.Removed = SurgicalXlsxWriter.Write(
+                        item.Path,
+                        item.Sheets.ToDictionary(
+                            kv => kv.Key,
+                            kv => (IReadOnlyList<CellWrite>)kv.Value
+                        ),
+                        removeConditionalFormats: true
+                    );
+                }
+                catch (Exception ex)
+                {
+                    item.Error = ex;
+                }
+                item.Ms = fileSw.ElapsedMilliseconds;
+                surgical[i] = item;
             }
-            catch (Exception ex)
+        );
+        foreach (var (path, sheets, removed, ms, error) in surgical)
+        {
+            sw.Restart();
+            if (error is null)
+            {
+                cfRemoved[Path.GetFileName(path)] = removed;
+                PluginLog.Write($"[LTEData] 流式追加写回: {Path.GetFileName(path)} {ms}ms");
+            }
+            else
             {
                 // 流式写回失败时还没动过原文件（先写临时文件再替换），改用 EPPlus 重放同样的写入
                 PluginLog.Write(
-                    $"[LTEData] 流式追加写回失败，改用 EPPlus: {Path.GetFileName(path)} ({ex.Message})"
+                    $"[LTEData] 流式追加写回失败，改用 EPPlus: {Path.GetFileName(path)} ({error.Message})"
                 );
                 using var pkg = new ExcelPackage(new FileInfo(path));
                 foreach (var (sheetName, writes) in sheets)
@@ -824,7 +852,7 @@ public partial class LteData
             }
             var name = Path.GetFileNameWithoutExtension(path);
             timing.TryGetValue(name, out var t);
-            timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
+            timing[name] = (t.Open, t.Write, ms + sw.ElapsedMilliseconds);
         }
         PluginLog.Write($"[Timing] LTE收尾 流式写回段: {stage.ElapsedMilliseconds}ms");
         foreach (var (path, package) in packageCache)
