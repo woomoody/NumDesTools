@@ -1734,6 +1734,7 @@ public partial class NumDesAddIn
 
     public void OutPutExcelDataToLua_Click(IRibbonControl control)
     {
+        using var heavy = ExcelIndex.HeavyWork.Begin();
         var wk = App.ActiveWorkbook;
         var path = wk.FullName;
         if (path.Contains("#") || path.Contains("~"))
@@ -1763,6 +1764,7 @@ public partial class NumDesAddIn
 
     public void OutPutExcelDataToLuaAll_Click(IRibbonControl control)
     {
+        using var heavy = ExcelIndex.HeavyWork.Begin();
         PluginLog.Verbose("[ExcelToLua] 多表导表开始");
         GlobalValue.ReadOrCreate();
 

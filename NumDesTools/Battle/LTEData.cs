@@ -118,6 +118,8 @@ public partial class LteData
     )
     {
         cancelDefault = true;
+        // 大表读写期间让后台索引重建让路，避免两边同时占内存
+        using var heavy = ExcelIndex.HeavyWork.Begin();
         try
         {
             body();
