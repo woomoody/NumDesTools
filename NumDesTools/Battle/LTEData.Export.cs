@@ -32,6 +32,14 @@ public partial class LteData
 
     public static void ExportLteDataConfig(bool isFirst, string userName)
     {
+        // 导出前后固定开销的分段计时：弹窗等待（用户点选）单独记，不混进机器耗时
+        var edge = Stopwatch.StartNew();
+        void Mark(string stage)
+        {
+            PluginLog.Write($"[Timing] LTE前置 {stage}: {edge.ElapsedMilliseconds}ms");
+            edge.Restart();
+        }
+
         //Epplus获取[LTE配置【导出】]表的ListObject
         var sheet = Wk.ActiveSheet;
         var sheetName = sheet.Name;
@@ -40,6 +48,7 @@ public partial class LteData
             "#【A-LTE】数值大纲.xlsx",
             "LTE配置【导出】"
         );
+        Mark("读数值大纲 LTE配置【导出】");
 
         // 自动匹配不同用户名的配置
         if (userName == null)
@@ -85,6 +94,7 @@ public partial class LteData
             }
         }
 
+        Mark("用户配置选择（含弹窗等待）");
         var outputWildcardArray = outputData[listName];
         var outputWildcardDic = PubMetToExcel.TwoDArrayToDicFirstKeyStr(outputWildcardArray);
         var outputWildDic = outputWildcardDic
@@ -92,11 +102,13 @@ public partial class LteData
             .GroupBy(k => k.Key)
             .ToDictionary(g => g.Key, g => g.Last().Value);
 
+        Mark("通配符字典");
         //Epplus获取[#LTE数据模版]表的ListObject
         if (GetModelValue(out var modelValueAll, "#LTE数据模版"))
         {
             return;
         }
+        Mark("读 #LTE数据模版");
 
         if (_sheetTypeMap.ContainsKey(sheetName))
         {
@@ -115,6 +127,7 @@ public partial class LteData
 
             // 获取基础数据
             object[,] sheetBaseArray = sheetListObjectRange.Value2;
+            Mark("读当前表 ListObject（COM Value2）");
 
             // 获取更新标识数据
             int isFirstTagStartRow = sheetListObjectRange.Row;
@@ -132,8 +145,10 @@ public partial class LteData
             var mergeBaseArray = PubMetToExcel.Merge2DArrays1(sheetBaseArray, firstTagArray);
 
             var sheetBaseDic = PubMetToExcel.TwoDArrayToDictionaryFirstRowKey(mergeBaseArray);
+            Mark("读状态列+合并+转字典");
             //执行导出逻辑
             BaseSheet(sheetBaseDic, outputWildDic, modelValueAll, id, idType, isFirst);
+            Mark("BaseSheet（写表+保存+收尾，细分见 LTE收尾）");
         }
         else
         {
@@ -253,6 +268,7 @@ public partial class LteData
     )
     {
         var strDictionary = new Dictionary<string, Dictionary<string, List<string>>>();
+        var stage = Stopwatch.StartNew();
 
         var idList = baseData[id];
         var typeList = baseData[idType];
@@ -771,6 +787,10 @@ public partial class LteData
 
         // 全部条目写完后，每个文件只存一次、关一次。存失败（比如真的被用户手动打开着）就
         // 另存一份备份，不让这一个文件的问题拖垮其他本该正常导出的文件。
+        PluginLog.Write(
+            $"[Timing] LTE收尾 写表循环（全部模版条目）: {stage.ElapsedMilliseconds}ms"
+        );
+        stage.Restart();
         var cfRemoved = new Dictionary<string, int>();
         foreach (var (path, sheets) in probeWrites)
         {
@@ -840,6 +860,7 @@ public partial class LteData
                 package.Dispose();
             }
         }
+        PluginLog.Write($"[Timing] LTE收尾 保存全部文件: {stage.ElapsedMilliseconds}ms");
         PluginLog.Write($"[Timing] LTE导出 按类型跳过 {skipped} 个模版条目（未打开工作簿）");
         foreach (var (name, ph) in phase.OrderByDescending(kv => kv.Value.Rows).Take(8))
             PluginLog.Write(
@@ -854,6 +875,14 @@ public partial class LteData
                 $"[Timing] LTE导出 {name}: open={t.Open}ms write={t.Write}ms save={t.Save}ms"
             );
 
+        var tail = Stopwatch.StartNew();
+        void TailMark(string stage)
+        {
+            PluginLog.Write($"[Timing] LTE收尾 {stage}: {tail.ElapsedMilliseconds}ms");
+            tail.Restart();
+        }
+        TailMark("计时日志输出");
+
         if (LargeTableSave.Notice(cfRemoved) is { } notice)
             MessageBox.Show(
                 notice,
@@ -861,6 +890,8 @@ public partial class LteData
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
             );
+
+        TailMark("清除条件格式提示弹窗（含等待用户点确定）");
 
         // 展示Excel单元格数据格式错误
         if (checkResult.Count > 0)
@@ -878,6 +909,8 @@ public partial class LteData
                 );
         }
 
+        TailMark($"格式检查面板 CTP（{checkResult.Count} 条）");
+
         // 输出字典数据
         if (strDictionary.Count > 0)
         {
@@ -885,6 +918,7 @@ public partial class LteData
             string filePath = Path.Combine(documentsPath, "strDic.csv");
             SaveDictionaryToFile(strDictionary, filePath);
         }
+        TailMark($"strDic.csv（{strDictionary.Count} 组）");
     }
 
     // 原文件写不进去时，把这次要写入的数据另存一份，方便用户手动打开对比、合并进原文件
