@@ -35,7 +35,8 @@ internal class ExcelIndexBuilder
     public ExcelIndexBuilder(string excelsRoot, OpenXmlConfiguration? miniExcelConfig = null)
     {
         _excelsRoot = excelsRoot;
-        _miniExcelConfig = miniExcelConfig ?? new OpenXmlConfiguration { EnableSharedStringCache = false };
+        _miniExcelConfig =
+            miniExcelConfig ?? new OpenXmlConfiguration { EnableSharedStringCache = false };
     }
 
     /// <summary>
@@ -57,6 +58,11 @@ internal class ExcelIndexBuilder
 
         // 确定需要重扫的文件（MD5 变化或新增）
         var toRebuild = files.Where(f => NeedsRebuild(f, existing)).ToArray();
+
+        // 内容都没变（Excel 启动、只是保存/touch、git 切回同一内容）时直接复用旧索引，
+        // 省掉 178 万 key 的全量迁移、排序和 70MB 磁盘缓存重写（合计约 3s，峰值内存翻倍）
+        if (existing != null && toRebuild.Length == 0 && existing.FileMd5.Count == files.Length)
+            return existing;
 
         var newIndex = new ExcelSearchIndex { BuiltAt = DateTime.UtcNow, ExcelsRoot = _excelsRoot };
 

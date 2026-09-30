@@ -260,6 +260,44 @@ public class ExcelIndexBuilderIncrementalTests : IDisposable
         Assert.True(hasEntry, "AllSheets 应包含未变化文件的 (file, sheet) 条目");
     }
 
+    // ── 测试 7：所有文件内容都没变 → 原样复用旧索引，不做全量迁移 ──────────
+
+    [Fact]
+    public void Incremental_NothingChanged_ReturnsExistingInstance()
+    {
+        var absFile = MakeFile("Tables/Item.xlsx");
+        var existing = MakeExisting(
+            "Tables/Item.xlsx",
+            "Sheet1",
+            "item_1001",
+            5,
+            2,
+            ComputeRealMd5(absFile)
+        );
+        var builder = MakeBuilder((_, _) => throw new InvalidOperationException("不应重扫"));
+
+        Assert.Same(existing, builder.Build(existing));
+    }
+
+    // ── 测试 8：有文件被删除时不能复用（旧索引里还留着它的命中）──────────────
+
+    [Fact]
+    public void Incremental_FileRemoved_DoesNotReuse()
+    {
+        var absA = MakeFile("Tables/A.xlsx");
+        var existing = MakeExisting("Tables/A.xlsx", "Sheet1", "val_a", 5, 2, ComputeRealMd5(absA));
+        existing.Files.Add("Tables/Gone.xlsx");
+        existing.FileIds["Tables/Gone.xlsx"] = 1;
+        existing.FileMd5["Tables/Gone.xlsx"] = FakeMd5("gone");
+        existing.Exact["val_gone"] = [new CellHit(1, 0, 5, 2)];
+
+        var result = MakeBuilder((_, _) => { }, [absA]).Build(existing);
+
+        Assert.NotSame(existing, result);
+        Assert.False(result.Exact.ContainsKey("val_gone"));
+        Assert.True(result.Exact.ContainsKey("val_a"));
+    }
+
     // ── 工具 ────────────────────────────────────────────────────────────────
 
     private static string ComputeRealMd5(string path)

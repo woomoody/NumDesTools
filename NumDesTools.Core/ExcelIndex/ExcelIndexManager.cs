@@ -40,8 +40,7 @@ internal sealed class ExcelIndexManager
     public bool IsCurrentProject(string workbookPath)
     {
         var root = FindExcelsRoot(workbookPath);
-        return root != null
-            && string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase);
+        return root != null && string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Stop()
@@ -54,7 +53,8 @@ internal sealed class ExcelIndexManager
             _watcher = null;
             _debounceTimer?.Dispose();
             _debounceTimer = null;
-            lock (_pendingLock) _pendingRebuild.Clear();
+            lock (_pendingLock)
+                _pendingRebuild.Clear();
             _index = null;
             _excelsRoot = null;
         }
@@ -228,11 +228,14 @@ internal sealed class ExcelIndexManager
         if (idx == null)
             return null;
 
-        var hits = idx.SearchByContains(keyword, StringComparison.OrdinalIgnoreCase, colFilter: colFilter);
+        var hits = idx.SearchByContains(
+            keyword,
+            StringComparison.OrdinalIgnoreCase,
+            colFilter: colFilter
+        );
         var root = _excelsRoot ?? "";
 
-        return hits
-            .Select(h =>
+        return hits.Select(h =>
                 (
                     Path.Combine(
                         root,
@@ -270,11 +273,17 @@ internal sealed class ExcelIndexManager
             if (ct.IsCancellationRequested)
                 return;
 
-            built.BuildSortedKeys();
-            built.SaveToDisk(jsonPath);
+            // 内容没变时 Build 原样返回 existing：只补排序，不重写 70MB 的磁盘缓存
+            if (built.SortedKeys is null)
+                built.BuildSortedKeys();
+            if (!ReferenceEquals(built, existing))
+                built.SaveToDisk(jsonPath);
             lock (_stateLock)
             {
-                if (generation != _generation || !string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase))
+                if (
+                    generation != _generation
+                    || !string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase)
+                )
                     return;
                 _index = built;
             }
@@ -322,7 +331,8 @@ internal sealed class ExcelIndexManager
 
     private void OnFileChanged(object? _, FileSystemEventArgs e)
     {
-        lock (_pendingLock) _pendingRebuild[e.FullPath] = 0;
+        lock (_pendingLock)
+            _pendingRebuild[e.FullPath] = 0;
         // Debounce 5秒：Excel 保存时会连续触发多次事件
         _debounceTimer?.Change(5000, Timeout.Infinite);
         _debounceTimer ??= new System.Threading.Timer(
@@ -355,6 +365,11 @@ internal sealed class ExcelIndexManager
                 var existing = _index ?? ExcelSearchIndex.LoadFromDisk(jsonPath);
                 var built = new ExcelIndexBuilder(root).Build(existing, ct: _cts.Token);
                 _cts.Token.ThrowIfCancellationRequested();
+                if (ReferenceEquals(built, existing))
+                {
+                    PluginLog.Verbose("[ExcelIndex] incremental: 内容未变，复用现有索引");
+                    return;
+                }
                 built.BuildSortedKeys();
                 built.SaveToDisk(jsonPath);
                 lock (_stateLock)
@@ -373,8 +388,10 @@ internal sealed class ExcelIndexManager
             {
                 _buildGate.Release();
                 bool pending;
-                lock (_pendingLock) pending = _pendingRebuild.Count > 0;
-                if (pending) _debounceTimer?.Change(1000, Timeout.Infinite);
+                lock (_pendingLock)
+                    pending = _pendingRebuild.Count > 0;
+                if (pending)
+                    _debounceTimer?.Change(1000, Timeout.Infinite);
             }
         });
     }
