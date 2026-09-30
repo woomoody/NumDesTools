@@ -106,4 +106,112 @@ public sealed class ProbeAppendEndToEndTests(ITestOutputHelper output) : IDispos
             output.WriteLine(d);
         Assert.Empty(diffs);
     }
+
+    // 更新模式：随机挑已有行改几列（部分改成与原值相同，必须跳过不写）+ 表尾新增，
+    // A=EPPlus 比对旧值后写，B=probe(extraRows) 比对旧值后手术式写，读回逐格一致
+    [Theory]
+    [InlineData("Item")]
+    [InlineData("Type")]
+    public void UpdateViaProbe_MatchesEpplusPath(string table)
+    {
+        var real = $@"C:\M1Work\Public\Excels\Tables\{table}.xlsx";
+        if (!File.Exists(real))
+            return;
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        Directory.CreateDirectory(_dir);
+        var a = Path.Combine(_dir, "ua.xlsx");
+        var b = Path.Combine(_dir, "ub.xlsx");
+        File.Copy(real, a, true);
+        File.Copy(real, b, true);
+
+        var rnd = new Random(3);
+        List<(int Row, int Col, string Value)> edits;
+        int endRow;
+        using (var p = new ExcelPackage(new FileInfo(real)))
+        {
+            var ws = p.Workbook.Worksheets["Sheet1"];
+            endRow = ws.Dimension.End.Row;
+            var endCol = Math.Min(ws.Dimension.End.Column, 10);
+            edits = Enumerable
+                .Range(0, 40)
+                .Select(i =>
+                {
+                    var r = rnd.Next(5, endRow + 1);
+                    var c = rnd.Next(3, endCol + 1);
+                    var old = ws.Cells[r, c].Value?.ToString() ?? "";
+                    return (r, c, i % 3 == 0 ? old : "新值" + i);
+                })
+                .ToList();
+        }
+        var appends = Enumerable.Range(0, 10).Select(i => (9_100_000_000L + i).ToString()).ToList();
+
+        int changedA = 0;
+        using (var p = new ExcelPackage(new FileInfo(a)))
+        {
+            var ws = p.Workbook.Worksheets["Sheet1"];
+            foreach (var (r, c, v) in edits)
+                if ((ws.Cells[r, c].Value?.ToString() ?? "") != v)
+                {
+                    CellValueNormalizer.ApplyTo(ws.Cells[r, c], v);
+                    changedA++;
+                }
+            foreach (var id in appends)
+                CellValueNormalizer.ApplyTo(ws.Cells[ws.Dimension.End.Row + 1, 2], id);
+            LargeTableSave.Save(p, writes: null);
+        }
+
+        var probe = SheetProbe.Read(
+            b,
+            "Sheet1",
+            [2, 3],
+            2,
+            2,
+            extraRows: edits.Select(e => e.Row).ToList()
+        );
+        var writes = new List<CellWrite>();
+        var current = new Dictionary<(int, int), string>();
+        string Cur(int r, int c) =>
+            current.TryGetValue((r, c), out var v) ? v : probe.HeaderValue(r, c);
+        foreach (var (r, c, v) in edits)
+            if (Cur(r, c) != v)
+            {
+                writes.Add(new CellWrite(r, c, v));
+                current[(r, c)] = v;
+            }
+        var next = probe.EndRow + 1;
+        foreach (var id in appends)
+            writes.Add(new CellWrite(next++, 2, id));
+        Assert.Equal(changedA, writes.Count - appends.Count);
+        SurgicalXlsxWriter.Write(
+            b,
+            new Dictionary<string, IReadOnlyList<CellWrite>> { ["Sheet1"] = writes },
+            removeConditionalFormats: true
+        );
+
+        using var pa = new ExcelPackage(new FileInfo(a));
+        using var pb = new ExcelPackage(new FileInfo(b));
+        var wa = pa.Workbook.Worksheets["Sheet1"];
+        var wb = pb.Workbook.Worksheets["Sheet1"];
+        Assert.Equal(wa.Dimension.End.Row, wb.Dimension.End.Row);
+        var cells = edits
+            .Select(e => (e.Row, e.Col))
+            .Concat(Enumerable.Range(endRow - 1, 14).Select(r => (r, 2)))
+            .Distinct();
+        var diffs = cells
+            .Where(rc =>
+                wa.Cells[rc.Item1, rc.Item2].Text != wb.Cells[rc.Item1, rc.Item2].Text
+                || wa.Cells[rc.Item1, rc.Item2].Style.Numberformat.Format
+                    != wb.Cells[rc.Item1, rc.Item2].Style.Numberformat.Format
+            )
+            .Select(rc =>
+                $"R{rc.Item1}C{rc.Item2} epplus=[{wa.Cells[rc.Item1, rc.Item2].Text}] probe=[{wb.Cells[rc.Item1, rc.Item2].Text}]"
+            )
+            .ToList();
+        foreach (var d in diffs.Take(20))
+            output.WriteLine(d);
+        output.WriteLine(
+            $"{table}: edits={edits.Count} changed={changedA} appends={appends.Count}"
+        );
+        Assert.Empty(diffs);
+    }
 }

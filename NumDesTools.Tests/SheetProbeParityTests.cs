@@ -87,6 +87,87 @@ public sealed class SheetProbeParityTests(ITestOutputHelper output)
         Assert.Empty(diffs);
     }
 
+    // 更新模式要按行比对旧值：抽样任意行的全部列，probe(extraRows) 与 EPPlus Value?.ToString() 一致
+    [Trait("Category", "LocalData")]
+    [Theory]
+    [InlineData("Item")]
+    [InlineData("Type")]
+    [InlineData("Icon")]
+    [InlineData("Drop")]
+    [InlineData("FindTargetTemplateData")]
+    public void ArbitraryRows_MatchEpplus(string table)
+    {
+        var path = $@"C:\M1Work\Public\Excels\Tables\{table}.xlsx";
+        if (!File.Exists(path))
+            return;
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+        Dictionary<(int, int), string> expected = [];
+        int endRow,
+            endCol;
+        List<int> rows;
+        using (var p = new ExcelPackage(new FileInfo(path)))
+        {
+            var ws = p.Workbook.Worksheets["Sheet1"];
+            endRow = ws.Dimension.End.Row;
+            endCol = ws.Dimension.End.Column;
+            var rnd = new Random(7);
+            rows = Enumerable
+                .Range(0, 400)
+                .Select(_ => rnd.Next(4, endRow + 1))
+                .Distinct()
+                .ToList();
+            rows.Add(endRow);
+            foreach (var r in rows)
+                for (var c = 1; c <= endCol; c++)
+                    expected[(r, c)] = ws.Cells[r, c].Value?.ToString() ?? "";
+        }
+
+        var probe = SheetProbe.Read(path, "Sheet1", [2, 3], 2, 2, extraRows: rows);
+        var diffs = expected
+            .Where(kv => probe.HeaderValue(kv.Key.Item1, kv.Key.Item2) != kv.Value)
+            .Select(kv =>
+                $"R{kv.Key.Item1}C{kv.Key.Item2} epplus=[{kv.Value}] probe=[{probe.HeaderValue(kv.Key.Item1, kv.Key.Item2)}]"
+            )
+            .Take(20)
+            .ToList();
+        foreach (var d in diffs)
+            output.WriteLine(d);
+        output.WriteLine($"{table}: rows={rows.Count} cells={expected.Count}");
+        Assert.Empty(diffs);
+    }
+
+    [Trait("Category", "LocalData")]
+    [Fact]
+    public void ProbeCost_Item()
+    {
+        var path = @"C:\M1Work\Public\Excels\Tables\Item.xlsx";
+        if (!File.Exists(path))
+            return;
+        var sw = Stopwatch.StartNew();
+        SheetProbe.Read(path, "Sheet1", [2, 3], 2, 2);
+        var a = sw.ElapsedMilliseconds;
+        sw.Restart();
+        SheetProbe.Read(
+            path,
+            "Sheet1",
+            [2, 3],
+            2,
+            2,
+            extraRows: Enumerable.Range(5, 3000).ToList()
+        );
+        var b = sw.ElapsedMilliseconds;
+        GC.Collect();
+        var before = GC.GetTotalMemory(true);
+        sw.Restart();
+        var all = SheetProbe.Read(path, "Sheet1", [2, 3], 2, 2, allRows: true);
+        var c = sw.ElapsedMilliseconds;
+        var mem = (GC.GetTotalMemory(false) - before) / 1024 / 1024;
+        output.WriteLine(
+            $"probe={a}ms probe+3000rows={b}ms allRows={c}ms mem~{mem}MB rows={all.Header.Count}"
+        );
+        GC.KeepAlive(all);
+    }
+
     private sealed record Expected(
         int EndRow,
         int EndCol,
