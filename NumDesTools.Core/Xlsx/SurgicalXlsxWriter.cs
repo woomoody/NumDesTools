@@ -64,36 +64,33 @@ internal static class SurgicalXlsxWriter
             using (var src = ZipFile.OpenRead(xlsxPath))
             {
                 var styles = StylesPatch.Load(src);
-                var patchedParts = new Dictionary<string, string>();
-                foreach (var (sheetName, sheetWrites) in writes)
-                {
-                    var sheetPath = ResolveSheetPath(src, sheetName);
-                    patchedParts[sheetPath] = PatchSheet(
-                        ReadEntry(src, sheetPath),
-                        sheetWrites,
-                        styles,
-                        removeConditionalFormats,
-                        out var n
-                    );
-                    removedCf += n;
-                }
+                var sheetParts = writes.ToDictionary(
+                    kv => ResolveSheetPath(src, kv.Key),
+                    kv => kv.Value
+                );
 
+                // sheet 边读边改边写，不整体进内存（Item.xlsx sheet 解压 245MB，整串拼接在 Excel 进程里 OOM）。
+                // 新数字格式会往 styles 追加 xf，所以 styles.xml 排到最后写
                 using var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write);
                 using var dst = new ZipArchive(fs, ZipArchiveMode.Create);
-                foreach (var e in src.Entries)
+                foreach (var e in src.Entries.OrderBy(e => e.FullName == StylesPatch.Path))
                 {
                     var ne = dst.CreateEntry(e.FullName, CompressionLevel.Optimal);
                     ne.LastWriteTime = e.LastWriteTime;
                     using var o = ne.Open();
-                    if (patchedParts.TryGetValue(e.FullName, out var patched))
-                        WriteUtf8(o, patched);
+                    using var i = e.Open();
+                    if (sheetParts.TryGetValue(e.FullName, out var sheetWrites))
+                        removedCf += StreamPatchSheet(
+                            i,
+                            o,
+                            sheetWrites,
+                            styles,
+                            removeConditionalFormats
+                        );
                     else if (e.FullName == StylesPatch.Path && styles.Dirty)
                         WriteUtf8(o, styles.Render());
                     else
-                    {
-                        using var i = e.Open();
                         i.CopyTo(o);
-                    }
                 }
             }
             File.Move(tmp, xlsxPath, overwrite: true);
@@ -103,6 +100,200 @@ internal static class SurgicalXlsxWriter
         {
             if (File.Exists(tmp))
                 File.Delete(tmp);
+        }
+    }
+
+    /// <summary>
+    /// 流式版 <see cref="PatchSheet"/>，输出逐字节相同：头部（sheetData 之前）与尾部（之后，条件格式等）
+    /// 都只有几十 KB，整体读；中间行区按块扫，只把当前行留在内存，不改的行原样透传。
+    /// </summary>
+    internal static int StreamPatchSheet(
+        Stream input,
+        Stream output,
+        IReadOnlyList<CellWrite> writes,
+        StylesPatch styles,
+        bool removeConditionalFormats
+    )
+    {
+        var byRow = writes
+            .GroupBy(w => w.Row)
+            .ToDictionary(
+                g => g.Key,
+                g => g.GroupBy(w => w.Col).Select(c => c.Last()).OrderBy(w => w.Col).ToList()
+            );
+        var pending = new SortedSet<int>(byRow.Keys);
+        var maxRow = byRow.Count == 0 ? 0 : byRow.Keys.Max();
+        var maxCol = writes.Count == 0 ? 0 : writes.Max(w => w.Col);
+
+        // 流归调用方所有，这里不关
+        using var reader = new StreamReader(input, Encoding.UTF8, true, 1 << 16, leaveOpen: true);
+        using var writer = new StreamWriter(
+            output,
+            new UTF8Encoding(false),
+            1 << 16,
+            leaveOpen: true
+        );
+        var scan = new ChunkScanner(reader);
+
+        var head =
+            scan.ReadThrough("<sheetData")
+            ?? throw new SurgicalWriteUnsupportedException("sheetData 缺失");
+        head +=
+            scan.ReadThrough(">")
+            ?? throw new SurgicalWriteUnsupportedException("sheetData 未闭合");
+        if (head.EndsWith("/>", StringComparison.Ordinal))
+            throw new SurgicalWriteUnsupportedException("sheetData 为空元素");
+        var colStyles = ColumnStyles(head);
+        writer.Write(UpdateDimension(head, maxRow, maxCol));
+
+        var lastRowNum = 0;
+        var fresh = new StringBuilder();
+        while (true)
+        {
+            // 下一个 <row 或 </sheetData>，其前的内容原样写出
+            var (before, token) = scan.ReadUntilAny("<row", "</sheetData>");
+            if (token is null)
+                throw new SurgicalWriteUnsupportedException("sheetData 未闭合");
+            writer.Write(before);
+            if (token == "</sheetData>")
+                break;
+
+            var openTag =
+                "<row"
+                + (
+                    scan.ReadThrough(">")
+                    ?? throw new SurgicalWriteUnsupportedException("行标签未闭合")
+                );
+            var open = RowStart.Match(openTag);
+            if (!open.Success || open.Index != 0)
+            {
+                // "<rowBreaks" 之类不是行，原样透传
+                writer.Write(openTag);
+                continue;
+            }
+            var rowXml =
+                open.Groups[2].Value == "/>"
+                    ? openTag
+                    : openTag
+                        + (
+                            scan.ReadThrough("</row>")
+                            ?? throw new SurgicalWriteUnsupportedException("行未闭合")
+                        );
+
+            var rowNum = int.Parse(open.Groups[1].Value, CultureInfo.InvariantCulture);
+            if (rowNum <= lastRowNum)
+                throw new SurgicalWriteUnsupportedException($"行号乱序 {rowNum}");
+            lastRowNum = rowNum;
+
+            fresh.Clear();
+            while (pending.Count > 0 && pending.Min < rowNum)
+                EmitNewRow(fresh, pending.Min, byRow[pending.Min], colStyles, styles, pending);
+            writer.Write(fresh);
+
+            if (pending.Remove(rowNum))
+                rowXml = PatchRow(rowXml, rowNum, byRow[rowNum], styles, colStyles);
+            writer.Write(rowXml);
+        }
+
+        fresh.Clear();
+        while (pending.Count > 0)
+            EmitNewRow(fresh, pending.Min, byRow[pending.Min], colStyles, styles, pending);
+        writer.Write(fresh);
+
+        var tail = "</sheetData>" + scan.ReadToEnd();
+        var removedCf = 0;
+        if (removeConditionalFormats)
+        {
+            if (tail.Contains("<x14:conditionalFormatting", StringComparison.Ordinal))
+                throw new SurgicalWriteUnsupportedException("含扩展条件格式(x14)，交给 EPPlus");
+            removedCf = CondFormat.Matches(tail).Count;
+            tail = CondFormat.Replace(tail, "");
+        }
+        writer.Write(tail);
+        return removedCf;
+    }
+
+    /// 在字符流上找 token 的小工具：内部只保留未消费的一段缓冲（通常一行那么长）
+    private sealed class ChunkScanner(TextReader reader)
+    {
+        private readonly char[] _chunk = new char[1 << 16];
+        private string _buf = "";
+        private int _pos;
+        private bool _eof;
+
+        private bool Fill()
+        {
+            if (_eof)
+                return false;
+            var n = reader.Read(_chunk, 0, _chunk.Length);
+            if (n <= 0)
+            {
+                _eof = true;
+                return false;
+            }
+            // 只保留未消费部分再拼新块，缓冲始终只有一两块大
+            _buf = string.Concat(_buf.AsSpan(_pos), _chunk.AsSpan(0, n));
+            _pos = 0;
+            return true;
+        }
+
+        /// 读到 token 为止（含 token）并返回；流结束仍没找到返回 null
+        public string? ReadThrough(string token)
+        {
+            while (true)
+            {
+                var idx = _buf.IndexOf(token, _pos, StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    var result = _buf[_pos..(idx + token.Length)];
+                    _pos = idx + token.Length;
+                    return result;
+                }
+                if (!Fill())
+                    return null;
+            }
+        }
+
+        /// 读到任一 token 出现之前（不含 token，并消费掉 token）；返回 (之前的文本, 命中的 token)
+        public (string Before, string? Token) ReadUntilAny(string a, string b)
+        {
+            var sb = new StringBuilder();
+            while (true)
+            {
+                var ia = _buf.IndexOf(a, _pos, StringComparison.Ordinal);
+                var ib = _buf.IndexOf(b, _pos, StringComparison.Ordinal);
+                var hit =
+                    ia < 0 ? ib
+                    : ib < 0 ? ia
+                    : Math.Min(ia, ib);
+                if (hit >= 0)
+                {
+                    var token = hit == ia && (ib < 0 || ia <= ib) ? a : b;
+                    sb.Append(_buf, _pos, hit - _pos);
+                    _pos = hit + token.Length;
+                    return (sb.ToString(), token);
+                }
+                // 保留尾部可能被切开的半个 token
+                var keep = Math.Max(a.Length, b.Length) - 1;
+                var flush = Math.Max(_pos, _buf.Length - keep);
+                sb.Append(_buf, _pos, flush - _pos);
+                _pos = flush;
+                if (!Fill())
+                {
+                    sb.Append(_buf, _pos, _buf.Length - _pos);
+                    _pos = _buf.Length;
+                    return (sb.ToString(), null);
+                }
+            }
+        }
+
+        public string ReadToEnd()
+        {
+            var rest = _buf[_pos..] + reader.ReadToEnd();
+            _buf = "";
+            _pos = 0;
+            _eof = true;
+            return rest;
         }
     }
 
