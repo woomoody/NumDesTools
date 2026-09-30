@@ -826,11 +826,12 @@ public partial class LteData
             timing.TryGetValue(name, out var t);
             timing[name] = (t.Open, t.Write, sw.ElapsedMilliseconds);
         }
+        PluginLog.Write($"[Timing] LTE收尾 流式写回段: {stage.ElapsedMilliseconds}ms");
         foreach (var (path, package) in packageCache)
         {
+            sw.Restart();
             try
             {
-                sw.Restart();
                 if (dirtyPaths.Contains(path))
                     cfRemoved[Path.GetFileName(path)] = LargeTableSave.Save(
                         package,
@@ -857,7 +858,11 @@ public partial class LteData
             }
             finally
             {
+                var saveMs = sw.ElapsedMilliseconds;
                 package.Dispose();
+                PluginLog.Write(
+                    $"[Timing] LTE保存 {Path.GetFileName(path)}: dirty={dirtyPaths.Contains(path)} save={saveMs}ms dispose={sw.ElapsedMilliseconds - saveMs}ms"
+                );
             }
         }
         PluginLog.Write($"[Timing] LTE收尾 保存全部文件: {stage.ElapsedMilliseconds}ms");
