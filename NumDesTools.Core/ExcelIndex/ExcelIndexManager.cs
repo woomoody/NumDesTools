@@ -269,7 +269,22 @@ internal sealed class ExcelIndexManager
                 $"[ExcelIndex] building index for {root}  existing={existing != null}"
             );
 
-            var built = new ExcelIndexBuilder(root).Build(existing, ct: ct);
+            ExcelSearchIndex built;
+            using (var buildCt = WaitForRoom(ct))
+            {
+                if (buildCt is null)
+                    return;
+                try
+                {
+                    built = new ExcelIndexBuilder(root).Build(existing, ct: buildCt.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    PluginLog.Write("[ExcelIndex] 有大操作开始，本次构建中止，稍后重来");
+                    ScheduleRetry(() => BuildIndex(ct, generation, root));
+                    return;
+                }
+            }
             if (ct.IsCancellationRequested)
                 return;
 
@@ -292,11 +307,67 @@ internal sealed class ExcelIndexManager
             );
         }
         catch (OperationCanceledException) { }
+        catch (OutOfMemoryException)
+        {
+            // 丢掉半成品、保留旧索引，把内存还给其它功能；稍后再试
+            ReleaseAfterOom();
+            ScheduleRetry(() => BuildIndex(ct, generation, root));
+        }
         catch (Exception ex)
         {
             PluginLog.Write($"[ExcelIndex] build error: {ex.Message}");
         }
     }
+
+    // ── 内存保护 ────────────────────────────────────────────────────────────
+    // 索引可以慢、可以暂时旧，但不能把 Excel 进程拖进 OOM。重建期间新旧两份索引同时在内存（峰值 ~2GB），
+    // 所以：有大操作在跑或内存已紧张时先等；重建途中有大操作开始就中止；真 OOM 了就放弃本次、回收、稍后重来。
+
+    private const int MemoryLoadLimitPercent = 85;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(1);
+
+    /// <summary>等到可以构建时返回一个“大操作开始即取消”的令牌；ct 被取消返回 null。</summary>
+    private static CancellationTokenSource? WaitForRoom(CancellationToken ct)
+    {
+        var logged = false;
+        while (!ct.IsCancellationRequested)
+        {
+            var load = MemoryLoadPercent();
+            var reason =
+                HeavyWork.IsBusy ? "导出进行中"
+                : load >= MemoryLoadLimitPercent ? $"系统内存占用 {load}%"
+                : null;
+            if (reason is null)
+                return CancellationTokenSource.CreateLinkedTokenSource(ct, HeavyWork.Token);
+            if (!logged)
+            {
+                PluginLog.Write($"[ExcelIndex] 推迟重建：{reason}");
+                logged = true;
+            }
+            ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+        }
+        return null;
+    }
+
+    // 系统物理内存占用百分比（GC 上次回收时的快照，够用来判断“是不是已经很紧”）
+    private static int MemoryLoadPercent()
+    {
+        var info = GC.GetGCMemoryInfo();
+        return info.TotalAvailableMemoryBytes <= 0
+            ? 0
+            : (int)(info.MemoryLoadBytes * 100 / info.TotalAvailableMemoryBytes);
+    }
+
+    private static void ReleaseAfterOom()
+    {
+        PluginLog.Write(
+            $"[ExcelIndex] 构建内存不足，已放弃本次（保留旧索引），{RetryDelay.TotalMinutes:0} 分钟后重试"
+        );
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    private void ScheduleRetry(Action rebuild) =>
+        _ = Task.Delay(RetryDelay).ContinueWith(_ => rebuild(), TaskScheduler.Default);
 
     // ── FileSystemWatcher ────────────────────────────────────────────────────
 
@@ -357,13 +428,30 @@ internal sealed class ExcelIndexManager
         Task.Run(async () =>
         {
             await _buildGate.WaitAsync().ConfigureAwait(false);
+            var requeued = false;
             try
             {
                 PluginLog.Verbose($"[ExcelIndex] incremental rebuild changed={files.Length}");
                 var root = _excelsRoot!;
                 var jsonPath = ExcelSearchIndex.GetIndexPath(root);
                 var existing = _index ?? ExcelSearchIndex.LoadFromDisk(jsonPath);
-                var built = new ExcelIndexBuilder(root).Build(existing, ct: _cts.Token);
+                ExcelSearchIndex built;
+                using (var buildCt = WaitForRoom(_cts.Token))
+                {
+                    if (buildCt is null)
+                        return;
+                    try
+                    {
+                        built = new ExcelIndexBuilder(root).Build(existing, ct: buildCt.Token);
+                    }
+                    catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+                    {
+                        PluginLog.Write("[ExcelIndex] 有大操作开始，本次增量中止，稍后重来");
+                        Requeue(files);
+                        requeued = true;
+                        return;
+                    }
+                }
                 _cts.Token.ThrowIfCancellationRequested();
                 if (ReferenceEquals(built, existing))
                 {
@@ -380,6 +468,12 @@ internal sealed class ExcelIndexManager
                 PluginLog.Verbose("[ExcelIndex] incremental done");
             }
             catch (OperationCanceledException) { }
+            catch (OutOfMemoryException)
+            {
+                ReleaseAfterOom();
+                Requeue(files, RetryDelay);
+                requeued = true;
+            }
             catch (Exception ex)
             {
                 PluginLog.Write($"[ExcelIndex] incremental error: {ex.Message}");
@@ -390,10 +484,20 @@ internal sealed class ExcelIndexManager
                 bool pending;
                 lock (_pendingLock)
                     pending = _pendingRebuild.Count > 0;
-                if (pending)
+                // 放回待办的已按自己的间隔排好，这里不再改成 1 秒
+                if (pending && !requeued)
                     _debounceTimer?.Change(1000, Timeout.Infinite);
             }
         });
+    }
+
+    // 没做成的增量放回待办，由 debounce 定时器稍后重跑
+    private void Requeue(string[] files, TimeSpan? delay = null)
+    {
+        lock (_pendingLock)
+            foreach (var f in files)
+                _pendingRebuild[f] = 0;
+        _debounceTimer?.Change(delay ?? TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>前缀搜索：返回所有以 prefix 开头的 cell value 的命中位置。</summary>
