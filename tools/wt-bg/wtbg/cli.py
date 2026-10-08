@@ -440,6 +440,13 @@ def cmd_panel() -> int:
         chosen, path = result, [result] if result else []
     if not chosen or chosen == cur:
         return 0
+    if chosen not in eng.image_ids:
+        # The picker can outlive an external library cleanup. Never apply a
+        # stale filename from its snapshot; reconcile it from state and queue.
+        eng.remove_image(chosen)
+        _save(eng)
+        print(f"picker selection no longer exists: {chosen}", file=sys.stderr)
+        return 0
     if cur and cur in eng.image_ids:
         _record_panel_skips(eng, path)
     _apply(chosen)

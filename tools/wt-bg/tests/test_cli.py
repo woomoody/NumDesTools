@@ -12,6 +12,28 @@ from wtbg.cli import (
 from wtbg.engine import RotationEngine
 
 
+def test_panel_skips_stale_selection_missing_from_engine(monkeypatch, tmp_path):
+    """The picker may return an item deleted from the library during an open session."""
+    from wtbg import cli, panel_tui
+
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "_current_image_id", lambda: None)
+    monkeypatch.setattr(cli, "_record_panel_skips", lambda eng, path: None)
+    applied = []
+    monkeypatch.setattr(cli, "_apply", applied.append)
+
+    state = {"images": {"live.png": {"score": 2}, "gone.png": {"score": 1}}, "queue": ["gone.png"]}
+    engine = RotationEngine(state, ["live.png"])
+    monkeypatch.setattr(cli, "_engine", lambda: engine)
+    monkeypatch.setattr(panel_tui, "pick_image", lambda *args: ("gone.png", ["gone.png"]))
+
+    assert cli.cmd_panel() == 0
+    assert applied == []
+    assert "gone.png" not in state["queue"]
+    assert "gone.png" not in state["images"]
+
+
 def test_daily_batch_counts_are_capacity_based():
     assert daily_batch_counts(151) == (0, 0)
     assert daily_batch_counts(150) == (2, 2)
