@@ -30,6 +30,7 @@ internal sealed class BreakReminderController : IDisposable
     private DateTime _triggeredAtUtc;
     private bool _triggered;
     private bool _blackholeRunning;
+    private readonly AwayReturnWatcher _awayWatcher = new(ForegroundTimeTracker.RestThreshold);
     private bool _disposed;
 
     internal BreakReminderController(AppConfig config)
@@ -86,10 +87,10 @@ internal sealed class BreakReminderController : IDisposable
 
         var idle = GetSystemIdleTime();
 
-        // 黑洞开着但人已经走了：自动关掉，不让它空跑几小时
-        if (_blackholeRunning && idle >= ForegroundTimeTracker.RestThreshold)
+        // 黑洞开着：人离开满 5 分钟之后又回来动了键鼠，才自动关；一直没回来就一直开着
+        if (_blackholeRunning && _awayWatcher.ShouldClose(idle))
         {
-            PluginLog.Write($"[BreakReminder] user away {idle.TotalMinutes:0}min; auto close");
+            PluginLog.Write("[BreakReminder] user returned after being away; auto close");
             RunOnWpfDispatcher(() => _window?.Close());
             return;
         }
@@ -310,6 +311,7 @@ internal sealed class BreakReminderController : IDisposable
             AttachBlackholeToJob();
             PluginLog.Write($"[BreakReminder] blackhole started pid={_blackholeProcess?.Id}");
             _blackholeRunning = _blackholeProcess is { HasExited: false };
+            _awayWatcher.Reset();
             if (_window != null)
             {
                 BringWindowToFront(_window);

@@ -23,3 +23,29 @@ internal sealed class ForegroundTimeTracker
 
     internal void Reset() => _elapsed = TimeSpan.Zero;
 }
+
+/// <summary>
+/// 黑洞开着时，判断"人是不是离开过又回来了"：先离开满 <c>awayThreshold</c>，之后一旦有键鼠输入（系统空闲时间变小）就该关；
+/// 一直没回来就一直不关，不会把正在休息的人的黑洞提前关掉。
+/// </summary>
+internal sealed class AwayReturnWatcher(TimeSpan awayThreshold)
+{
+    private bool _wasAway;
+    private TimeSpan _lastIdle;
+
+    internal bool ShouldClose(TimeSpan idle)
+    {
+        // 空闲时间比上一次小 = 中间有过键鼠输入
+        var returned = _wasAway && idle < _lastIdle;
+        _lastIdle = idle;
+        if (idle >= awayThreshold)
+            _wasAway = true;
+        return returned;
+    }
+
+    internal void Reset()
+    {
+        _wasAway = false;
+        _lastIdle = TimeSpan.Zero;
+    }
+}
