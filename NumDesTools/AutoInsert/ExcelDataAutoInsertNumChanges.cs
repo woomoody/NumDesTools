@@ -157,6 +157,8 @@ public class ExcelDataAutoInsertNumChanges
             MessageBoxButton.YesNo,
             MessageBoxImage.Question
         );
+        // 导出全部活动时每个活动都会写一遍相同的表，包一层让条件格式清除提示只在全部结束后弹一次
+        using var batch = LargeTableSave.BeginBatch("数值替换");
         if (tips == MessageBoxResult.Yes)
         {
             for (var i = activityRank; i <= activityRankCount; i++)
