@@ -55,6 +55,7 @@ public class ExcelDataAutoInsertNumChanges
             var wk = AppServices.App.ActiveWorkbook;
             _excelPath = wk.Path;
         }
+        using var batch = LargeTableSave.BeginBatch("数值替换");
         foreach (var eachExcelData in data)
         {
             var workBookName = eachExcelData.Key;

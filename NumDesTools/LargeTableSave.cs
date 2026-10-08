@@ -1,3 +1,4 @@
+using System.Threading;
 using NumDesTools.Xlsx;
 using OfficeOpenXml;
 
@@ -23,8 +24,49 @@ internal static class LargeTableSave
     {
         var removed = StripConditionalFormats(package, onlySheets: null);
         package.Save();
-        if (removed > 0)
-            ShowNotice(new Dictionary<string, int> { [package.File.Name] = removed }, caption);
+        if (removed <= 0)
+            return;
+        lock (BatchGate)
+        {
+            if (_batchDepth > 0)
+            {
+                _batchRemoved[package.File.Name] = removed;
+                return;
+            }
+        }
+        ShowNotice(new Dictionary<string, int> { [package.File.Name] = removed }, caption);
+    }
+
+    private static readonly object BatchGate = new();
+    private static int _batchDepth;
+    private static readonly Dictionary<string, int> _batchRemoved = new();
+
+    /// 批量写多张表的循环外包一层：期间 <see cref="SaveAndNotify"/> 只记账，最外层结束时统一弹一次。
+    internal static IDisposable BeginBatch(string caption)
+    {
+        lock (BatchGate)
+            _batchDepth++;
+        return new BatchScope(caption);
+    }
+
+    private sealed class BatchScope(string caption) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            Dictionary<string, int>? done = null;
+            lock (BatchGate)
+                if (--_batchDepth == 0 && _batchRemoved.Count > 0)
+                {
+                    done = new Dictionary<string, int>(_batchRemoved);
+                    _batchRemoved.Clear();
+                }
+            if (done is not null)
+                ShowNotice(done, caption);
+        }
     }
 
     /// <param name="writes">每个 sheet 的格子写入；null 表示有插删行等结构变更，只能 EPPlus</param>

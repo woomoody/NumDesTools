@@ -417,6 +417,7 @@ internal static class ActivityDataBackupTool
             return;
         }
 
+        using var batch = LargeTableSave.BeginBatch(delete ? "大文件备份 - 删除" : "大文件备份 - 还原");
         foreach (var (table, livePath, backupCandidates, ranges) in plans)
         {
             var label = string.Join(

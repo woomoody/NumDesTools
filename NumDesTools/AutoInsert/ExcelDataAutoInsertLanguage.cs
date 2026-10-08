@@ -26,6 +26,8 @@ public static class ExcelDataAutoInsertLanguage
 
         var errorExcelList = new List<List<(int, string, string)>>();
 
+        using var batch = LargeTableSave.BeginBatch("多语言写入");
+
         List<(int, string, string)> error = LanguageDialogData(
             sourceSheet,
             fixSheet,
@@ -488,6 +490,8 @@ public static class ExcelDataAutoInsertLanguage
         ErrorLogCtp.DisposeCtp();
 
         var errorExcelList = new List<List<(int, string, string)>>();
+
+        using var batch = LargeTableSave.BeginBatch("多语言写入");
 
         List<(int, string, string)> error = LanguageDialogDataByUd(
             sourceSheet,
@@ -1018,6 +1022,8 @@ public static class ExcelDataAutoInsertLanguage
         ErrorLogCtp.DisposeCtp();
 
         var errorExcelList = new List<List<(int, string, string)>>();
+
+        using var batch = LargeTableSave.BeginBatch("多语言写入");
 
         string error = LanguageDialogDataByUdNew(
             sourceTitle,

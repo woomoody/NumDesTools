@@ -123,6 +123,7 @@ public static class ExcelDataAutoInsertMultiNew
         InitializeVariables();
         ErrorLogCtp.DisposeCtp();
         var excelCount = 1;
+        using var batch = LargeTableSave.BeginBatch("自选文件写入");
         foreach (var key in _modelId)
         {
             string excelName = key.Key;
@@ -177,6 +178,7 @@ public static class ExcelDataAutoInsertMultiNew
             .Where(excelName => !string.IsNullOrEmpty(excelName))
             .Distinct()
             .ToList();
+        using var batch = LargeTableSave.BeginBatch("自选文件写入");
         for (var i = 0; i < newExcelList.Count; i++)
         {
             var excelName = newExcelList[i];

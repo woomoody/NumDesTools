@@ -1980,6 +1980,7 @@ public static class PubMetToExcelFunc
 
         var targetList = new ConcurrentBag<(string, string, int, int)>();
 
+        using var batch = LargeTableSave.BeginBatch("清理冗余列");
         var options = new ParallelOptions { MaxDegreeOfParallelism = 2 };
 
         Action<string> processFile = file =>

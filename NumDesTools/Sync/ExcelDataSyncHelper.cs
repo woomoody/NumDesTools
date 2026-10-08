@@ -35,6 +35,7 @@ public static class ExcelDataSyncHelper
                 return;
 
             // 同步到每个目标文件
+            using var batch = LargeTableSave.BeginBatch("数据同步");
             foreach (var fileName in targetFileNames)
             {
                 SyncDataToTargetFile(
@@ -77,6 +78,7 @@ public static class ExcelDataSyncHelper
                 return;
 
             // 同步到每个目标文件
+            using var batch = LargeTableSave.BeginBatch("数据同步");
             foreach (var fileName in targetFileNames)
             {
                 SyncAllDataToTargetFile(

@@ -58,6 +58,7 @@ public static class ExcelDataAutoInsertMulti
         );
         var errorExcelList = new List<List<(string, string, string)>>();
         var excelCount = 1;
+        using var batch = LargeTableSave.BeginBatch("自动填表");
         foreach (var key in modelId)
         {
             var excelName = key.Key;
@@ -157,6 +158,7 @@ public static class ExcelDataAutoInsertMulti
             .Where(excelName => !string.IsNullOrEmpty(excelName))
             .Distinct()
             .ToList();
+        using var batch = LargeTableSave.BeginBatch("自动填表");
         for (var i = 0; i < newExcelList.Count; i++)
         {
             var excelName = newExcelList[i];
