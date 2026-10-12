@@ -177,7 +177,9 @@ try {
 if ($isText) {
   $da = @('-c','diff.text.textconv=','-c','diff.text.cachetextconv=false','diff','--no-index','--no-ext-diff','--color=always',$old,$new)
 } else {
-  $da = @('diff','--no-index','--no-ext-diff','--color=always',$diffOld,$diffNew)
+  # xlsx: 外部 diff 驱动（xlsx_diff_driver.py，按第2列主键 join 输出删除/新增/字段变更）。
+  # 不能加 --no-ext-diff —— 那会禁用 diff.xlsx.command 驱动，xlsx 将退化成二进制乱码 diff。
+  $da = @('diff','--no-index','--color=always',$diffOld,$diffNew)
 }
   $gitOut = $null
   $p = $null
