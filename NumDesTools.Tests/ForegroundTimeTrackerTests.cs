@@ -5,33 +5,33 @@ public class ForegroundTimeTrackerTests
     private static readonly TimeSpan Threshold = TimeSpan.FromMinutes(45);
 
     [Fact]
-    public void ActiveTime_ReachesThreshold()
+    public void WallClockAccumulation_ReachesThreshold()
     {
         var tracker = new NumDesTools.ForegroundTimeTracker();
 
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
-        Assert.True(tracker.Advance(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), Threshold));
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(44), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.FromMinutes(1), Threshold));
     }
 
     [Fact]
-    public void LongIdle_CountsAsRest_AndResets()
+    public void IdleDoesNotResetOrPause()
     {
         var tracker = new NumDesTools.ForegroundTimeTracker();
 
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(40), Threshold));
-        // 离开 5 分钟 = 休息过了
-        Assert.False(tracker.Advance(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1), Threshold));
+        // 墙钟语义：离开多久都照常累计，唯一重置点是黑洞会话结束后的 Reset()
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(40), Threshold));
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(4), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.FromMinutes(1), Threshold));
+    }
+
+    [Fact]
+    public void NonPositiveElapsed_DoesNotAccumulate()
+    {
+        var tracker = new NumDesTools.ForegroundTimeTracker();
+
+        Assert.False(tracker.Advance(TimeSpan.Zero, Threshold));
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(-5), Threshold));
         Assert.Equal(TimeSpan.Zero, tracker.Accumulated);
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(10), Threshold));
-    }
-
-    [Fact]
-    public void ShortIdle_StillAccumulates()
-    {
-        var tracker = new NumDesTools.ForegroundTimeTracker();
-
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(40), Threshold));
-        Assert.True(tracker.Advance(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(5), Threshold));
     }
 
     [Fact]
@@ -39,10 +39,10 @@ public class ForegroundTimeTrackerTests
     {
         var tracker = new NumDesTools.ForegroundTimeTracker();
 
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(44), Threshold));
         tracker.Reset();
-        Assert.False(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(44), Threshold));
-        Assert.True(tracker.Advance(TimeSpan.Zero, TimeSpan.FromMinutes(1), Threshold));
+        Assert.False(tracker.Advance(TimeSpan.FromMinutes(44), Threshold));
+        Assert.True(tracker.Advance(TimeSpan.FromMinutes(1), Threshold));
     }
 }
 

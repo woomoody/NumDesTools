@@ -138,7 +138,6 @@ internal sealed class BreakReminderController : IDisposable
             }
 
             var reached = _foregroundTracker.Advance(
-                idle,
                 elapsed,
                 _config.BreakReminder.Threshold
             );
