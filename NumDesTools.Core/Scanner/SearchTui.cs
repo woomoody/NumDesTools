@@ -587,8 +587,10 @@ internal static class SearchTui
         );
 
         // ── 组装布局 ──────────────────────────────────────────────────────────
+        // Header 字符串会被按 markup 解析：modeTag 的 [包含]/[前缀] 必须转义成 [[..]]，
+        // query 同样要转义（值里常见 [Season]、[26001001,...] 等方括号），否则抛 MarkupException
         var panel = new Panel(table)
-            .Header($"搜索 [{modeTag}] > {query}▌")
+            .Header($"搜索 [[{modeTag}]] > {Markup.Escape(query)}▌")
             .BorderColor(Border);
 
         AnsiConsole.Write(panel);
