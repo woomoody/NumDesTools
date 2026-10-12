@@ -176,6 +176,9 @@ fn pipe_git_to_delta_and_less(git_command: &mut Command) -> io::Result<()> {
 fn find_less() -> Option<std::path::PathBuf> {
     if Command::new("less")
         .arg("--version")
+        // stdin 必须置空：MSYS2 less 继承 raw/非控制台 stdin 时会永久挂死，
+        // 曾产生存活 2 天的僵尸 less --version，并连带锁死 file_history 的共享日志
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
