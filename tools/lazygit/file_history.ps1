@@ -20,7 +20,10 @@ try {
     if ([string]::IsNullOrWhiteSpace($File)) { Write-Log "no selection, exit"; exit 0 }
     $exe = Join-Path (Split-Path -Parent $PSScriptRoot) 'git-history\target\release\git-history.exe'
     Write-Log "launch=<$exe> file=<$File> src=<$Source>"
-    & $exe history $File 2>> $log
+    # stderr 必须走每进程独立文件：less 等 TUI 子进程会继承句柄并长期持有，
+    # 若指向共享日志，会把后续所有实例的写入全部锁死（"being used by another process"）
+    $errFile = Join-Path $env:TEMP "lazygit-file-history.$PID.err"
+    & $exe history $File 2>> $errFile
     Write-Log "git-history exited code=$LASTEXITCODE src=<$Source>"
     exit $LASTEXITCODE
 } catch {
