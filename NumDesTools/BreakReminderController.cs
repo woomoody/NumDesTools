@@ -30,7 +30,13 @@ internal sealed class BreakReminderController : IDisposable
     private DateTime _triggeredAtUtc;
     private bool _triggered;
     private bool _blackholeRunning;
-    private readonly AwayReturnWatcher _awayWatcher = new(ForegroundTimeTracker.RestThreshold);
+    private DateTime _blackholeStartedAtUtc;
+    private static readonly TimeSpan BlackholeMinDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ActiveInputIdleThreshold = TimeSpan.FromSeconds(30);
+    private readonly BlackholeSessionGuard _sessionGuard = new(
+        BlackholeMinDuration,
+        ActiveInputIdleThreshold
+    );
     private bool _disposed;
 
     internal BreakReminderController(AppConfig config)
@@ -87,10 +93,17 @@ internal sealed class BreakReminderController : IDisposable
 
         var idle = GetSystemIdleTime();
 
-        // 黑洞开着：人离开满 5 分钟之后又回来动了键鼠，才自动关；一直没回来就一直开着
+        // 黑洞开着：满强制休息期（5 分钟）后，检测到键鼠输入 = 休息完毕，自动关；
+        // 期满但人一直没回来（空闲长）就一直开着；强制期内怎么动都不关
         bool returned;
         lock (_gate)
-            returned = _blackholeRunning && _awayWatcher.ShouldClose(idle);
+        {
+            var held =
+                _blackholeRunning && _blackholeStartedAtUtc != default
+                    ? DateTime.UtcNow - _blackholeStartedAtUtc
+                    : TimeSpan.Zero;
+            returned = _blackholeRunning && _sessionGuard.ShouldClose(held, idle);
+        }
         if (returned)
         {
             PluginLog.Write("[BreakReminder] user returned after being away; auto close");
@@ -316,7 +329,7 @@ internal sealed class BreakReminderController : IDisposable
             lock (_gate)
             {
                 _blackholeRunning = _blackholeProcess is { HasExited: false };
-                _awayWatcher.Reset();
+                _blackholeStartedAtUtc = _blackholeRunning ? DateTime.UtcNow : default;
             }
             if (_window != null)
             {

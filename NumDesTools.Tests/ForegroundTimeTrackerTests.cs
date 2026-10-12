@@ -46,56 +46,60 @@ public class ForegroundTimeTrackerTests
     }
 }
 
-public class AwayReturnWatcherTests
+public class BlackholeSessionGuardTests
 {
-    private static readonly TimeSpan Away = TimeSpan.FromMinutes(5);
+    // 黑洞语义：强制休息期（至少 5 分钟）内任何输入都不关；
+    // 期满后一旦检测到键鼠输入（系统空闲时间很小）= 休息完毕，自动关；
+    // 期满但人一直没回来（空闲很长）= 还在休息，保持开着。
+    private static readonly TimeSpan MinDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan Active = TimeSpan.FromSeconds(30);
 
     [Fact]
-    public void StillAtDesk_NeverCloses()
+    public void DuringMinDuration_ActiveInput_DoesNotClose()
     {
-        var w = new NumDesTools.AwayReturnWatcher(Away);
+        var g = new NumDesTools.BlackholeSessionGuard(MinDuration, Active);
 
-        Assert.False(w.ShouldClose(TimeSpan.FromSeconds(3)));
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(2)));
-        Assert.False(w.ShouldClose(TimeSpan.FromSeconds(1)));
+        // 强制休息期内怎么动鼠标都不关
+        Assert.False(g.ShouldClose(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(1)));
+        Assert.False(g.ShouldClose(TimeSpan.FromMinutes(4), TimeSpan.FromSeconds(3)));
+        Assert.False(g.ShouldClose(TimeSpan.FromMinutes(4).Add(TimeSpan.FromSeconds(59)), TimeSpan.Zero));
     }
 
     [Fact]
-    public void LeftButNotBack_StaysOpenIndefinitely()
+    public void AfterMinDuration_ActiveInput_Closes()
     {
-        var w = new NumDesTools.AwayReturnWatcher(Away);
+        var g = new NumDesTools.BlackholeSessionGuard(MinDuration, Active);
 
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(5)));
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(30)));
-        Assert.False(w.ShouldClose(TimeSpan.FromHours(3)));
+        Assert.True(g.ShouldClose(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1)));
+        Assert.True(g.ShouldClose(TimeSpan.FromMinutes(30), TimeSpan.FromSeconds(2)));
     }
 
     [Fact]
-    public void LeftThenBack_ClosesOnFirstInput()
+    public void AfterMinDuration_StillAway_StaysOpen()
     {
-        var w = new NumDesTools.AwayReturnWatcher(Away);
+        var g = new NumDesTools.BlackholeSessionGuard(MinDuration, Active);
 
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(6)));
-        // 动了一下鼠标，系统空闲时间归零
-        Assert.True(w.ShouldClose(TimeSpan.FromMilliseconds(200)));
+        // 期满但人一直没回来（空闲 ≥ 30s 无输入）：还在休息，不关
+        Assert.False(g.ShouldClose(TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(8)));
+        Assert.False(g.ShouldClose(TimeSpan.FromHours(2), TimeSpan.FromHours(1)));
     }
 
     [Fact]
-    public void ShortBreakUnderLimit_DoesNotArmClose()
+    public void ReturnAfterLongAway_ClosesOnFirstInput()
     {
-        var w = new NumDesTools.AwayReturnWatcher(Away);
+        var g = new NumDesTools.BlackholeSessionGuard(MinDuration, Active);
 
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(4)));
-        Assert.False(w.ShouldClose(TimeSpan.FromSeconds(1)));
+        Assert.False(g.ShouldClose(TimeSpan.FromMinutes(2), TimeSpan.FromHours(1)));
+        // 回来动了鼠标
+        Assert.True(g.ShouldClose(TimeSpan.FromMinutes(65), TimeSpan.FromSeconds(3)));
     }
 
     [Fact]
-    public void Reset_ForgetsPreviousAbsence()
+    public void FreshSession_NeverCloses()
     {
-        var w = new NumDesTools.AwayReturnWatcher(Away);
+        var g = new NumDesTools.BlackholeSessionGuard(MinDuration, Active);
 
-        Assert.False(w.ShouldClose(TimeSpan.FromMinutes(10)));
-        w.Reset();
-        Assert.False(w.ShouldClose(TimeSpan.FromSeconds(1)));
+        // 刚启动（held=0）无论输入多活跃都不关
+        Assert.False(g.ShouldClose(TimeSpan.Zero, TimeSpan.Zero));
     }
 }
