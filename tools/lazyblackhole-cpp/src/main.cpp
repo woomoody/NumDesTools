@@ -1048,6 +1048,8 @@ int main(int argc, char* argv[]) {
         LoadAdvancedConfig(cfg);
         cfg.mode = 0;
         if (isBreakMode) {
+            // 2026-10-13：单窗口覆盖整个虚拟桌面（一个黑洞自由穿越所有屏幕），
+            // 桌面内容透过渲染可见；持续期间由 SetThreadExecutionState 保持熄屏
             cfg.displayMode = 2;
         }
         if (requestedDisplay >= 0) cfg.displayMode = requestedDisplay;
@@ -1694,6 +1696,9 @@ int main(int argc, char* argv[]) {
     }
 
     // ---- Main loop ----
+    // 黑洞持续期间保持显示器常亮（抑制系统空闲熄屏/屏保），退出时恢复
+    // ES_CONTINUOUS=0x80000000, ES_DISPLAY_REQUIRED=0x00000002, ES_SYSTEM_REQUIRED=0x00000001
+    SetThreadExecutionState(0x80000000u | 0x00000002u | 0x00000001u);
     double startTime = Win32GL_GetTime();
     double bornStart = startTime;
     double cycleStart = startTime;
@@ -2152,6 +2157,8 @@ int main(int argc, char* argv[]) {
         UnregisterHotKey(wgl.hwnd, WIN32GL_RECORDING_HOTKEY_ID);
     }
     Win32GL_Shutdown(wgl);
+    // 恢复系统电源策略（ES_CONTINUOUS 随线程结束自动失效，这里显式复位）
+    SetThreadExecutionState(0x80000000u);
 
 #else
     {
