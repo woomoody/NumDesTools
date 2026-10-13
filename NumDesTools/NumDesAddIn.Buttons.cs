@@ -1594,17 +1594,6 @@ public partial class NumDesAddIn
                 if (App.ActiveWorkbook?.FullName != workbookFullName)
                     return;
                 var targetList = merged
-                    .ToDictionary(
-                        kv => kv.Key,
-                        kv =>
-                        {
-                            var sorted = kv.Value.OrderBy(v => v, StringComparer.Ordinal).ToList();
-                            return sorted.Count > 1
-                                ? new List<string> { sorted.First(), sorted.Last() }
-                                : new List<string> { sorted.First(), sorted.First() };
-                        },
-                        StringComparer.Ordinal
-                    )
                     .OrderBy(x => x.Key, StringComparer.Ordinal)
                     .ToDictionary(x => x.Key, x => x.Value);
 

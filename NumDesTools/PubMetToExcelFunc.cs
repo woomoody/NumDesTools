@@ -2423,7 +2423,8 @@ public static class PubMetToExcelFunc
             if (n % 10 == 0 || n == count)
             {
                 var msg = $"正在检查第 {n}/{count} 个文件...";
-                ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = msg);
+                // 状态栏为尽力而为：非 Excel 环境（如单元测试）没有宏队列，静默跳过
+                try { ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = msg); } catch { }
             }
         };
 
@@ -2447,6 +2448,11 @@ public static class PubMetToExcelFunc
     }
 
     // 多ID版本：每个文件只打开一次，同时匹配所有 findValues
+    /// <summary>每张表按表内行序记录的命中首尾（首个匹配行 + 末个匹配行）</summary>
+    internal sealed record SheetFirstLast(
+        int FirstSeq, int FirstRow, string FirstVal,
+        int LastSeq, int LastRow, string LastVal);
+
     public static Dictionary<string, List<string>> SearchModelKeyMiniExcelMulti(
         IReadOnlyCollection<string> findValues,
         string[] files,
@@ -2471,10 +2477,13 @@ public static class PubMetToExcelFunc
             }
         }
 
-        // value 用 ConcurrentBag 保证并发 Add 安全
-        var targetList = new ConcurrentDictionary<string, ConcurrentBag<string>>(
+        // 每张表记录【表内行序】的首/尾匹配行（首个匹配行 + 末个匹配行），
+        // 而非匹配值的 Ordinal 排序首尾——Icon.xlsx 这类表会把入口/帮助图标追加在表尾，
+        // 行序与值的排序不一致，排序语义会漏掉真正的表尾行
+        var firstLast = new ConcurrentDictionary<string, SheetFirstLast>(
             StringComparer.Ordinal
         );
+        var fileSeq = -1;
         var currentCount = 0;
         var count = files.Length;
 
@@ -2491,6 +2500,7 @@ public static class PubMetToExcelFunc
         Action<string> processFile = file =>
         {
             var fileName = Path.GetFileName(file);
+            int seq = Interlocked.Increment(ref fileSeq);
 
             try
             {
@@ -2501,6 +2511,10 @@ public static class PubMetToExcelFunc
                     if (sheetName.Contains("#") || sheetName.Contains("Chart"))
                         continue;
 
+                    var sheetFullName = fileName.Contains("$")
+                        ? $"{fileName}#{sheetName}"
+                        : fileName;
+
                     var rows = MiniExcel.Query(
                         file,
                         sheetName: sheetName,
@@ -2508,10 +2522,10 @@ public static class PubMetToExcelFunc
                         useHeaderRow: true
                     );
 
-                    var sheetFullName = fileName.Contains("$")
-                        ? $"{fileName}#{sheetName}"
-                        : fileName;
-
+                    // 表内行序扫描：首个匹配行 + 末个匹配行（顺序遍历天然保序）
+                    int rowIdx = 0;
+                    int firstRow = -1, lastRow = -1;
+                    string firstVal = "", lastVal = "";
                     foreach (var row in rows)
                     {
                         int colIndex = 1;
@@ -2527,19 +2541,45 @@ public static class PubMetToExcelFunc
                                         || prefixList.Any(p => cellValue.StartsWith(p));
                                     if (matched)
                                     {
-                                        targetList
-                                            .GetOrAdd(
-                                                sheetFullName,
-                                                _ => new ConcurrentBag<string>()
-                                            )
-                                            .Add(cellValue);
+                                        if (firstRow < 0)
+                                        {
+                                            firstRow = rowIdx;
+                                            firstVal = cellValue;
+                                        }
+                                        lastRow = rowIdx;
+                                        lastVal = cellValue;
                                     }
                                 }
                                 break; // col2 only, skip rest of row
                             }
                             colIndex++;
                         }
+                        rowIdx++;
                     }
+
+                    if (firstRow < 0)
+                        continue;
+
+                    firstLast.AddOrUpdate(
+                        sheetFullName,
+                        _ => new SheetFirstLast(seq, firstRow, firstVal, seq, lastRow, lastVal),
+                        (_, e) =>
+                        {
+                            int frSeq = e.FirstSeq, frRow = e.FirstRow;
+                            string fv = e.FirstVal;
+                            int lrSeq = e.LastSeq, lrRow = e.LastRow;
+                            string lv = e.LastVal;
+                            if (seq < e.FirstSeq || (seq == e.FirstSeq && firstRow < e.FirstRow))
+                            {
+                                frSeq = seq; frRow = firstRow; fv = firstVal;
+                            }
+                            if (seq > e.LastSeq || (seq == e.LastSeq && lastRow > e.LastRow))
+                            {
+                                lrSeq = seq; lrRow = lastRow; lv = lastVal;
+                            }
+                            return new SheetFirstLast(frSeq, frRow, fv, lrSeq, lrRow, lv);
+                        }
+                    );
                 }
             }
             catch (Exception ex)
@@ -2553,7 +2593,8 @@ public static class PubMetToExcelFunc
             if (n % 10 == 0 || n == count)
             {
                 var msg = $"正在检查第 {n}/{count} 个文件...";
-                ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = msg);
+                // 状态栏为尽力而为：非 Excel 环境（如单元测试）没有宏队列，静默跳过
+                try { ExcelAsyncUtil.QueueAsMacro(() => AppServices.App.StatusBar = msg); } catch { }
             }
         };
 
@@ -2571,9 +2612,9 @@ public static class PubMetToExcelFunc
                 processFile(file);
         }
 
-        return targetList.ToDictionary(
+        return firstLast.ToDictionary(
             kv => kv.Key,
-            kv => kv.Value.ToList(),
+            kv => new List<string> { kv.Value.FirstVal, kv.Value.LastVal },
             StringComparer.Ordinal
         );
     }
