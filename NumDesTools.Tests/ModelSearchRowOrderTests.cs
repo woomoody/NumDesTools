@@ -76,4 +76,25 @@ public class ModelSearchRowOrderTests : IDisposable
         Assert.Equal("763601", list[0]);
         Assert.Equal("763601", list[1]);
     }
+
+    [Fact]
+    public void MultiPrefix_FirstLast_SpanSheetRowOrderAcrossPrefixes()
+    {
+        // 多前缀交错出现：首/尾 = 表内行序下"匹配任意前缀"的首/尾行，跨前缀取全跨度
+        var p1 = CreateSheet("Mixed.xlsx", new[]
+        {
+            (3, "763601"),     // 前缀 76360
+            (4, "5601501"),    // 前缀 56015
+            (5, "763602"),     // 前缀 76360
+            (6, "5601502"),    // 前缀 56015（表尾）
+        });
+
+        var result = PubMetToExcelFunc.SearchModelKeyMiniExcelMulti(
+            new[] { "*56015", "*76360" }, new[] { p1 }, false);
+
+        var list = result["Mixed.xlsx"];
+        Assert.Equal(2, list.Count);
+        Assert.Equal("763601", list[0]);   // 表内首个匹配行
+        Assert.Equal("5601502", list[1]);  // 表内末个匹配行
+    }
 }
