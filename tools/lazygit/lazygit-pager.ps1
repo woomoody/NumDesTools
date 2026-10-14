@@ -213,11 +213,11 @@ if ($isText) {
   if ([string]::IsNullOrEmpty($gitOut)) { return }
 
   if ($isText) {
-    $cacheOut = (($gitOut | delta --width=$cols --word-diff-regex='.') -join "`n")
+    $cacheOut = (($gitOut | delta --pager=never --width=$cols --word-diff-regex='.') -join "`n")
     [Console]::Out.Write($cacheOut)
   } else {
     $body = $gitOut.Replace($diffOld, $path).Replace($diffNew, $path)
-    $out = $body | delta --width=$cols
+    $out = $body | delta --pager=never --width=$cols
     $cacheOut = ($out -join "`n")
     [Console]::Out.Write($cacheOut)
   }

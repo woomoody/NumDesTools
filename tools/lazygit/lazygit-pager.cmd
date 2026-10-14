@@ -16,5 +16,7 @@ pwsh -NoProfile -File "%~dp0lazygit-pager.ps1" %*
 exit /b %errorlevel%
 
 :text_diff
-"C:\Program Files\Git\cmd\git.exe" -c diff.text.textconv= -c diff.text.cachetextconv=false diff --no-index --no-ext-diff --color=always "%~2" "%~5" | delta --width=120 --word-diff-regex="."
+rem delta 在 PTY 下会拉起 less 分页器接管伪终端等人按键，lazygit 渲染管道里没人按键 → 永远 loading
+rem 0.65.x 用 PTY 渲染必踩；0.66 改管道渲染才避开。--pager=never 让 delta 直接输出直接退出，两版通吃。
+"C:\Program Files\Git\cmd\git.exe" -c diff.text.textconv= -c diff.text.cachetextconv=false diff --no-index --no-ext-diff --color=always "%~2" "%~5" | delta --pager=never --width=120 --word-diff-regex="."
 exit /b %errorlevel%
