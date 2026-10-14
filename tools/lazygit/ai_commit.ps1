@@ -10,6 +10,11 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+# 最终要 git commit：等获焦刷新的 index.lock 释放再跑（避免白烧一次 LLM 调用后撞锁失败）
+. (Join-Path $PSScriptRoot 'lg_git_lock.ps1')
+$lockReady = Wait-GitIndexLock
+if (-not $lockReady) { exit 1 }
+
 $LITELLM_URL = if ($env:LITELLM_URL) { $env:LITELLM_URL } else { "https://litellm.solotopia.net/v1/chat/completions" }
 $LITELLM_KEY = $env:LITELLM_API_KEY
 if (-not $LITELLM_KEY) {

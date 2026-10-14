@@ -16,6 +16,11 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 
+# 重放阶段要 merge --no-commit（写 index）：等获焦刷新的 index.lock 释放再启动整个流程
+. (Join-Path $PSScriptRoot 'lg_git_lock.ps1')
+$lockReady = Wait-GitIndexLock
+if (-not $lockReady) { exit 1 }
+
 $script:LastGitExitCode = 0
 
 # ── 流式参数：每批扫 20 条合并；首屏最多扫 100 条、攒够 5 条异常即停 ──

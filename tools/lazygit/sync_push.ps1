@@ -4,18 +4,10 @@
 $ErrorActionPreference = "Continue"
 
 # 获焦刷新的全量 status 会占 index.lock 30~70s（Code 级仓库）：等锁释放再动手，
-# 避免"切到窗口第一次 F5 必报 lock、第二次才成功"
-$lockFile = Join-Path (git rev-parse --absolute-git-dir 2>$null) 'index.lock'
-$deadline = (Get-Date).AddSeconds(90)
-$waited = $false
-while ((Test-Path -LiteralPath $lockFile) -and ((Get-Date) -lt $deadline)) {
-    if (-not $waited) { Write-Output "index.lock 被占用（获焦刷新扫描中），等待释放..." ; $waited = $true }
-    Start-Sleep -Milliseconds 800
-}
-if (Test-Path -LiteralPath $lockFile) {
-    Write-Output "等待锁释放超时（>90s）。稍后再按 F5 重试。"
-    exit 1
-}
+# 避免"切到窗口第一次 F5 必报 lock、第二次才成功"（逻辑抽到 lg_git_lock.ps1，6 个写类命令共用）
+. (Join-Path $PSScriptRoot 'lg_git_lock.ps1')
+$lockReady = Wait-GitIndexLock
+if (-not $lockReady) { exit 1 }
 
 # fetch 刷新 remote-tracking（缩 LFS 扫描范围；pull --rebase 自带 fetch，这里只为探测准确）
 Write-Output "Fetching origin (refresh remote-tracking)..."

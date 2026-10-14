@@ -5,6 +5,11 @@
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+# 获焦刷新的全量 status 会持 index.lock 数秒~数十秒：等锁释放再提交
+. (Join-Path $PSScriptRoot 'lg_git_lock.ps1')
+$lockReady = Wait-GitIndexLock
+if (-not $lockReady) { exit 1 }
+
 $gitDir = (git rev-parse --git-dir)
 $msgPath = Join-Path $gitDir "MERGE_MSG"
 

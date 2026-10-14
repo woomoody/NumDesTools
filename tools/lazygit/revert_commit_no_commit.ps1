@@ -11,6 +11,11 @@ if (-not $Hash) {
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+# git revert 要写 index：等获焦刷新的 index.lock 释放再动手
+. (Join-Path $PSScriptRoot 'lg_git_lock.ps1')
+$lockReady = Wait-GitIndexLock
+if (-not $lockReady) { exit 1 }
+
 # 已有一个 revert 卡在半路（比如上次冲突没处理完）就不要再叠一次，先让用户自己收尾
 $gitDir = (git rev-parse --git-dir)
 if (Test-Path (Join-Path $gitDir "REVERT_HEAD")) {
