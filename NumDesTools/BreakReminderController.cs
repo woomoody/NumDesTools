@@ -111,6 +111,11 @@ internal sealed class BreakReminderController : IDisposable
             return;
         }
 
+        // 真实黑洞 overlay 在展（含 .local/bin 托盘黑洞的孤儿渲染进程）：
+        // 冻结 45min 计数、不弹面板（不推进也不重置 _lastTickUtc，overlay 消失后下轮按 1s 钳制续算）
+        if (BlackholeOverlayGate.IsOverlayPresent())
+            return;
+
         // 提示窗口打开期间暂停计时；窗口关闭后才重新累计/触发下一轮
         if (_window != null)
             return;
@@ -330,6 +335,38 @@ internal sealed class BreakReminderController : IDisposable
                 _blackholeRunning = _blackholeProcess is { HasExited: false };
                 _blackholeStartedAtUtc = _blackholeRunning ? DateTime.UtcNow : default;
             }
+
+            // 延迟校验存活：C++ 黑洞先抢 Local\BlakholeRendererPrimary 再干活，抢不到毫秒级退出；
+            // 启动瞬间查 HasExited 必赢竞态 → 今天 4 次"以为在展、实则即死"全部静默（plugin.log 14:51/15:42）
+            var started = _blackholeProcess;
+            if (started != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(500).ConfigureAwait(false);
+                        if (!started.HasExited)
+                            return;
+                        PluginLog.Write(
+                            "[BreakReminder] blackhole exited immediately after start (renderer mutex likely held by another overlay); no overlay shown"
+                        );
+                        lock (_gate)
+                        {
+                            if (ReferenceEquals(_blackholeProcess, started))
+                            {
+                                _blackholeRunning = false;
+                                _blackholeStartedAtUtc = default;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        PluginLog.Write($"[BreakReminder] blackhole liveness check failed: {ex.Message}");
+                    }
+                });
+            }
+
             if (_window != null)
             {
                 BringWindowToFront(_window);
