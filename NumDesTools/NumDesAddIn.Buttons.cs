@@ -1,11 +1,8 @@
 namespace NumDesTools;
 
-using System.Collections.Concurrent;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using MiniExcelLibs;
 using MiniExcelLibs.OpenXml;
+using NPOI.SS.Formula.Functions;
 using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
 using NumDesTools.Activity;
@@ -20,6 +17,10 @@ using NumDesTools.Export;
 using NumDesTools.Sync;
 using NumDesTools.UI;
 using OfficeOpenXml;
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Button = System.Windows.Forms.Button;
 using CheckBox = System.Windows.Forms.CheckBox;
 using IRibbonControl = ExcelDna.Integration.CustomUI.IRibbonControl;
@@ -1401,19 +1402,36 @@ public partial class NumDesAddIn
 
     public void ActivityServerData_Click(IRibbonControl control)
     {
-        ExcelDataAutoInsertActivityServer.Source(true);
+        ExcelDataAutoInsertActivityServer.Source(true,true);
     }
 
     public void ActivityServerData2_Click(IRibbonControl control)
     {
-        ExcelDataAutoInsertActivityServer.Source(false);
+        ExcelDataAutoInsertActivityServer.Source(false,true);
     }
 
     public void ActivityServerDataUpadate_Click(IRibbonControl control)
     {
         ExcelDataAutoInsertActivityServer.ModeDataUpdate();
     }
+    public void ActivityServerDataNGroup_Click(IRibbonControl control)
+    {
+        ExcelDataAutoInsertActivityServer.Source(true, false);
+    }
 
+    public void ActivityServerData2NGroup_Click(IRibbonControl control)
+    {
+        ExcelDataAutoInsertActivityServer.Source(false, false);
+    }
+    public void BagServerDataNGroup_Click(IRibbonControl control)
+    {
+        ExcelDataAutoInsertActivityServer.SourceN(true, false);
+    }
+
+    public void BagServerData2NGroup_Click(IRibbonControl control)
+    {
+        ExcelDataAutoInsertActivityServer.SourceN(false, false);
+    }
     public void AliceBigRicher_Click(IRibbonControl control)
     {
         var ws = App.ActiveSheet;

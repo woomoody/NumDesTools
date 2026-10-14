@@ -63,6 +63,10 @@
                                                 <button id="ActivityServerDataButton1" label="生成活动(活动名)" screentip='根据运营排期自动生成活动配置' onAction='OnButtonClick' imageMso="TableInsert" tag='生成活动(活动名)' />
                                                 <button id="ActivityServerDataButton2" label="生成活动(活动ID)" screentip='根据运营排期自动生成活动配置' onAction='OnButtonClick' imageMso="AdpNewTable" tag='生成活动(活动ID)' />
                                                 <button id="ActivityServerDataButton3" label="更新活动" screentip='根据运营排期自动更新活动配置' onAction='OnButtonClick' imageMso="DataRefreshAll" tag='更新活动' />
+                                                <button id="ActivityServerDataButtonN" label="生成活动N(活动名)" screentip='根据运营排期自动生成活动配置' onAction='OnButtonClick' imageMso="TableInsert" tag='生成活动N(活动名)' />
+                                                <button id="ActivityServerDataButton2N" label="生成活动N(活动ID)" screentip='根据运营排期自动生成活动配置' onAction='OnButtonClick' imageMso="AdpNewTable" tag='生成活动N(活动ID)' />
+                                                <button id="BagServerDataButtonN" label="生成礼包N(礼包名)" screentip='根据运营排期自动更新礼包配置' onAction='OnButtonClick' imageMso="TableInsert" tag='更新礼包' />
+                                                <button id="BagServerDataButton2N" label="生成礼包N(礼包ID)" screentip='根据运营排期自动更新礼包配置' onAction='OnButtonClick' imageMso="AdpNewTable" tag='更新礼包' />
                                         </menu>
                                         <button id="CompareExcelButton" size='large' label="对比Excel" screentip='对比不同版本同路径下的非#Excel文件，输出至【文档\#表格比对结果.xlsx】' onAction='OnButtonClick' image='nd_对比Excel' tag='对比Excel' />
                                         <button id="MapExcelButton" size='large' label="溯源改动" screentip='根据对比结果和【文档\表格关系.json】溯源每条改动最终影响的表格，一般为ActivityClientData.xlsx，输出至【文档\#溯源结果.xlsx】' onAction='OnButtonClick' image='nd_溯源改动' tag='溯源改动' />
