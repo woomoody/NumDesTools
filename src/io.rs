@@ -1,14 +1,54 @@
 use crate::io::io_xml::{parse_sheet_paths, parse_sheet_view, patch_sheet_xml};
-use crate::model::{CellChange, SheetModel, WorkbookModel};
+use crate::model::{CellAddress, CellChange, SheetModel, WorkbookModel};
 use calamine::{open_workbook, Data, Reader, Xlsx};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zip::{ZipArchive, ZipWriter};
 
 pub mod io_xml;
+pub mod stream;
+
+/// 只读「探针」结果：不物化任何单元格，仅通过读取 ZIP 内的 worksheet XML 得到
+/// 表名、行列维度与视图状态（用于秒开首屏，避免同步全量解析大表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetProbe {
+    pub name: String,
+    pub rows: usize,
+    pub cols: usize,
+    pub active_cell: Option<CellAddress>,
+    pub top_left_cell: Option<CellAddress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkbookProbe {
+    pub sheets: Vec<SheetProbe>,
+    pub active_sheet_index: usize,
+}
+
+impl WorkbookProbe {
+    /// 生成懒加载模型：行列总数已知，但没有任何行被物化。
+    pub fn to_lazy_model(&self) -> WorkbookModel {
+        WorkbookModel {
+            sheets: self
+                .sheets
+                .iter()
+                .map(|sheet| {
+                    SheetModel::new_lazy(
+                        sheet.name.clone(),
+                        sheet.rows,
+                        sheet.cols,
+                        sheet.active_cell,
+                        sheet.top_left_cell,
+                    )
+                })
+                .collect(),
+            active_sheet_index: self.active_sheet_index,
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum XlsxError {
@@ -18,6 +58,10 @@ pub enum XlsxError {
     Zip(#[from] zip::result::ZipError),
     #[error("xml parse error: {0}")]
     Xml(#[from] xmltree::ParseError),
+    #[error("xml stream error: {0}")]
+    Stream(#[from] quick_xml::Error),
+    #[error("xml attribute error: {0}")]
+    StreamAttr(#[from] quick_xml::events::attributes::AttrError),
     #[error("xml write error: {0}")]
     XmlWrite(#[from] xmltree::Error),
     #[error("calamine error: {0}")]
@@ -93,6 +137,72 @@ pub fn load_workbook(path: &Path) -> Result<WorkbookModel, XlsxError> {
         sheets,
         active_sheet_index,
     })
+}
+
+/// 快速探针：只流式读取每个 worksheet 的头部（dimension + 视图状态），
+/// 不整读 ZIP entry、不做 DOM 解析——Item.xlsx 的 sheet1 解压后 260MB，
+/// 整读 + DOM 会吃数 GB 内存（实测 6GB）并把首屏拖到几十秒。
+pub fn probe_workbook(path: &Path) -> Result<WorkbookProbe, XlsxError> {
+    let file = fs::File::open(path)?;
+    let mut archive = ZipArchive::new(BufReader::new(file))?;
+    let workbook_xml =
+        read_entry_bytes_or(&mut archive, "xl/workbook.xml", XlsxError::MissingWorkbook)?;
+    let rels_xml = read_entry_bytes_or(
+        &mut archive,
+        "xl/_rels/workbook.xml.rels",
+        XlsxError::MissingWorkbookRels,
+    )?;
+    let sheet_paths = parse_sheet_paths(&workbook_xml, &rels_xml)?;
+    let mut sheets = Vec::new();
+    let mut active_sheet_index = 0;
+    for (name, sheet_path) in &sheet_paths {
+        let entry = archive.by_name(sheet_path)?;
+        let head = stream::read_sheet_head(entry, SHEET_HEAD_BUDGET_BYTES)?;
+        if head.tab_selected {
+            active_sheet_index = sheets.len();
+        }
+        sheets.push(SheetProbe {
+            name: name.clone(),
+            rows: head.rows.unwrap_or(0),
+            cols: head.cols.unwrap_or(0),
+            active_cell: head.active_cell,
+            top_left_cell: head.top_left_cell,
+        });
+    }
+    Ok(WorkbookProbe {
+        sheets,
+        active_sheet_index,
+    })
+}
+
+/// 探针最多扫描的 sheet 头部字节数（dimension/视图都在 sheetData 之前，通常几 KB）。
+const SHEET_HEAD_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+
+/// 用 calamine 解析单个 sheet 并返回其行（每次调用解析一次该 sheet）。
+/// `max_rows` 限制最多物化的行数，避免超大表一次性吃满内存。
+pub fn load_sheet_rows(
+    path: &Path,
+    sheet_name: &str,
+    max_rows: Option<usize>,
+) -> Result<Vec<Vec<String>>, XlsxError> {
+    let mut workbook: Xlsx<_> = open_workbook(path)?;
+    let range = workbook.worksheet_range(sheet_name)?;
+    let cols = range.width().max(1);
+    let limit = max_rows.unwrap_or(usize::MAX);
+    let mut out = Vec::new();
+    for (index, row) in range.rows().enumerate() {
+        if index >= limit {
+            break;
+        }
+        let mut cells = vec![String::new(); cols];
+        for (c, cell) in row.iter().enumerate() {
+            if c < cols {
+                cells[c] = data_to_display(cell);
+            }
+        }
+        out.push(cells);
+    }
+    Ok(out)
 }
 
 pub fn save_workbook(

@@ -5,6 +5,7 @@ pub mod editor;
 pub mod file_picker;
 pub mod input;
 pub mod io;
+pub mod loader;
 pub mod model;
 pub mod settings;
 pub mod tui;

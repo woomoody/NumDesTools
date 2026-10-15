@@ -27,6 +27,31 @@ pub fn patch_sheet_xml(xml: &[u8], edits: Vec<&CellChange>) -> Result<Vec<u8>, X
     Ok(output)
 }
 
+pub fn parse_sheet_dimension(xml: &[u8]) -> Result<Option<(usize, usize)>, XlsxError> {
+    let root = Element::parse(Cursor::new(xml))?;
+    let Some(dimension) = find_descendant(&root, "dimension") else {
+        return Ok(None);
+    };
+    let Some(reference) = dimension.attributes.get("ref") else {
+        return Ok(None);
+    };
+    Ok(parse_dimension_ref(reference))
+}
+
+/// 解析 `<dimension ref="A1:AH2493"/>` 形式的范围，返回 (rows, cols)。
+pub(crate) fn parse_dimension_ref(reference: &str) -> Option<(usize, usize)> {
+    let (start, end) = match reference.split_once(':') {
+        Some((start, end)) => (start, end),
+        None => (reference, reference),
+    };
+    let start_cell = CellAddress::from_a1(start)?;
+    let end_cell = CellAddress::from_a1(end)?;
+    if end_cell.row < start_cell.row || end_cell.col < start_cell.col {
+        return None;
+    }
+    Some((end_cell.row + 1, end_cell.col + 1))
+}
+
 pub fn parse_sheet_view(
     xml: &[u8],
 ) -> Result<(Option<CellAddress>, Option<CellAddress>, bool), XlsxError> {

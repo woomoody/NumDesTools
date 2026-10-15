@@ -46,6 +46,49 @@ impl WorkbookModel {
 }
 
 impl SheetModel {
+    /// 懒加载空壳：行/列总数已知（来自 worksheet dimension），但还没有任何行被物化。
+    pub fn new_lazy(
+        name: String,
+        rows: usize,
+        cols: usize,
+        active_cell: Option<CellAddress>,
+        top_left_cell: Option<CellAddress>,
+    ) -> Self {
+        Self {
+            name,
+            rows,
+            cols,
+            cells: Vec::new(),
+            active_cell,
+            top_left_cell,
+        }
+    }
+
+    /// 已物化的行数（懒加载下小于总行数 `rows`）。
+    pub fn loaded_rows(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// 该行是否已经加载；未加载的行一律按空白处理。
+    pub fn is_row_loaded(&self, row: usize) -> bool {
+        row < self.cells.len()
+    }
+
+    /// 追加一批行（懒加载用）。行会补齐到 `cols` 宽度；超宽行按 `cols` 截断，
+    /// 避免远列格式残留把内存撑爆；`rows` 至少覆盖已加载行数。
+    pub fn push_rows(&mut self, mut rows: Vec<Vec<String>>) {
+        for row in &mut rows {
+            if self.cols > 0 && row.len() > self.cols {
+                row.truncate(self.cols);
+            }
+            if row.len() < self.cols {
+                row.resize(self.cols, String::new());
+            }
+        }
+        self.cells.extend(rows);
+        self.rows = self.rows.max(self.cells.len());
+    }
+
     pub fn get(&self, address: CellAddress) -> Option<&str> {
         self.cells
             .get(address.row)
@@ -60,15 +103,16 @@ impl SheetModel {
         if address.col >= self.cols {
             self.cols = address.col + 1;
         }
-        while self.cells.len() < self.rows {
-            self.cells.push(vec![String::new(); self.cols]);
+        // 只补齐到被编辑行；中间的空缺行保持零宽度（按空白读取），
+        // 避免在懒加载的大表上跳到远处编辑时一次性分配整表。
+        while self.cells.len() <= address.row {
+            self.cells.push(Vec::new());
         }
-        for row in &mut self.cells {
-            if row.len() < self.cols {
-                row.resize(self.cols, String::new());
-            }
+        let row = &mut self.cells[address.row];
+        if row.len() < self.cols {
+            row.resize(self.cols, String::new());
         }
-        self.cells[address.row][address.col] = value;
+        row[address.col] = value;
     }
 }
 
@@ -143,12 +187,60 @@ fn name_to_column(name: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::CellAddress;
+    use super::{CellAddress, SheetModel};
 
     #[test]
     fn a1_roundtrip() {
         let addr = CellAddress { row: 10, col: 27 };
         assert_eq!(addr.to_a1(), "AB11");
         assert_eq!(CellAddress::from_a1("AB11"), Some(addr));
+    }
+
+    #[test]
+    fn lazy_sheet_reports_total_rows_but_treats_unloaded_rows_as_blank() {
+        let sheet = SheetModel::new_lazy(String::from("Sheet1"), 200_000, 34, None, None);
+        assert_eq!(sheet.rows, 200_000);
+        assert_eq!(sheet.cols, 34);
+        assert_eq!(sheet.loaded_rows(), 0);
+        assert!(!sheet.is_row_loaded(0));
+        assert_eq!(sheet.get(CellAddress { row: 199_999, col: 33 }), None);
+    }
+
+    #[test]
+    fn push_rows_extends_loaded_rows_and_pads_to_columns() {
+        let mut sheet = SheetModel::new_lazy(String::from("Sheet1"), 100, 3, None, None);
+        sheet.push_rows(vec![
+            vec![String::from("a"), String::from("b")],
+            vec![String::from("c")],
+        ]);
+        assert_eq!(sheet.loaded_rows(), 2);
+        assert!(sheet.is_row_loaded(1));
+        assert!(!sheet.is_row_loaded(2));
+        assert_eq!(sheet.get(CellAddress { row: 0, col: 2 }), Some(""));
+        assert_eq!(sheet.get(CellAddress { row: 1, col: 2 }), Some(""));
+    }
+
+    #[test]
+    fn push_rows_truncates_runaway_row_widths() {
+        let mut sheet = SheetModel::new_lazy(String::from("Sheet1"), 10, 3, None, None);
+        // 模拟「远列格式残留」：行宽 20000 列，必须被截断到 dimension 宽度
+        let mut wide = vec![String::new(); 20_000];
+        wide[0] = String::from("keep");
+        wide[19_999] = String::from("drop");
+        sheet.push_rows(vec![wide]);
+        assert_eq!(sheet.cells[0].len(), 3);
+        assert_eq!(sheet.get(CellAddress { row: 0, col: 0 }), Some("keep"));
+        assert_eq!(sheet.get(CellAddress { row: 0, col: 2 }), Some(""));
+    }
+
+    #[test]
+    fn set_far_below_loaded_rows_does_not_materialize_the_whole_sheet() {
+        let mut sheet = SheetModel::new_lazy(String::from("Sheet1"), 200_000, 5, None, None);
+        sheet.set(CellAddress { row: 150_000, col: 0 }, String::from("x"));
+        assert_eq!(sheet.cells.len(), 150_001);
+        assert_eq!(sheet.get(CellAddress { row: 150_000, col: 0 }), Some("x"));
+        // 缺口行保持零宽度，按空白读取，不占用整表内存
+        assert!(sheet.cells[149_999].is_empty());
+        assert_eq!(sheet.get(CellAddress { row: 149_999, col: 4 }), None);
     }
 }

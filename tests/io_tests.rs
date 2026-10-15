@@ -2,8 +2,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use lazyxlsx::io::io_xml::parse_sheet_view;
-use lazyxlsx::io::{load_workbook, save_workbook};
+use lazyxlsx::io::io_xml::{parse_sheet_dimension, parse_sheet_view};
+use lazyxlsx::io::stream::{stream_sheet_rows, StreamOptions};
+use lazyxlsx::io::{load_sheet_rows, load_workbook, probe_workbook, save_workbook};
 use lazyxlsx::model::{CellAddress, CellChange};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -252,6 +253,187 @@ fn real_item_fixture_optional_smoke() {
         .collect::<Vec<_>>();
     assert!(names.contains(&String::from("xl/worksheets/sheet1.xml")));
     assert!(names.contains(&String::from("xl/worksheets/sheet2.xml")));
+}
+
+#[test]
+fn parse_sheet_dimension_reads_ref_range_and_handles_missing() {
+    assert_eq!(
+        parse_sheet_dimension(br#"<worksheet><dimension ref="A1:AH2493"/><sheetData/></worksheet>"#)
+            .expect("dimension"),
+        Some((2493, 34))
+    );
+    assert_eq!(
+        parse_sheet_dimension(br#"<worksheet><dimension ref="B2"/><sheetData/></worksheet>"#)
+            .expect("single cell"),
+        Some((2, 2))
+    );
+    assert_eq!(
+        parse_sheet_dimension(b"<worksheet><sheetData/></worksheet>").expect("missing"),
+        None
+    );
+}
+
+#[test]
+fn probe_workbook_reports_dimensions_without_materializing_rows() {
+    let dir = TempDir::new().expect("tmpdir");
+    let path = dir.path().join("dim.xlsx");
+    create_dimension_fixture_xlsx(&path);
+
+    let probe = probe_workbook(&path).expect("probe");
+    assert_eq!(probe.sheets.len(), 2);
+    assert_eq!(probe.sheets[0].name, String::from("Sheet1"));
+    assert_eq!((probe.sheets[0].rows, probe.sheets[0].cols), (10, 4));
+    assert_eq!((probe.sheets[1].rows, probe.sheets[1].cols), (3, 2));
+
+    let model = probe.to_lazy_model();
+    assert_eq!(model.sheets[0].rows, 10);
+    assert_eq!(model.sheets[0].loaded_rows(), 0);
+    assert_eq!(model.sheets[0].get(CellAddress { row: 0, col: 0 }), None);
+    assert!(!model.sheets[0].is_row_loaded(0));
+}
+
+#[test]
+fn load_sheet_rows_bounded_returns_requested_prefix() {
+    let dir = TempDir::new().expect("tmpdir");
+    let path = dir.path().join("dim.xlsx");
+    create_dimension_fixture_xlsx(&path);
+
+    let full = load_workbook(&path).expect("full load");
+    let bounded = load_sheet_rows(&path, "Sheet1", Some(2)).expect("bounded load");
+    assert_eq!(bounded.len(), 2);
+    assert_eq!(bounded[0][0], full.sheets[0].cells[0][0]);
+    assert_eq!(bounded[1][0], full.sheets[0].cells[1][0]);
+
+    let everything = load_sheet_rows(&path, "Sheet1", None).expect("full row load");
+    assert_eq!(everything.len(), full.sheets[0].cells.len());
+}
+
+#[test]
+fn stream_sheet_rows_matches_full_load_and_honors_limits() {
+    let dir = TempDir::new().expect("tmpdir");
+    let path = dir.path().join("dim.xlsx");
+    create_dimension_fixture_xlsx(&path);
+
+    // 流式读取应与整表加载逐格一致（前两行做抽样比对）
+    let mut streamed: Vec<(usize, Vec<String>)> = Vec::new();
+    let stats = stream_sheet_rows(&path, "Sheet1", &StreamOptions::default(), |row, cells| {
+        streamed.push((row, cells));
+        true
+    })
+    .expect("stream");
+    assert_eq!(stats.rows_emitted, 10);
+    let full = load_workbook(&path).expect("full load");
+    for (row, cells) in streamed.iter().take(2) {
+        for col in 0..2 {
+            assert_eq!(
+                cells.get(col).map(String::as_str).unwrap_or(""),
+                full.sheets[0].cells[*row][col],
+                "row {row} col {col}"
+            );
+        }
+    }
+
+    // max_rows 提前停止
+    let bounded = stream_sheet_rows(
+        &path,
+        "Sheet1",
+        &StreamOptions {
+            max_rows: Some(2),
+            max_cols: None,
+        },
+        |_, _| true,
+    )
+    .expect("bounded stream");
+    assert_eq!(bounded.rows_emitted, 2);
+    assert!(bounded.truncated);
+
+    // 回调返回 false 立即取消
+    let mut seen = 0usize;
+    let cancelled = stream_sheet_rows(&path, "Sheet1", &StreamOptions::default(), |_, _| {
+        seen += 1;
+        false
+    })
+    .expect("cancelled stream");
+    assert_eq!(seen, 1);
+    assert_eq!(cancelled.rows_emitted, 1);
+}
+
+fn create_dimension_fixture_xlsx(path: &Path) {
+    let file = fs::File::create(path).expect("create fixture");
+    let mut writer = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+
+    let mut sheet1_rows = String::new();
+    for row in 1..=10usize {
+        sheet1_rows.push_str(&format!(
+            "<row r=\"{row}\"><c r=\"A{row}\" t=\"inlineStr\"><is><t>r{row}</t></is></c><c r=\"B{row}\" t=\"inlineStr\"><is><t>c{row}</t></is></c></row>"
+        ));
+    }
+    let sheet1 = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet>
+  <dimension ref="A1:D10"/>
+  <sheetViews><sheetView tabSelected="1"><selection activeCell="B2"/></sheetView></sheetViews>
+  <sheetData>{sheet1_rows}</sheetData>
+</worksheet>"#
+    );
+    let sheet2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet>
+  <dimension ref="A1:B3"/>
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>s2a</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>s2b</t></is></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>s2c</t></is></c></row>
+  </sheetData>
+</worksheet>"#;
+
+    write_entry(
+        &mut writer,
+        "[Content_Types].xml",
+        options,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+    );
+    write_entry(
+        &mut writer,
+        "_rels/.rels",
+        options,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+    );
+    write_entry(
+        &mut writer,
+        "xl/workbook.xml",
+        options,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
+    <sheet name="Sheet2" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+    );
+    write_entry(
+        &mut writer,
+        "xl/_rels/workbook.xml.rels",
+        options,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#,
+    );
+    write_entry(&mut writer, "xl/worksheets/sheet1.xml", options, &sheet1);
+    write_entry(&mut writer, "xl/worksheets/sheet2.xml", options, sheet2);
+    writer.finish().expect("finish zip");
 }
 
 fn create_fixture_xlsx(path: &Path) {

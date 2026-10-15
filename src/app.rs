@@ -225,6 +225,25 @@ impl App {
         Ok((sheet.rows.max(1), sheet.cols.max(1)))
     }
 
+    /// 懒加载：把后台读到的行追加到指定 sheet。
+    pub fn apply_loaded_rows(&mut self, sheet_index: usize, rows: Vec<Vec<String>>) {
+        if let Some(sheet) = self.workbook.sheet_mut(sheet_index) {
+            sheet.push_rows(rows);
+        }
+    }
+
+    /// 指定 sheet 的总行数（懒加载时来自 dimension）。
+    pub fn sheet_rows(&self, sheet_index: usize) -> Option<usize> {
+        self.workbook.sheet(sheet_index).map(|sheet| sheet.rows)
+    }
+
+    /// 指定 sheet 已物化的行数。
+    pub fn sheet_loaded_rows(&self, sheet_index: usize) -> Option<usize> {
+        self.workbook
+            .sheet(sheet_index)
+            .map(|sheet| sheet.loaded_rows())
+    }
+
     pub fn set_viewport(&mut self, rows: usize, cols: usize) {
         self.viewport_rows = rows.max(1);
         self.viewport_cols = cols.max(1);

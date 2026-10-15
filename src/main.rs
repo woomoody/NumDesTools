@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use lazyxlsx::app::App;
 use lazyxlsx::dump::{render_dump, DumpOptions};
 use lazyxlsx::file_picker::scan_xlsx_files;
-use lazyxlsx::io::load_workbook;
+use lazyxlsx::io::{load_workbook, probe_workbook};
 use lazyxlsx::model::{SheetModel, WorkbookModel};
 use lazyxlsx::tui;
 use thiserror::Error;
@@ -86,10 +86,20 @@ fn main() -> Result<(), MainError> {
         [flag] if flag == "--dump" => return Err(MainError::DumpUsage),
         [single_path] => {
             let workbook_path = PathBuf::from(single_path);
-            let workbook = load_workbook(&workbook_path)?;
-            let mut app = App::new(workbook)?;
-            app.set_workbook_path(&workbook_path);
-            tui::run(&workbook_path, &mut app)?;
+            // 优先「探针 + 懒加载」：大表也能立即出首屏，行数据由后台流式填充。
+            match probe_workbook(&workbook_path) {
+                Ok(probe) => {
+                    let mut app = App::new(probe.to_lazy_model())?;
+                    app.set_workbook_path(&workbook_path);
+                    tui::run(&workbook_path, &mut app)?;
+                }
+                Err(_) => {
+                    let workbook = load_workbook(&workbook_path)?;
+                    let mut app = App::new(workbook)?;
+                    app.set_workbook_path(&workbook_path);
+                    tui::run(&workbook_path, &mut app)?;
+                }
+            }
         }
         _ => return Err(MainError::Usage),
     }
