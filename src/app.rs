@@ -306,6 +306,8 @@ pub struct App {
     pub caret_visible: bool,
     caret_ticks: u8,
     workbook_path: Option<PathBuf>,
+    /// git 历史版本的原文件路径（T4.3）
+    git_origin: Option<PathBuf>,
     settings_store: SettingsStore,
 }
 
@@ -382,6 +384,7 @@ impl App {
             caret_visible: true,
             caret_ticks: 0,
             workbook_path: None,
+            git_origin: None,
             settings_store: settings_path
                 .map(SettingsStore::from_path)
                 .unwrap_or_else(SettingsStore::disabled),
@@ -1731,6 +1734,16 @@ impl App {
     /// 当前工作簿的来源路径（保存、导出默认目录都用它）。
     pub fn workbook_path(&self) -> Option<&std::path::Path> {
         self.workbook_path.as_deref()
+    }
+
+    /// 当前打开的是 git 历史版本时，记下原文件路径（`:git` 用它重新解析版本）。
+    pub fn set_git_origin(&mut self, path: &std::path::Path) {
+        self.git_origin = Some(path.to_path_buf());
+    }
+
+    /// `:git` 的解析起点：优先原文件，其次当前工作簿。
+    pub fn git_origin(&self) -> Option<&std::path::Path> {
+        self.git_origin.as_deref()
     }
 
     pub fn set_workbook_path(&mut self, path: &std::path::Path) {

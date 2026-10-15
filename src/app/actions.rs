@@ -808,6 +808,28 @@ fn execute_command(
         "check" => {
             app.run_health_check();
         }
+        "git" => {
+            // T4.3：在当前文件所在仓库里查某个历史版本，解析成临时副本后打开
+            if rest.is_empty() {
+                app.status = String::from(":git 需要版本号，例如 :git HEAD 或 :git HEAD~1");
+            } else {
+                let origin = app
+                    .git_origin()
+                    .or_else(|| app.workbook_path())
+                    .map(std::path::Path::to_path_buf);
+                match origin {
+                    Some(origin) => match crate::git_version::resolve(&origin, rest) {
+                        Ok(version) => {
+                            app.set_git_origin(&version.repo_root.join(&version.relative_path));
+                            app.status = version.describe();
+                            app.open_requested = Some(version.temp_path);
+                        }
+                        Err(err) => app.status = format!("{err}"),
+                    },
+                    None => app.status = String::from("还没有打开任何文件，无法查 git 历史"),
+                }
+            }
+        }
         "header" => {
             let detection = app.detect_header();
             app.header_detection = Some(detection);

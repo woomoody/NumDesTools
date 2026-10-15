@@ -28,6 +28,8 @@ enum MainError {
     ExportViewUsage,
     #[error("--check requires a workbook path")]
     CheckUsage,
+    #[error("git 版本读取失败：{0}")]
+    Git(#[from] lazyxlsx::git_version::GitError),
     #[error("cwd lookup failed: {0}")]
     Cwd(#[from] std::io::Error),
     #[error("io layer failed: {0}")]
@@ -38,12 +40,40 @@ enum MainError {
     Tui(#[from] lazyxlsx::tui::TuiError),
 }
 
-fn main() -> Result<(), MainError> {
+fn main() {
+    if let Err(err) = run() {
+        eprintln!("{err}");
+        // 退出码语义（对齐 excel-cli）：2 = 参数/用法错误，1 = 其它失败
+        let code = if err.is_usage_error() { 2 } else { 1 };
+        std::process::exit(code);
+    }
+}
+
+impl MainError {
+    /// 参数/用法类错误（退出码 2）。
+    fn is_usage_error(&self) -> bool {
+        matches!(
+            self,
+            MainError::Usage
+                | MainError::DumpUsage
+                | MainError::DumpSkipRowsUsage
+                | MainError::DumpWidthUsage
+                | MainError::ExportViewUsage
+                | MainError::CheckUsage
+        )
+    }
+}
+
+fn run() -> Result<(), MainError> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     // --dump 自己解析参数（--skip-rows / --width 顺序任意），并**用流式读前若干行**，
     // 保证 Yazi 预览大表（7 万行）也是秒开。
     if args.iter().any(|arg| arg == "--dump") {
-        let (workbook_path, options) = parse_dump_args(&args)?;
+        let (workbook_path, options, spec) = parse_dump_args(&args)?;
+        let workbook_path = match spec.as_deref() {
+            Some(spec) => resolve_git_version(&workbook_path, spec)?,
+            None => workbook_path,
+        };
         let workbook = match build_preview_workbook(&workbook_path, &options) {
             Ok(workbook) => workbook,
             Err(_) => load_workbook(&workbook_path)?,
@@ -138,32 +168,29 @@ fn main() -> Result<(), MainError> {
         }
         [flag] if flag == "--check" => return Err(MainError::CheckUsage),
         [flag] if flag == "--export-view" => return Err(MainError::ExportViewUsage),
+        [path, spec] if lazyxlsx::git_version::parse_spec(spec).is_some() => {
+            let version = lazyxlsx::git_version::resolve(
+                &PathBuf::from(path),
+                lazyxlsx::git_version::parse_spec(spec).unwrap_or("HEAD"),
+            )?;
+            println!("{}", version.describe());
+            open_in_tui(&version.temp_path, Some(&version))?;
+        }
         [single_path] => {
             let workbook_path = PathBuf::from(single_path);
             // 优先「探针 + 懒加载」：大表也能立即出首屏，行数据由后台流式填充。
-            match probe_workbook(&workbook_path) {
-                Ok(probe) => {
-                    let mut app = App::new(probe.to_lazy_model())?;
-                    app.set_workbook_path(&workbook_path);
-                    tui::run(&workbook_path, &mut app)?;
-                }
-                Err(_) => {
-                    let workbook = load_workbook(&workbook_path)?;
-                    let mut app = App::new(workbook)?;
-                    app.set_workbook_path(&workbook_path);
-                    tui::run(&workbook_path, &mut app)?;
-                }
-            }
+            open_in_tui(&workbook_path, None)?;
         }
         _ => return Err(MainError::Usage),
     }
     Ok(())
 }
 
-/// 解析 `--dump [--skip-rows N] [--width N] <path>`（参数顺序任意）。
-fn parse_dump_args(args: &[String]) -> Result<(PathBuf, DumpOptions), MainError> {
+/// 解析 `--dump [--skip-rows N] [--width N] <path> [@版本]`（参数顺序任意）。
+fn parse_dump_args(args: &[String]) -> Result<(PathBuf, DumpOptions, Option<String>), MainError> {
     let mut options = DumpOptions::default();
     let mut path: Option<PathBuf> = None;
+    let mut spec: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -185,6 +212,9 @@ fn parse_dump_args(args: &[String]) -> Result<(PathBuf, DumpOptions), MainError>
                 options.max_width = Some(width);
             }
             other if other.starts_with("--") => return Err(MainError::Usage),
+            other if lazyxlsx::git_version::parse_spec(other).is_some() => {
+                spec = lazyxlsx::git_version::parse_spec(other).map(String::from);
+            }
             other => {
                 if path.is_some() {
                     return Err(MainError::DumpUsage);
@@ -194,7 +224,33 @@ fn parse_dump_args(args: &[String]) -> Result<(PathBuf, DumpOptions), MainError>
         }
         index += 1;
     }
-    path.map(|path| (path, options)).ok_or(MainError::DumpUsage)
+    path.map(|path| (path, options, spec))
+        .ok_or(MainError::DumpUsage)
+}
+
+/// 把 `path @版本` 解析成临时文件路径（并打印一行提示到 stderr）。
+fn resolve_git_version(path: &std::path::Path, spec: &str) -> Result<PathBuf, MainError> {
+    let version = lazyxlsx::git_version::resolve(path, spec)?;
+    eprintln!("{}", version.describe());
+    Ok(version.temp_path)
+}
+
+/// 打开工作簿进 TUI（探针优先，失败回落整表加载）；带 git 版本时记录原文件。
+fn open_in_tui(
+    workbook_path: &std::path::Path,
+    version: Option<&lazyxlsx::git_version::GitVersion>,
+) -> Result<(), MainError> {
+    let mut app = match probe_workbook(workbook_path) {
+        Ok(probe) => App::new(probe.to_lazy_model())?,
+        Err(_) => App::new(load_workbook(workbook_path)?)?,
+    };
+    app.set_workbook_path(workbook_path);
+    if let Some(version) = version {
+        app.set_git_origin(&version.repo_root.join(&version.relative_path));
+        app.status = version.describe();
+    }
+    tui::run(workbook_path, &mut app)?;
+    Ok(())
 }
 
 /// 只流式读预览需要的前若干行（大表预览秒开），其余用探针里的真实行列数。
