@@ -163,6 +163,7 @@ fn keys_map_to_jump_actions() {
         row_header_width: 6,
         col_width: 10,
         col_widths: [10; 256],
+        col_ids: std::array::from_fn(|i| i),
         row_height: 1,
         visible_rows: 10,
         visible_cols: 4,

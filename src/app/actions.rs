@@ -160,6 +160,17 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.status = format!("已按检测结果冻结前 {} 行（按文件记忆）", detection.rows);
             }
         }
+        AppAction::HideColumn if app.mode == Mode::Normal => match app.hide_current_column() {
+            Ok(message) => app.status = message,
+            Err(message) => app.status = message,
+        },
+        AppAction::ShowColumns if app.mode == Mode::Normal => app.status = app.show_all_columns(),
+        AppAction::MoveColumn { delta } if app.mode == Mode::Normal => {
+            match app.move_current_column(delta) {
+                Ok(message) => app.status = message,
+                Err(message) => app.status = message,
+            }
+        }
         AppAction::BeginSheetPicker if app.mode == Mode::Normal => app.begin_sheet_picker(),
         AppAction::SheetPickerMove(delta) if app.mode == Mode::Sheets => {
             app.move_sheet_picker(delta)
@@ -707,6 +718,44 @@ fn execute_command(
             }
         }
         "clear" => app.clear_view(),
+        "hide" => match app.hide_current_column() {
+            Ok(message) => app.status = message,
+            Err(message) => app.status = message,
+        },
+        "show" => app.status = app.show_all_columns(),
+        "colmove" => {
+            let mut tokens = rest.split_whitespace();
+            let col = match tokens.next() {
+                Some(token) => match column_index_from_label(token) {
+                    Some(col) => col,
+                    None => {
+                        app.status = format!("无法识别的列名 {token}（用法 :colmove B -1）");
+                        return Ok(());
+                    }
+                },
+                None => {
+                    app.status = String::from(":colmove 需要列名与偏移，例如 :colmove B -1");
+                    return Ok(());
+                }
+            };
+            let delta = match tokens.next().map(|token| token.parse::<isize>()) {
+                Some(Ok(delta)) => delta,
+                _ => {
+                    app.status = String::from(":colmove 需要偏移，例如 :colmove B -1");
+                    return Ok(());
+                }
+            };
+            let previous = app.cursor.col;
+            app.cursor.col = col;
+            let message = app.move_current_column(delta);
+            match message {
+                Ok(message) => app.status = message,
+                Err(message) => {
+                    app.status = message;
+                    app.cursor.col = previous;
+                }
+            }
+        }
         "header" => {
             let detection = app.detect_header();
             app.header_detection = Some(detection);

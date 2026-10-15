@@ -64,6 +64,9 @@ pub enum AppAction {
     DetectHeader,
     ApplyHeaderFreeze,
     GroupCurrentColumn,
+    HideColumn,
+    ShowColumns,
+    MoveColumn { delta: isize },
     BeginSheetPicker,
     SheetPickerMove(isize),
     SheetPickerSubmit,
@@ -179,6 +182,10 @@ pub struct ViewState {
     pub order: Vec<usize>,
     /// 数据行 -> 可视行（`usize::MAX` 表示被筛掉）
     pub rank: Vec<usize>,
+    /// 隐藏的列（数据列号）
+    pub hidden_cols: std::collections::BTreeSet<usize>,
+    /// 可见列顺序（可视序号 -> 数据列）；空 = 恒等
+    pub col_order: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -594,13 +601,15 @@ impl App {
                 self.row_offset = cursor_visual + 1 - data_rows;
             }
         }
-        if self.cursor.col < self.col_offset {
-            self.col_offset = self.cursor.col.max(self.effective_frozen_cols());
-        }
+        // 列方向：col_offset 与冻结列都在「可见列序列」空间里
         let frozen_cols = self.effective_frozen_cols();
+        let cursor_visual_col = self.visual_col_of(self.cursor.col).unwrap_or(0);
+        if cursor_visual_col < self.col_offset {
+            self.col_offset = cursor_visual_col.max(frozen_cols);
+        }
         let data_cols = self.data_viewport_cols_for(self.viewport_cols);
-        if self.cursor.col >= frozen_cols && self.cursor.col >= self.col_offset + data_cols {
-            self.col_offset = self.cursor.col + 1 - data_cols;
+        if cursor_visual_col >= frozen_cols && cursor_visual_col >= self.col_offset + data_cols {
+            self.col_offset = cursor_visual_col + 1 - data_cols;
         }
     }
 
@@ -918,11 +927,154 @@ impl App {
         self.ensure_cursor_visible();
     }
 
+    /// 可见列数量（隐藏/重排后）。
+    pub fn visible_col_count(&self) -> usize {
+        if self.view.col_order.is_empty() {
+            self.workbook
+                .sheet(self.sheet_index)
+                .map(|sheet| sheet.cols)
+                .unwrap_or(0)
+        } else {
+            self.view.col_order.len()
+        }
+    }
+
+    /// 可视列序号 -> 数据列（越界返回 None；无变换时恒等）。
+    pub fn data_col_at(&self, visual: usize) -> Option<usize> {
+        if self.view.col_order.is_empty() {
+            let cols = self.workbook.sheet(self.sheet_index)?.cols;
+            return (visual < cols).then_some(visual);
+        }
+        self.view.col_order.get(visual).copied()
+    }
+
+    /// 数据列 -> 可视列序号（无变换时恒等；被隐藏返回 None）。
+    pub fn visual_col_of(&self, data_col: usize) -> Option<usize> {
+        if self.view.col_order.is_empty() {
+            return Some(data_col);
+        }
+        self.view.col_order.iter().position(|col| *col == data_col)
+    }
+
+    /// 重建可见列序列：以当前顺序为基准，过滤掉隐藏列。
+    fn rebuild_col_order(&mut self) {
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            self.view.col_order.clear();
+            return;
+        };
+        let cols = sheet.cols;
+        let mut order: Vec<usize> = if self.view.col_order.is_empty() {
+            (0..cols).collect()
+        } else {
+            self.view
+                .col_order
+                .iter()
+                .copied()
+                .filter(|col| *col < cols)
+                .collect()
+        };
+        order.retain(|col| !self.view.hidden_cols.contains(col));
+        for col in 0..cols {
+            if !order.contains(&col) && !self.view.hidden_cols.contains(&col) {
+                order.push(col);
+            }
+        }
+        // 无变化时回到「恒等」表示，避免无谓的映射开销
+        let identity = order.len() == cols && order.iter().enumerate().all(|(i, col)| i == *col);
+        if identity {
+            self.view.col_order.clear();
+        } else {
+            self.view.col_order = order;
+        }
+    }
+
+    /// 隐藏当前列（视图态，不写回文件）。
+    pub fn hide_current_column(&mut self) -> Result<String, String> {
+        let visible = self.visible_col_count();
+        if visible <= 1 {
+            return Err(String::from("只剩一列可见，不能再隐藏"));
+        }
+        let col = self.cursor.col;
+        if self.visual_col_of(col).is_none() {
+            return Err(format!("{} 列已经隐藏", column_label(col)));
+        }
+        self.view.hidden_cols.insert(col);
+        self.rebuild_col_order();
+        // 光标落到最近的可见列
+        let visual = self.visual_col_of(col).unwrap_or(0);
+        let target_visual = visual.min(self.visible_col_count().saturating_sub(1));
+        if let Some(data_col) = self.data_col_at(target_visual) {
+            self.cursor.col = data_col;
+        }
+        self.col_offset = self
+            .col_offset
+            .min(self.visible_col_count().saturating_sub(1));
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(format!(
+            "已隐藏 {} 列（视图态；U 取消全部隐藏）",
+            column_label(col)
+        ))
+    }
+
+    /// 取消全部列隐藏。
+    pub fn show_all_columns(&mut self) -> String {
+        if self.view.hidden_cols.is_empty() {
+            return String::from("当前没有隐藏的列");
+        }
+        let count = self.view.hidden_cols.len();
+        self.view.hidden_cols.clear();
+        self.rebuild_col_order();
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        format!("已取消隐藏 {count} 列")
+    }
+
+    /// 左右移动当前列（视图态；`delta` 为可见序列中的偏移）。
+    pub fn move_current_column(&mut self, delta: isize) -> Result<String, String> {
+        let col = self.cursor.col;
+        let Some(from) = self.visual_col_of(col) else {
+            return Err(format!("{} 列已隐藏，无法移动", column_label(col)));
+        };
+        let total = self.visible_col_count();
+        if total <= 1 {
+            return Err(String::from("只有一列，无法移动"));
+        }
+        let to = (from as isize + delta).clamp(0, total as isize - 1) as usize;
+        if to == from {
+            return Err(String::from(if delta < 0 {
+                "已经在最左"
+            } else {
+                "已经在最右"
+            }));
+        }
+        if self.view.col_order.is_empty() {
+            self.view.col_order = (0..total).collect();
+        }
+        let moved = self.view.col_order.remove(from);
+        self.view.col_order.insert(to, moved);
+        // 重新按「恒等」判断归一化
+        let cols = self
+            .workbook
+            .sheet(self.sheet_index)
+            .map(|sheet| sheet.cols)
+            .unwrap_or(total);
+        let identity = self.view.col_order.len() == cols
+            && self.view.col_order.iter().enumerate().all(|(i, c)| i == *c);
+        if identity {
+            self.view.col_order.clear();
+        }
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(format!("{} 列已移到第 {} 位", column_label(col), to + 1))
+    }
+
     /// 清除排序/筛选（切表时调用；搜索高亮保留，便于跨表搜索）。
     pub fn reset_view_transforms(&mut self) {
-        if self.view_active() {
+        let had_columns = !self.view.hidden_cols.is_empty() || !self.view.col_order.is_empty();
+        if self.view_active() || had_columns {
             self.view.sort = None;
             self.view.filter = None;
+            self.view.hidden_cols.clear();
+            self.view.col_order.clear();
+            self.col_offset = 0;
             self.rebuild_view();
         }
     }

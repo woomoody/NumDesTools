@@ -31,20 +31,29 @@ pub fn view_to_tsv(app: &App) -> (String, usize, usize) {
         return (String::new(), 0, 0);
     };
     let rows = app.visible_row_count();
-    let cols = sheet.cols;
+    // 导出当前视图的列：隐藏的列不导出，顺序按可见列序列
+    let visible_cols = app.visible_col_count();
+    let columns: Vec<usize> = (0..visible_cols)
+        .map(|seq| app.data_col_at(seq).unwrap_or(seq))
+        .collect();
     let mut out = String::new();
     for visual in 0..rows {
         let data_row = app.data_row_at(visual);
-        for col in 0..cols {
-            if col > 0 {
+        for (position, col) in columns.iter().enumerate() {
+            if position > 0 {
                 out.push('\t');
             }
-            let value = sheet.get(CellAddress { row: data_row, col }).unwrap_or("");
+            let value = sheet
+                .get(CellAddress {
+                    row: data_row,
+                    col: *col,
+                })
+                .unwrap_or("");
             out.push_str(&sanitize(value));
         }
         out.push('\n');
     }
-    (out, rows, cols)
+    (out, rows, columns.len())
 }
 
 /// 默认导出路径：与源文件同目录，命名 `<原文件名>.view.tsv`。

@@ -111,13 +111,19 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
     let sheet = &app.workbook.sheets[app.sheet_index];
     let widths = effective_widths(app);
     let available_width = area.width.saturating_sub(ROW_HEADER_WIDTH + 2);
+    let visible_col_count = app.visible_col_count();
+    let visible_width_at = |seq: usize| -> u16 {
+        let data_col = app.data_col_at(seq).unwrap_or(seq);
+        widths.get(data_col).copied().unwrap_or(MIN_COL_WIDTH)
+    };
     let mut visible_cols = 0usize;
     let mut used_width = 0u16;
-    for width in widths.iter().skip(app.col_offset) {
-        if visible_cols > 0 && used_width + *width > available_width {
+    for seq in app.col_offset..visible_col_count {
+        let width = visible_width_at(seq);
+        if visible_cols > 0 && used_width + width > available_width {
             break;
         }
-        used_width += *width;
+        used_width += width;
         visible_cols += 1;
     }
     let visible_cols = visible_cols.max(1);
@@ -125,25 +131,27 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
     let frozen_rows = app.effective_frozen_rows_for(visible_rows);
     let frozen_cols = app.effective_frozen_cols_for(visible_cols);
 
+    // 可视列序号 -> 数据列（含冻结列与滚动偏移）
+    let data_col_for = |visual: usize| -> usize {
+        let seq = if visual < frozen_cols {
+            visual
+        } else {
+            app.col_offset + visual - frozen_cols
+        };
+        app.data_col_at(seq).unwrap_or(seq)
+    };
+
     let mut constraints = Vec::with_capacity(visible_cols + 1);
     constraints.push(Constraint::Length(ROW_HEADER_WIDTH));
     for index in 0..visible_cols {
-        let actual_col = if index < frozen_cols {
-            index
-        } else {
-            app.col_offset + index - frozen_cols
-        };
+        let actual_col = data_col_for(index);
         let width = widths.get(actual_col).copied().unwrap_or(MIN_COL_WIDTH);
         constraints.push(Constraint::Length(width));
     }
 
     let mut header = vec![Cell::from("#")];
     for i in 0..visible_cols {
-        let actual_col = if i < frozen_cols {
-            i
-        } else {
-            app.col_offset + i - frozen_cols
-        };
+        let actual_col = data_col_for(i);
         let style = if app.spotlight_enabled && app.cursor.col == actual_col {
             Style::default()
                 .fg(Color::Yellow)
@@ -187,11 +195,7 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         });
         let mut cells = vec![row_header];
         for col_idx in 0..visible_cols {
-            let actual_col = if col_idx < frozen_cols {
-                col_idx
-            } else {
-                app.col_offset + col_idx - frozen_cols
-            };
+            let actual_col = data_col_for(col_idx);
             let text = sheet
                 .cells
                 .get(actual_row)
@@ -233,18 +237,20 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
     frame.render_widget(table, area);
 
     let mut col_widths = [MIN_COL_WIDTH; 256];
-    for (index, width) in widths.iter().enumerate() {
-        if index >= col_widths.len() {
-            break;
-        }
-        col_widths[index] = *width;
+    let mut col_ids = [0usize; 256];
+    for visual in 0..visible_cols.min(256) {
+        let data_col = data_col_for(visual);
+        col_ids[visual] = data_col;
+        col_widths[visual] = widths.get(data_col).copied().unwrap_or(MIN_COL_WIDTH);
     }
+    // 未渲染到的列无需映射：col_at 只按可视序号查询已渲染的列
     GridGeometry {
         x: area.x,
         y: area.y,
         row_header_width: ROW_HEADER_WIDTH,
-        col_width: widths.get(app.col_offset).copied().unwrap_or(MIN_COL_WIDTH),
+        col_width: visible_width_at(app.col_offset),
         col_widths,
+        col_ids,
         row_height: 1,
         visible_rows,
         visible_cols,
@@ -440,7 +446,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | \\ clear view | Shift+F 分组 | + / - / 0 列宽 | Home/End 行首尾 | Ctrl+Home/End 表首尾 | F6/F7/F8/F9 | q quit | ? help"
+            "Enter edit | Ctrl+C/V | Ctrl+Z/Y | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | h/U 列隐藏 | < > 移列 | F10 工作表 | Shift+F 分组 | + - 0 列宽 | F6/F7/F8/F9 | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
@@ -477,6 +483,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F8: clear frozen rows and columns"),
         Line::from("F9: 自动检测表头行并冻结（本项目 # / 类型 / 中文名 四行表头约定）"),
         Line::from("Shift+F: 按当前列分组计数（结果作为只读临时表）| :group count|sum|min|max [值列] | :group close"),
+        Line::from("h/U/</>: 隐藏当前列 / 取消全部隐藏 / 左右移动列（视图态）| :colmove B -1"),
         Line::from("F10 或 :sheets: 工作表列表浮层（Enter 切换）| :sheet <序号|表名> 直接切表 | :sheet close 关闭临时表"),
         Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
@@ -906,6 +913,7 @@ mod tests {
             row_header_width: 6,
             col_width: 10,
             col_widths: [10; 256],
+            col_ids: std::array::from_fn(|i| i),
             row_height: 1,
             visible_rows: 10,
             visible_cols: 5,

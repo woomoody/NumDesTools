@@ -11,6 +11,8 @@ pub struct GridGeometry {
     pub row_header_width: u16,
     pub col_width: u16,
     pub col_widths: [u16; 256],
+    /// 可见列序列 -> 数据列（列隐藏/重排后的映射）
+    pub col_ids: [usize; 256],
     pub row_height: u16,
     pub visible_rows: usize,
     pub visible_cols: usize,
@@ -28,6 +30,18 @@ pub struct GridGeometry {
     pub picker_items_len: usize,
     pub picker_window_start: usize,
     pub picker_selected: usize,
+}
+
+impl GridGeometry {
+    /// 可视列序号 -> 实际数据列（考虑列隐藏/重排）。
+    pub fn col_at(&self, visual: usize) -> usize {
+        let seq = if visual < self.frozen_cols {
+            visual
+        } else {
+            self.col_offset + visual - self.frozen_cols
+        };
+        self.col_ids.get(seq).copied().unwrap_or(seq)
+    }
 }
 
 pub fn map_event(event: Event, mode: Mode, grid: GridGeometry) -> Option<AppAction> {
@@ -128,6 +142,11 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char(':') => Some(AppAction::CommandBegin),
             KeyCode::F(9) => Some(AppAction::ApplyHeaderFreeze),
             KeyCode::Char('F') => Some(AppAction::GroupCurrentColumn),
+            // T3.3 列隐藏 / 重排（视图态）
+            KeyCode::Char('h') => Some(AppAction::HideColumn),
+            KeyCode::Char('U') => Some(AppAction::ShowColumns),
+            KeyCode::Char('<') => Some(AppAction::MoveColumn { delta: -1 }),
+            KeyCode::Char('>') => Some(AppAction::MoveColumn { delta: 1 }),
             KeyCode::F(10) => Some(AppAction::BeginSheetPicker),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
@@ -259,11 +278,7 @@ fn column_edge_at(grid: &GridGeometry, x: u16, y: u16) -> Option<usize> {
     for visual in 0..grid.visible_cols {
         let width = grid.col_widths.get(visual).copied().unwrap_or(4);
         if x >= cursor_x && x < cursor_x.saturating_add(width) {
-            let actual = if visual < grid.frozen_cols {
-                visual
-            } else {
-                grid.col_offset + visual - grid.frozen_cols
-            };
+            let actual = grid.col_at(visual);
             // 仅当落在该列最右侧 1 格内才算边界
             return if x == cursor_x.saturating_add(width).saturating_sub(1) {
                 Some(actual)
@@ -318,7 +333,6 @@ fn map_click(col: u16, row: u16, grid: GridGeometry) -> Option<AppAction> {
     let visual_row = ((row - (grid.y + 1)) / grid.row_height) as usize;
     let relative = col - (grid.x + grid.row_header_width);
     let mut offset = 0u16;
-    let frozen_cols = grid.frozen_cols.min(grid.visible_cols);
     let mut col_index = 0usize;
     for width in grid.col_widths.iter().copied().take(grid.visible_cols) {
         if relative < offset + width {
@@ -335,11 +349,7 @@ fn map_click(col: u16, row: u16, grid: GridGeometry) -> Option<AppAction> {
     } else {
         grid.row_offset + visual_row - grid.frozen_rows
     };
-    let col_index = if col_index < frozen_cols {
-        col_index
-    } else {
-        grid.col_offset + col_index - frozen_cols
-    };
+    let col_index = grid.col_at(col_index);
     Some(AppAction::JumpTo(CellAddress {
         row: row_index,
         col: col_index,
