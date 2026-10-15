@@ -1,0 +1,55 @@
+use crate::app::{App, AppError};
+use crate::model::{CellChange, CellChangeBatch};
+
+pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
+    let sheet = app
+        .workbook
+        .sheet(app.sheet_index)
+        .ok_or(AppError::InvalidSheet(app.sheet_index))?;
+    app.edit_buffer = sheet
+        .get(app.cursor)
+        .map_or_else(String::new, str::to_owned);
+    app.edit_caret = app.edit_buffer.chars().count();
+    app.caret_visible = true;
+    app.mode = crate::app::Mode::Insert;
+    app.status = format!("Editing {}", app.cursor);
+    Ok(())
+}
+
+pub fn commit_edit(app: &mut App) -> Result<(), AppError> {
+    let sheet = app
+        .workbook
+        .sheet_mut(app.sheet_index)
+        .ok_or(AppError::InvalidSheet(app.sheet_index))?;
+
+    let previous = sheet
+        .get(app.cursor)
+        .map_or_else(String::new, str::to_owned);
+    let new_value = app.edit_buffer.clone();
+    if previous != new_value {
+        sheet.set(app.cursor, new_value.clone());
+        let change = CellChange {
+            sheet_index: app.sheet_index,
+            address: app.cursor,
+            before: previous.clone(),
+            value: new_value,
+        };
+        app.undo_stack.push(CellChangeBatch {
+            changes: vec![change.clone()],
+        });
+        app.redo_stack.clear();
+        app.refresh_change(app.cursor);
+        app.status = format!("Updated {}", app.cursor);
+    } else {
+        app.status = String::from("No changes");
+    }
+    app.edit_buffer.clear();
+    app.edit_caret = 0;
+    Ok(())
+}
+
+pub fn cancel_edit(app: &mut App) {
+    app.edit_buffer.clear();
+    app.edit_caret = 0;
+    app.status = String::from("Edit canceled");
+}

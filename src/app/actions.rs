@@ -1,0 +1,564 @@
+use crate::app::{App, AppAction, AppError, Mode};
+use crate::clipboard::{Clipboard, SystemClipboard};
+use crate::editor;
+use crate::model::{CellAddress, CellChange, CellChangeBatch};
+use std::path::PathBuf;
+
+pub fn apply_action(app: &mut App, action: AppAction) -> Result<(), AppError> {
+    let mut clipboard = if matches!(&action, AppAction::CopyCell | AppAction::PasteCell) {
+        ActionClipboard::System(SystemClipboard)
+    } else {
+        ActionClipboard::Noop
+    };
+    apply_action_with_clipboard(app, action, &mut clipboard)
+}
+
+pub fn apply_action_with_clipboard<C: Clipboard>(
+    app: &mut App,
+    action: AppAction,
+    clipboard: &mut C,
+) -> Result<(), AppError> {
+    match action {
+        AppAction::Move {
+            row_delta,
+            col_delta,
+        } if app.mode == Mode::Normal => move_cursor(app, row_delta, col_delta)?,
+        AppAction::JumpTo(addr) if app.mode == Mode::Normal => jump_to(app, addr)?,
+        AppAction::JumpToAddress(value) if app.mode == Mode::Normal => {
+            if let Some(address) = CellAddress::from_a1(value.trim()) {
+                jump_to(app, address)?;
+            }
+        }
+        AppAction::Page { row_delta } if app.mode == Mode::Normal => page_move(app, row_delta)?,
+        AppAction::HalfPage { row_delta } if app.mode == Mode::Normal => {
+            page_move_by(app, row_delta, true)?;
+        }
+        AppAction::FullPage { row_delta } if app.mode == Mode::Normal => {
+            page_move_by(app, row_delta, false)?;
+        }
+        AppAction::FirstRow if app.mode == Mode::Normal => jump_to_row(app, 0)?,
+        AppAction::LastRow if app.mode == Mode::Normal => {
+            let (rows, _) = app.current_sheet_rows_cols()?;
+            jump_to_row(app, rows - 1)?;
+        }
+        AppAction::BeginAddress if app.mode == Mode::Normal => {
+            app.mode = Mode::Address;
+            app.address_buffer.clear();
+            app.status = String::from("Address (A1):");
+        }
+        AppAction::AddressChar(c) if app.mode == Mode::Address => app.address_buffer.push(c),
+        AppAction::AddressBackspace if app.mode == Mode::Address => {
+            app.address_buffer.pop();
+        }
+        AppAction::AddressSubmit if app.mode == Mode::Address => {
+            let address = CellAddress::from_a1(app.address_buffer.trim());
+            app.mode = Mode::Normal;
+            app.address_buffer.clear();
+            if let Some(address) = address {
+                jump_to(app, address)?;
+            } else {
+                app.status = String::from("Invalid address (use A1)");
+            }
+        }
+        AppAction::AddressCancel if app.mode == Mode::Address => {
+            app.address_buffer.clear();
+            app.mode = Mode::Normal;
+        }
+        AppAction::SheetNext if app.mode == Mode::Normal => switch_sheet_next(app)?,
+        AppAction::SheetPrevious if app.mode == Mode::Normal => switch_sheet_previous(app)?,
+        AppAction::BeginEdit if app.mode == Mode::Normal => editor::begin_edit(app)?,
+        AppAction::EditChar(c) if app.mode == Mode::Insert => {
+            let mut chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let caret = app.edit_caret.min(chars.len());
+            chars.insert(caret, c);
+            app.edit_buffer = chars.into_iter().collect();
+            app.edit_caret = caret + 1;
+        }
+        AppAction::EditInsertText(text) if app.mode == Mode::Insert => {
+            let mut chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let caret = app.edit_caret.min(chars.len());
+            let text_len = text.chars().count();
+            for (i, c) in text.chars().enumerate() {
+                chars.insert(caret + i, c);
+            }
+            app.edit_buffer = chars.into_iter().collect();
+            app.edit_caret = caret + text_len;
+        }
+        AppAction::EditLeft if app.mode == Mode::Insert => {
+            app.edit_caret = app.edit_caret.saturating_sub(1);
+        }
+        AppAction::EditRight if app.mode == Mode::Insert => {
+            app.edit_caret = (app.edit_caret + 1).min(app.edit_buffer.chars().count());
+        }
+        AppAction::Backspace if app.mode == Mode::Insert => {
+            let mut chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let caret = app.edit_caret.min(chars.len());
+            if caret > 0 {
+                chars.remove(caret - 1);
+                app.edit_caret = caret - 1;
+                app.edit_buffer = chars.into_iter().collect();
+            }
+        }
+        AppAction::Delete if app.mode == Mode::Insert => {
+            let mut chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let caret = app.edit_caret.min(chars.len());
+            if caret < chars.len() {
+                chars.remove(caret);
+                app.edit_buffer = chars.into_iter().collect();
+            }
+        }
+        AppAction::CommitEdit if app.mode == Mode::Insert => {
+            editor::commit_edit(app)?;
+            app.mode = Mode::Normal;
+        }
+        AppAction::CancelEdit if app.mode == Mode::Insert => {
+            editor::cancel_edit(app);
+            app.mode = Mode::Normal;
+        }
+        AppAction::Save if app.mode == Mode::Normal || app.mode == Mode::QuitConfirm => {
+            app.save_requested = true;
+        }
+        AppAction::BeginOpenPicker if app.mode == Mode::Normal => begin_open_picker(app),
+        AppAction::PickerChar(c) if app.mode == Mode::OpenPicker => {
+            app.open_picker_query.push(c);
+            reset_picker_selection(app);
+        }
+        AppAction::PickerBackspace if app.mode == Mode::OpenPicker => {
+            app.open_picker_query.pop();
+            reset_picker_selection(app);
+        }
+        AppAction::PickerMove(delta) if app.mode == Mode::OpenPicker => {
+            move_picker_selection(app, delta)
+        }
+        AppAction::PickerSubmit if app.mode == Mode::OpenPicker => submit_open_picker(app),
+        AppAction::PickerCancel if app.mode == Mode::OpenPicker => cancel_open_picker(app),
+        AppAction::OpenPath if app.mode == Mode::Normal => begin_open_path(app),
+        AppAction::OpenPathChar(c) if app.mode == Mode::OpenPath => app.open_path_buffer.push(c),
+        AppAction::OpenPathBackspace if app.mode == Mode::OpenPath => {
+            app.open_path_buffer.pop();
+        }
+        AppAction::OpenPathCancel if app.mode == Mode::OpenPath => cancel_open_path(app),
+        AppAction::OpenPathSubmit if app.mode == Mode::OpenPath => submit_open_path(app),
+        AppAction::ConfirmOpen(false) if app.mode == Mode::OpenConfirm => cancel_open_confirm(app),
+        AppAction::ConfirmOpen(true) if app.mode == Mode::OpenConfirm => confirm_open_discard(app),
+        AppAction::ConfirmOpenSave if app.mode == Mode::OpenConfirm => confirm_open_save(app),
+        AppAction::Quit if app.mode == Mode::Normal => request_quit(app),
+        AppAction::ConfirmQuit(true) if app.mode == Mode::QuitConfirm => {
+            app.quit_requested = true;
+        }
+        AppAction::ConfirmQuit(false) if app.mode == Mode::QuitConfirm => {
+            app.mode = Mode::Normal;
+            app.status = String::from("Quit canceled");
+        }
+        AppAction::ConfirmQuitSave if app.mode == Mode::QuitConfirm => {
+            app.save_requested = true;
+            app.quit_after_save = true;
+        }
+        AppAction::ToggleHelp if app.mode == Mode::Help => {
+            app.mode = Mode::Normal;
+        }
+        AppAction::ToggleHelp if app.mode == Mode::Normal => {
+            app.mode = Mode::Help;
+        }
+        AppAction::ToggleSpotlight if app.mode == Mode::Normal => {
+            app.spotlight_enabled = !app.spotlight_enabled;
+            app.status = if app.spotlight_enabled {
+                String::from("Spotlight on")
+            } else {
+                String::from("Spotlight off")
+            };
+            app.save_settings();
+        }
+        AppAction::ToggleFreeze if app.mode == Mode::Normal => {
+            if app.freeze_enabled {
+                app.frozen_rows = app.cursor.row + 1;
+                app.frozen_cols = app.cursor.col + 1;
+            } else {
+                app.freeze_enabled = true;
+                app.frozen_rows = app.cursor.row + 1;
+                app.frozen_cols = app.cursor.col + 1;
+            }
+            app.set_viewport(app.viewport_rows, app.viewport_cols);
+            app.status = format!("Frozen rows {} cols {}", app.frozen_rows, app.frozen_cols);
+            app.save_settings();
+        }
+        AppAction::ClearFreeze if app.mode == Mode::Normal => {
+            app.freeze_enabled = false;
+            app.frozen_rows = 0;
+            app.frozen_cols = 0;
+            app.set_viewport(app.viewport_rows, app.viewport_cols);
+            app.status = String::from("Freeze cleared");
+            app.save_settings();
+        }
+        AppAction::SearchBegin if app.mode == Mode::Normal => {
+            app.mode = Mode::Search;
+            app.search_buffer.clear();
+            app.search_match_index = None;
+            app.caret_visible = true;
+            app.status = String::from("Search (Enter cycles, Esc cancel):");
+        }
+        AppAction::SearchChar(c) if app.mode == Mode::Search => {
+            app.search_buffer.push(c);
+            app.caret_visible = true;
+            let matches = app.search_matches();
+            if matches.is_empty() {
+                app.search_match_index = None;
+                app.status = String::from("Search: no match");
+            } else {
+                app.search_match_index = Some(0);
+                app.status = format!("Search: {} match(es)", matches.len());
+            }
+        }
+        AppAction::SearchBackspace if app.mode == Mode::Search => {
+            app.search_buffer.pop();
+            app.caret_visible = true;
+            let matches = app.search_matches();
+            if app.search_buffer.is_empty() {
+                app.search_match_index = None;
+                app.status = String::from("Search (Enter cycles, Esc cancel):");
+            } else if matches.is_empty() {
+                app.search_match_index = None;
+                app.status = String::from("Search: no match");
+            } else {
+                app.search_match_index = Some(0);
+                app.status = format!("Search: {} match(es)", matches.len());
+            }
+        }
+        AppAction::SearchSubmit if app.mode == Mode::Search => {
+            let matches = app.search_matches();
+            if matches.is_empty() {
+                // Stay in search mode, no match
+            } else {
+                let current = app.search_match_index.unwrap_or(0);
+                let addr = matches[current];
+                let prev_cursor = app.cursor;
+                app.cursor = addr;
+                if app.cursor != prev_cursor {
+                    app.start_jump_animation(prev_cursor);
+                }
+                app.set_viewport(app.viewport_rows, app.viewport_cols);
+                let next = if current + 1 < matches.len() {
+                    current + 1
+                } else {
+                    0
+                };
+                app.search_match_index = Some(next);
+                app.status = format!(
+                    "Search: match {}/{} at {}",
+                    current + 1,
+                    matches.len(),
+                    addr.to_a1()
+                );
+            }
+        }
+        AppAction::SearchCancel if app.mode == Mode::Search => {
+            app.search_buffer.clear();
+            app.search_match_index = None;
+            app.mode = Mode::Normal;
+            app.caret_visible = false;
+            app.status = String::from("Search canceled");
+        }
+        AppAction::Undo if app.mode == Mode::Normal => app.undo()?,
+        AppAction::Redo if app.mode == Mode::Normal => app.redo()?,
+        AppAction::CopyCell if app.mode == Mode::Normal => {
+            let addr = app.cursor;
+            let value = app
+                .workbook
+                .sheet(app.sheet_index)
+                .ok_or(AppError::InvalidSheet(app.sheet_index))?
+                .get(addr)
+                .map_or("", str::as_ref);
+            if let Err(e) = clipboard.set_text(value) {
+                app.status = format!("Copy failed: {e}");
+            } else {
+                app.status = format!("Copied {} ({} chars)", addr.to_a1(), value.len());
+            }
+        }
+        AppAction::PasteCell if app.mode == Mode::Normal => {
+            let value = match clipboard.get_text() {
+                Ok(value) => value,
+                Err(error) => {
+                    app.status = format!("Key Ctrl+V | Paste failed: clipboard read error: {error}");
+                    return Ok(());
+                }
+            };
+            if let Err(error) = paste_tsv(app, &value, "Key Ctrl+V") {
+                app.status = format!(
+                    "Key Ctrl+V | clipboard {} bytes | Paste failed: {error}",
+                    value.len()
+                );
+            }
+        }
+        AppAction::Paste { text } if app.mode == Mode::Normal => {
+            if let Err(error) = paste_tsv(app, &text, "Event::Paste") {
+                app.status = format!(
+                    "Event::Paste | clipboard {} bytes | Paste failed: {error}",
+                    text.len()
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn paste_tsv(app: &mut App, text: &str, source: &str) -> Result<(), AppError> {
+    let values = crate::clipboard::parse_tsv(text);
+    let Some(sheet) = app.workbook.sheet(app.sheet_index) else {
+        return Err(AppError::InvalidSheet(app.sheet_index));
+    };
+    let height = values.len();
+    let width = values.iter().map(Vec::len).max().unwrap_or(0);
+    if app.cursor.row + height > sheet.rows || app.cursor.col + width > sheet.cols {
+        return Err(AppError::PasteOutOfBounds);
+    }
+    let mut changes = Vec::new();
+    for (row_offset, row) in values.iter().enumerate() {
+        for (col_offset, value) in row.iter().enumerate() {
+            let address = CellAddress {
+                row: app.cursor.row + row_offset,
+                col: app.cursor.col + col_offset,
+            };
+            let before = sheet.get(address).map_or_else(String::new, str::to_owned);
+            if before != *value {
+                changes.push(CellChange {
+                    sheet_index: app.sheet_index,
+                    address,
+                    before,
+                    value: value.clone(),
+                });
+            }
+        }
+    }
+    if changes.is_empty() {
+        app.status = format!("{source} | clipboard {} bytes | grid {height}x{width} | No changes", text.len());
+        return Ok(());
+    }
+    for change in &changes {
+        app.workbook
+            .sheet_mut(change.sheet_index)
+            .ok_or(AppError::InvalidSheet(change.sheet_index))?
+            .set(change.address, change.value.clone());
+        app.refresh_change_at(change.sheet_index, change.address);
+    }
+    app.undo_stack.push(CellChangeBatch { changes });
+    app.redo_stack.clear();
+    app.status = format!(
+        "{source} | clipboard {} bytes | grid {height}x{width} | Pasted at {}",
+        text.len(),
+        app.cursor.to_a1()
+    );
+    Ok(())
+}
+
+enum ActionClipboard {
+    System(SystemClipboard),
+    Noop,
+}
+
+impl Clipboard for ActionClipboard {
+    fn set_text(&mut self, text: &str) -> Result<(), crate::clipboard::ClipboardError> {
+        match self {
+            Self::System(clipboard) => clipboard.set_text(text),
+            Self::Noop => Ok(()),
+        }
+    }
+
+    fn get_text(&mut self) -> Result<String, crate::clipboard::ClipboardError> {
+        match self {
+            Self::System(clipboard) => clipboard.get_text(),
+            Self::Noop => Ok(String::new()),
+        }
+    }
+}
+
+fn move_cursor(app: &mut App, row_delta: isize, col_delta: isize) -> Result<(), AppError> {
+    let (rows, cols) = app.current_sheet_rows_cols()?;
+    let row = app
+        .cursor
+        .row
+        .saturating_add_signed(row_delta)
+        .min(rows - 1);
+    let col = app
+        .cursor
+        .col
+        .saturating_add_signed(col_delta)
+        .min(cols - 1);
+    app.cursor = CellAddress { row, col };
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    Ok(())
+}
+
+fn jump_to(app: &mut App, addr: CellAddress) -> Result<(), AppError> {
+    let (rows, cols) = app.current_sheet_rows_cols()?;
+    let previous = app.cursor;
+    app.cursor = CellAddress {
+        row: addr.row.min(rows - 1),
+        col: addr.col.min(cols - 1),
+    };
+    if app.cursor != previous {
+        app.start_jump_animation(previous);
+    }
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    Ok(())
+}
+
+fn page_move(app: &mut App, row_delta: isize) -> Result<(), AppError> {
+    page_move_by(app, row_delta, false)
+}
+
+fn page_move_by(app: &mut App, row_delta: isize, half: bool) -> Result<(), AppError> {
+    let (rows, _) = app.current_sheet_rows_cols()?;
+    let mut page = if app.frozen_rows > 0 {
+        (app.viewport_rows.saturating_sub(app.frozen_rows)).max(1) as isize
+    } else {
+        app.viewport_rows.max(1) as isize
+    };
+    if half {
+        page = ((page + 1) / 2).max(1);
+    }
+    let step = row_delta.signum() * if half { (page + 1) / 2 } else { page };
+    let previous = app.cursor;
+    app.cursor.row = app.cursor.row.saturating_add_signed(step).min(rows - 1);
+    if app.cursor != previous {
+        app.start_jump_animation(previous);
+    }
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    Ok(())
+}
+
+fn jump_to_row(app: &mut App, row: usize) -> Result<(), AppError> {
+    let previous = app.cursor;
+    app.cursor.row = row;
+    if app.cursor != previous {
+        app.start_jump_animation(previous);
+    }
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    Ok(())
+}
+
+fn switch_sheet_next(app: &mut App) -> Result<(), AppError> {
+    app.sheet_index = (app.sheet_index + 1) % app.workbook.sheets.len();
+    clamp_cursor_to_sheet(app)?;
+    Ok(())
+}
+
+fn switch_sheet_previous(app: &mut App) -> Result<(), AppError> {
+    app.sheet_index = (app.sheet_index + app.workbook.sheets.len() - 1) % app.workbook.sheets.len();
+    clamp_cursor_to_sheet(app)?;
+    Ok(())
+}
+
+fn clamp_cursor_to_sheet(app: &mut App) -> Result<(), AppError> {
+    let (rows, cols) = app.current_sheet_rows_cols()?;
+    app.cursor.row = app.cursor.row.min(rows - 1);
+    app.cursor.col = app.cursor.col.min(cols - 1);
+    app.row_offset = app.row_offset.min(rows.saturating_sub(1));
+    app.col_offset = app.col_offset.min(cols.saturating_sub(1));
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    Ok(())
+}
+
+fn begin_open_path(app: &mut App) {
+    app.mode = Mode::OpenPath;
+    app.open_path_buffer.clear();
+    app.status = String::from("Open file path:");
+}
+
+fn begin_open_picker(app: &mut App) {
+    app.open_picker_requested = true;
+    app.status = String::from("Scanning workbooks...");
+}
+
+fn cancel_open_picker(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.open_picker_query.clear();
+    app.open_picker_selected = 0;
+    app.status = String::from("Open canceled");
+}
+
+fn submit_open_picker(app: &mut App) {
+    let selected = {
+        let filtered = app.filtered_candidates();
+        filtered.get(app.open_picker_selected).cloned().cloned()
+    };
+    let Some(candidate) = selected else {
+        app.status = String::from("No workbook matched query");
+        return;
+    };
+    request_open_path(app, candidate.absolute_path);
+}
+
+fn request_open_path(app: &mut App, open_path: PathBuf) {
+    if app.dirty {
+        app.mode = Mode::OpenConfirm;
+        app.open_confirm_path = Some(open_path);
+        app.status = String::from("Dirty: s save+open, y discard+open, n cancel");
+        return;
+    }
+    app.mode = Mode::Normal;
+    app.open_requested = Some(open_path);
+    app.status = String::from("Opening workbook...");
+}
+
+fn move_picker_selection(app: &mut App, delta: isize) {
+    let count = app.filtered_candidates().len();
+    if count == 0 {
+        app.open_picker_selected = 0;
+        return;
+    }
+    let max_index = count - 1;
+    app.open_picker_selected = app
+        .open_picker_selected
+        .saturating_add_signed(delta)
+        .min(max_index);
+}
+
+fn reset_picker_selection(app: &mut App) {
+    app.open_picker_selected = 0;
+}
+
+fn cancel_open_path(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.open_path_buffer.clear();
+    app.status = String::from("Open canceled");
+}
+
+fn submit_open_path(app: &mut App) {
+    let open_path = PathBuf::from(app.open_path_buffer.trim());
+    app.open_path_buffer.clear();
+    if open_path.as_os_str().is_empty() {
+        app.mode = Mode::Normal;
+        app.status = String::from("Open canceled");
+        return;
+    }
+    request_open_path(app, open_path);
+}
+
+fn cancel_open_confirm(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.open_confirm_path = None;
+    app.status = String::from("Open canceled");
+}
+
+fn confirm_open_discard(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.clear_dirty_and_changes();
+    app.open_requested = app.open_confirm_path.take();
+    app.status = String::from("Opening workbook...");
+}
+
+fn confirm_open_save(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.save_requested = true;
+    app.open_after_save = app.open_confirm_path.take();
+}
+
+fn request_quit(app: &mut App) {
+    if app.dirty {
+        app.mode = Mode::QuitConfirm;
+        app.status = String::from("Dirty: s save+quit, y discard, n cancel");
+        return;
+    }
+    app.quit_requested = true;
+}

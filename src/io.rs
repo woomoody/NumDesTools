@@ -1,0 +1,287 @@
+use crate::io::io_xml::{parse_sheet_paths, parse_sheet_view, patch_sheet_xml};
+use crate::model::{CellChange, SheetModel, WorkbookModel};
+use calamine::{open_workbook, Data, Reader, Xlsx};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use zip::{ZipArchive, ZipWriter};
+
+pub mod io_xml;
+
+#[derive(Debug, Error)]
+pub enum XlsxError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("zip error: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("xml parse error: {0}")]
+    Xml(#[from] xmltree::ParseError),
+    #[error("xml write error: {0}")]
+    XmlWrite(#[from] xmltree::Error),
+    #[error("calamine error: {0}")]
+    Calamine(#[from] calamine::Error),
+    #[error("calamine xlsx error: {0}")]
+    CalamineXlsx(#[from] calamine::XlsxError),
+    #[error("missing workbook.xml")]
+    MissingWorkbook,
+    #[error("missing workbook rels")]
+    MissingWorkbookRels,
+    #[error("unknown sheet index: {0}")]
+    UnknownSheetIndex(usize),
+    #[error("missing worksheet xml for sheet {0}")]
+    MissingWorksheetXml(String),
+    #[error("replacement failed; temporary file retained at {tmp}")]
+    ReplaceFailed {
+        tmp: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("replacement failed; original backed up at {backup}; manual restore required")]
+    ReplaceCritical {
+        backup: PathBuf,
+        tmp: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cell {0} has a formula; editing formula cells is not supported")]
+    FormulaCellEdit(String),
+    #[error("cell {0} was not found in worksheet XML")]
+    MissingCell(String),
+    #[error("malformed worksheet XML near {0}")]
+    MalformedWorksheet(String),
+}
+
+pub fn load_workbook(path: &Path) -> Result<WorkbookModel, XlsxError> {
+    let mut workbook: Xlsx<_> = open_workbook(path)?;
+    let source_bytes = fs::read(path)?;
+    let sheet_paths = read_sheet_paths(&source_bytes)?;
+    let mut archive = ZipArchive::new(Cursor::new(source_bytes))?;
+    let mut view_states = HashMap::new();
+    for (name, sheet_path) in &sheet_paths {
+        let xml = read_entry_bytes(&mut archive, sheet_path)?;
+        view_states.insert(name.clone(), parse_sheet_view(&xml)?);
+    }
+    let mut sheets = Vec::new();
+    let mut active_sheet_index = 0;
+    for name in workbook.sheet_names().to_vec() {
+        let range = workbook.worksheet_range(&name)?;
+        let rows = range.height().max(1);
+        let cols = range.width().max(1);
+        let mut cells = vec![vec![String::new(); cols]; rows];
+        for (r, row) in range.rows().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                cells[r][c] = data_to_display(cell);
+            }
+        }
+        let (active_cell, top_left_cell, tab_selected) = view_states
+            .get(&name)
+            .copied()
+            .unwrap_or((None, None, false));
+        if tab_selected {
+            active_sheet_index = sheets.len();
+        }
+        sheets.push(SheetModel {
+            name,
+            rows,
+            cols,
+            cells,
+            active_cell,
+            top_left_cell,
+        });
+    }
+    Ok(WorkbookModel {
+        sheets,
+        active_sheet_index,
+    })
+}
+
+pub fn save_workbook(
+    path: &Path,
+    model: &WorkbookModel,
+    changes: &[CellChange],
+) -> Result<(), XlsxError> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let source_bytes = fs::read(path)?;
+    let sheet_paths = read_sheet_paths(&source_bytes)?;
+    let rewritten = build_rewritten_entries(model, changes, &source_bytes, &sheet_paths)?;
+    write_atomic(path, &source_bytes, &rewritten)
+}
+
+fn read_sheet_paths(source_bytes: &[u8]) -> Result<Vec<(String, String)>, XlsxError> {
+    let mut archive = ZipArchive::new(Cursor::new(source_bytes.to_vec()))?;
+    let workbook_xml =
+        read_entry_bytes_or(&mut archive, "xl/workbook.xml", XlsxError::MissingWorkbook)?;
+    let rels_xml = read_entry_bytes_or(
+        &mut archive,
+        "xl/_rels/workbook.xml.rels",
+        XlsxError::MissingWorkbookRels,
+    )?;
+    parse_sheet_paths(&workbook_xml, &rels_xml)
+}
+
+fn build_rewritten_entries(
+    model: &WorkbookModel,
+    changes: &[CellChange],
+    source_bytes: &[u8],
+    sheet_paths: &[(String, String)],
+) -> Result<HashMap<String, Vec<u8>>, XlsxError> {
+    let mut archive = ZipArchive::new(Cursor::new(source_bytes.to_vec()))?;
+    let mut rewritten = HashMap::new();
+    for (sheet_index, edits) in group_changes(changes) {
+        let sheet = model
+            .sheets
+            .get(sheet_index)
+            .ok_or(XlsxError::UnknownSheetIndex(sheet_index))?;
+        let path_name = sheet_paths
+            .iter()
+            .find(|(name, _)| name == &sheet.name)
+            .map(|(_, p)| p.clone())
+            .ok_or_else(|| XlsxError::MissingWorksheetXml(sheet.name.clone()))?;
+        let source_xml = read_entry_bytes(&mut archive, &path_name)?;
+        rewritten.insert(path_name, patch_sheet_xml(&source_xml, edits)?);
+    }
+    Ok(rewritten)
+}
+
+fn write_atomic(
+    path: &Path,
+    source_bytes: &[u8],
+    rewritten: &HashMap<String, Vec<u8>>,
+) -> Result<(), XlsxError> {
+    let tmp_path = build_tmp_path(path);
+    let file = fs::File::create(&tmp_path)?;
+    let mut writer = ZipWriter::new(file);
+    let mut archive = ZipArchive::new(Cursor::new(source_bytes.to_vec()))?;
+    for index in 0..archive.len() {
+        let file = archive.by_index(index)?;
+        let name = file.name().to_string();
+        match rewritten.get(&name) {
+            Some(data) => {
+                let method = file.compression();
+                drop(file);
+                let options = zip::write::SimpleFileOptions::default().compression_method(method);
+                writer.start_file(name, options)?;
+                writer.write_all(data)?;
+            }
+            None => {
+                writer.raw_copy_file(file)?;
+            }
+        }
+    }
+    let mut out = writer.finish()?;
+    out.flush()?;
+    drop(out);
+
+    // Safe atomic replacement: rename original → backup, then rename tmp → original.
+    // On Windows, fs::rename fails when the target exists, so we must move the
+    // original out of the way first. If anything fails, restore the backup.
+    let backup_path = build_backup_path(path);
+    fs::rename(path, &backup_path).map_err(|source| {
+        let _ = fs::remove_file(&tmp_path);
+        XlsxError::ReplaceFailed {
+            tmp: tmp_path.clone(),
+            source,
+        }
+    })?;
+
+    if let Err(source) = fs::rename(&tmp_path, path) {
+        // Restore the original from backup. If restoration also fails, the
+        // file is in a critical state with backup + tmp both available.
+        if let Err(restore_err) = fs::rename(&backup_path, path) {
+            return Err(XlsxError::ReplaceCritical {
+                backup: backup_path,
+                tmp: tmp_path,
+                source: restore_err,
+            });
+        }
+        return Err(XlsxError::ReplaceFailed {
+            tmp: tmp_path,
+            source,
+        });
+    }
+
+    // Success — remove the backup.
+    let _ = fs::remove_file(&backup_path);
+    Ok(())
+}
+
+fn data_to_display(data: &Data) -> String {
+    match data {
+        Data::Empty => String::new(),
+        Data::String(value) => value.clone(),
+        Data::Float(value) => {
+            if value.fract() == 0.0 {
+                (*value as i64).to_string()
+            } else {
+                value.to_string()
+            }
+        }
+        Data::Int(value) => value.to_string(),
+        Data::Bool(value) => value.to_string(),
+        Data::DateTime(value) => value.to_string(),
+        Data::DateTimeIso(value) => value.clone(),
+        Data::DurationIso(value) => value.clone(),
+        Data::Error(value) => format!("#ERR:{value:?}"),
+    }
+}
+
+fn read_entry_bytes<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<Vec<u8>, XlsxError> {
+    let mut file = archive.by_name(name)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_entry_bytes_or<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    not_found: XlsxError,
+) -> Result<Vec<u8>, XlsxError> {
+    match archive.by_name(name) {
+        Ok(mut file) => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
+        Err(zip::result::ZipError::FileNotFound) => Err(not_found),
+        Err(err) => Err(XlsxError::Zip(err)),
+    }
+}
+
+fn group_changes(changes: &[CellChange]) -> Vec<(usize, Vec<&CellChange>)> {
+    let mut out: Vec<(usize, Vec<&CellChange>)> = Vec::new();
+    for change in changes {
+        if let Some((_, list)) = out
+            .iter_mut()
+            .find(|(sheet, _)| *sheet == change.sheet_index)
+        {
+            list.push(change);
+        } else {
+            out.push((change.sheet_index, vec![change]));
+        }
+    }
+    out
+}
+
+fn build_tmp_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("workbook");
+    parent.join(format!("{stem}.xlsx.tui.tmp"))
+}
+
+fn build_backup_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("workbook");
+    parent.join(format!("{stem}.xlsx.tui.bak"))
+}

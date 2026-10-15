@@ -1,0 +1,111 @@
+use std::path::PathBuf;
+
+use lazyxlsx::app::App;
+use lazyxlsx::dump::{render_dump, DumpOptions};
+use lazyxlsx::file_picker::scan_xlsx_files;
+use lazyxlsx::io::load_workbook;
+use lazyxlsx::model::{SheetModel, WorkbookModel};
+use lazyxlsx::tui;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+enum MainError {
+    #[error(
+        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx"
+    )]
+    Usage,
+    #[error("--dump requires exactly one path argument")]
+    DumpUsage,
+    #[error("--skip-rows requires a non-negative integer value")]
+    DumpSkipRowsUsage,
+    #[error("cwd lookup failed: {0}")]
+    Cwd(#[from] std::io::Error),
+    #[error("io layer failed: {0}")]
+    Io(#[from] lazyxlsx::io::XlsxError),
+    #[error("app init failed: {0}")]
+    App(#[from] lazyxlsx::app::AppError),
+    #[error("tui failed: {0}")]
+    Tui(#[from] lazyxlsx::tui::TuiError),
+}
+
+fn main() -> Result<(), MainError> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [] => {
+            let cwd = std::env::current_dir()?;
+            let mut app = App::new(placeholder_workbook())?;
+            match scan_xlsx_files(&cwd) {
+                Ok(candidates) => {
+                    app.begin_open_picker(&cwd, candidates);
+                    if app.open_picker_candidates.is_empty() {
+                        app.status = String::from("No .xlsx files found in current directory");
+                    }
+                }
+                Err(err) => {
+                    app.begin_open_picker(&cwd, vec![]);
+                    app.status = format!("Scan failed: {err}");
+                }
+            }
+            let fallback_path = cwd.join("lazyxlsx-placeholder.xlsx");
+            tui::run(&fallback_path, &mut app)?;
+        }
+        [flag, path] if flag == "--dump" => {
+            let workbook_path = PathBuf::from(path);
+            let workbook = load_workbook(&workbook_path)?;
+            print!(
+                "{}",
+                render_dump(&workbook_path, &workbook, DumpOptions::default())
+            );
+        }
+        [dump_flag, skip_flag, skip, path]
+            if dump_flag == "--dump" && skip_flag == "--skip-rows" =>
+        {
+            let row_skip = skip
+                .parse::<usize>()
+                .map_err(|_| MainError::DumpSkipRowsUsage)?;
+            let workbook_path = PathBuf::from(path);
+            let workbook = load_workbook(&workbook_path)?;
+            print!(
+                "{}",
+                render_dump(&workbook_path, &workbook, DumpOptions { row_skip })
+            );
+        }
+        [skip_flag, skip, dump_flag, path]
+            if skip_flag == "--skip-rows" && dump_flag == "--dump" =>
+        {
+            let row_skip = skip
+                .parse::<usize>()
+                .map_err(|_| MainError::DumpSkipRowsUsage)?;
+            let workbook_path = PathBuf::from(path);
+            let workbook = load_workbook(&workbook_path)?;
+            print!(
+                "{}",
+                render_dump(&workbook_path, &workbook, DumpOptions { row_skip })
+            );
+        }
+        [flag] if flag == "--dump" => return Err(MainError::DumpUsage),
+        [single_path] => {
+            let workbook_path = PathBuf::from(single_path);
+            let workbook = load_workbook(&workbook_path)?;
+            let mut app = App::new(workbook)?;
+            app.set_workbook_path(&workbook_path);
+            tui::run(&workbook_path, &mut app)?;
+        }
+        _ => return Err(MainError::Usage),
+    }
+    Ok(())
+}
+
+fn placeholder_workbook() -> WorkbookModel {
+    WorkbookModel {
+        sheets: vec![SheetModel {
+            name: String::from("Open a workbook"),
+            rows: 1,
+            cols: 1,
+            cells: vec![vec![String::new()]],
+            active_cell: None,
+            top_left_cell: None,
+        }],
+        active_sheet_index: 0,
+    }
+}

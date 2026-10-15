@@ -1,0 +1,246 @@
+use crate::app::{AppAction, Mode};
+use crate::model::CellAddress;
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct GridGeometry {
+    pub x: u16,
+    pub y: u16,
+    pub row_header_width: u16,
+    pub col_width: u16,
+    pub col_widths: [u16; 256],
+    pub row_height: u16,
+    pub visible_rows: usize,
+    pub visible_cols: usize,
+    pub frozen_rows: usize,
+    pub frozen_cols: usize,
+    pub row_offset: usize,
+    pub col_offset: usize,
+    pub picker_active: bool,
+    pub picker_x: u16,
+    pub picker_y: u16,
+    pub picker_width: u16,
+    pub picker_height: u16,
+    pub picker_list_y: u16,
+    pub picker_visible_rows: usize,
+    pub picker_items_len: usize,
+    pub picker_window_start: usize,
+    pub picker_selected: usize,
+}
+
+pub fn map_event(event: Event, mode: Mode, grid: GridGeometry) -> Option<AppAction> {
+    match event {
+        Event::Key(key) => map_key(key, mode),
+        Event::Mouse(mouse) => map_mouse(mouse, mode, grid),
+        Event::Paste(text) => map_paste(text, mode),
+        _ => None,
+    }
+}
+
+fn map_paste(text: String, mode: Mode) -> Option<AppAction> {
+    match mode {
+        Mode::Normal => Some(AppAction::Paste { text }),
+        Mode::Insert => Some(AppAction::EditInsertText(text)),
+        _ => None,
+    }
+}
+
+fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('s') => Some(AppAction::Save),
+            KeyCode::Char('o') if mode == Mode::Normal => Some(AppAction::BeginOpenPicker),
+            KeyCode::Char('d') if mode == Mode::Normal => {
+                Some(AppAction::FullPage { row_delta: 1 })
+            }
+            KeyCode::Char('u') if mode == Mode::Normal => {
+                Some(AppAction::FullPage { row_delta: -1 })
+            }
+            KeyCode::Char('f') if mode == Mode::Normal => Some(AppAction::SearchBegin),
+            KeyCode::Char('g') if mode == Mode::Normal => Some(AppAction::BeginAddress),
+            KeyCode::Char('z') if mode == Mode::Normal => Some(AppAction::Undo),
+            KeyCode::Char('y') if mode == Mode::Normal => Some(AppAction::Redo),
+            KeyCode::Char('c') if mode == Mode::Normal => Some(AppAction::CopyCell),
+            KeyCode::Char('v') if mode == Mode::Normal => Some(AppAction::PasteCell),
+            _ => None,
+        };
+    }
+    match mode {
+        Mode::Normal => match key.code {
+            KeyCode::Up => Some(AppAction::Move {
+                row_delta: -1,
+                col_delta: 0,
+            }),
+            KeyCode::Down => Some(AppAction::Move {
+                row_delta: 1,
+                col_delta: 0,
+            }),
+            KeyCode::Left => Some(AppAction::Move {
+                row_delta: 0,
+                col_delta: -1,
+            }),
+            KeyCode::Right => Some(AppAction::Move {
+                row_delta: 0,
+                col_delta: 1,
+            }),
+            KeyCode::PageUp => Some(AppAction::Page { row_delta: -1 }),
+            KeyCode::PageDown => Some(AppAction::Page { row_delta: 1 }),
+            KeyCode::Tab => Some(AppAction::SheetNext),
+            KeyCode::BackTab => Some(AppAction::SheetPrevious),
+            KeyCode::Enter => Some(AppAction::BeginEdit),
+            KeyCode::Esc | KeyCode::Char('q') => Some(AppAction::Quit),
+            KeyCode::Char('?') => Some(AppAction::ToggleHelp),
+            KeyCode::F(6) => Some(AppAction::ToggleSpotlight),
+            KeyCode::F(7) => Some(AppAction::ToggleFreeze),
+            KeyCode::F(8) => Some(AppAction::ClearFreeze),
+            KeyCode::Char('G') => Some(AppAction::LastRow),
+            KeyCode::Char('g') => Some(AppAction::FirstRow),
+            _ => None,
+        },
+        Mode::Insert => match key.code {
+            KeyCode::Esc => Some(AppAction::CancelEdit),
+            KeyCode::Enter => Some(AppAction::CommitEdit),
+            KeyCode::Left => Some(AppAction::EditLeft),
+            KeyCode::Right => Some(AppAction::EditRight),
+            KeyCode::Backspace => Some(AppAction::Backspace),
+            KeyCode::Delete => Some(AppAction::Delete),
+            KeyCode::Char(c) => Some(AppAction::EditChar(c)),
+            _ => None,
+        },
+        Mode::Help => match key.code {
+            KeyCode::Esc | KeyCode::Char('?') => Some(AppAction::ToggleHelp),
+            _ => None,
+        },
+        Mode::QuitConfirm => match key.code {
+            KeyCode::Char('y') => Some(AppAction::ConfirmQuit(true)),
+            KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmQuit(false)),
+            KeyCode::Char('s') => Some(AppAction::ConfirmQuitSave),
+            _ => None,
+        },
+        Mode::OpenPath => match key.code {
+            KeyCode::Esc => Some(AppAction::OpenPathCancel),
+            KeyCode::Enter => Some(AppAction::OpenPathSubmit),
+            KeyCode::Backspace => Some(AppAction::OpenPathBackspace),
+            KeyCode::Char(c) => Some(AppAction::OpenPathChar(c)),
+            _ => None,
+        },
+        Mode::Search => match key.code {
+            KeyCode::Esc => Some(AppAction::SearchCancel),
+            KeyCode::Enter => Some(AppAction::SearchSubmit),
+            KeyCode::Backspace => Some(AppAction::SearchBackspace),
+            KeyCode::Char(c) => Some(AppAction::SearchChar(c)),
+            _ => None,
+        },
+        Mode::Address => match key.code {
+            KeyCode::Esc => Some(AppAction::AddressCancel),
+            KeyCode::Enter => Some(AppAction::AddressSubmit),
+            KeyCode::Backspace => Some(AppAction::AddressBackspace),
+            KeyCode::Char(c) => Some(AppAction::AddressChar(c)),
+            _ => None,
+        },
+        Mode::OpenPicker => match key.code {
+            KeyCode::Esc => Some(AppAction::PickerCancel),
+            KeyCode::Enter => Some(AppAction::PickerSubmit),
+            KeyCode::Backspace => Some(AppAction::PickerBackspace),
+            KeyCode::Up => Some(AppAction::PickerMove(-1)),
+            KeyCode::Down => Some(AppAction::PickerMove(1)),
+            KeyCode::Char(c) => Some(AppAction::PickerChar(c)),
+            _ => None,
+        },
+        Mode::OpenConfirm => match key.code {
+            KeyCode::Char('y') => Some(AppAction::ConfirmOpen(true)),
+            KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmOpen(false)),
+            KeyCode::Char('s') => Some(AppAction::ConfirmOpenSave),
+            _ => None,
+        },
+    }
+}
+
+fn map_mouse(mouse: MouseEvent, mode: Mode, grid: GridGeometry) -> Option<AppAction> {
+    if mode == Mode::OpenPicker {
+        if let Some(action) = map_picker_mouse(mouse, grid) {
+            return Some(action);
+        }
+    }
+    match mouse.kind {
+        MouseEventKind::ScrollDown => Some(AppAction::Page { row_delta: 1 }),
+        MouseEventKind::ScrollUp => Some(AppAction::Page { row_delta: -1 }),
+        MouseEventKind::Down(MouseButton::Left) => map_click(mouse.column, mouse.row, grid),
+        _ => None,
+    }
+}
+
+fn map_picker_mouse(mouse: MouseEvent, grid: GridGeometry) -> Option<AppAction> {
+    if !grid.picker_active {
+        return None;
+    }
+
+    let in_popup = mouse.column >= grid.picker_x
+        && mouse.column < grid.picker_x + grid.picker_width
+        && mouse.row >= grid.picker_y
+        && mouse.row < grid.picker_y + grid.picker_height;
+    if !in_popup {
+        return None;
+    }
+
+    match mouse.kind {
+        MouseEventKind::ScrollDown => Some(AppAction::PickerMove(1)),
+        MouseEventKind::ScrollUp => Some(AppAction::PickerMove(-1)),
+        MouseEventKind::Down(MouseButton::Left) => {
+            let start_y = grid.picker_list_y;
+            let end_y = start_y + grid.picker_visible_rows as u16;
+            if mouse.row < start_y || mouse.row >= end_y {
+                return None;
+            }
+            let row = (mouse.row - start_y) as usize;
+            let index = grid.picker_window_start + row;
+            if index >= grid.picker_items_len {
+                return None;
+            }
+            Some(AppAction::PickerMove(
+                index as isize - grid.picker_selected as isize,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn map_click(col: u16, row: u16, grid: GridGeometry) -> Option<AppAction> {
+    if row < grid.y + 1 || col < grid.x + grid.row_header_width {
+        return None;
+    }
+    let visual_row = ((row - (grid.y + 1)) / grid.row_height) as usize;
+    let relative = col - (grid.x + grid.row_header_width);
+    let mut offset = 0u16;
+    let frozen_cols = grid.frozen_cols.min(grid.visible_cols);
+    let mut col_index = 0usize;
+    for width in grid.col_widths.iter().copied().take(grid.visible_cols) {
+        if relative < offset + width {
+            break;
+        }
+        offset += width;
+        col_index += 1;
+    }
+    if visual_row >= grid.visible_rows || col_index >= grid.visible_cols {
+        return None;
+    }
+    let row_index = if visual_row < grid.frozen_rows {
+        visual_row
+    } else {
+        grid.row_offset + visual_row - grid.frozen_rows
+    };
+    let col_index = if col_index < frozen_cols {
+        col_index
+    } else {
+        grid.col_offset + col_index - frozen_cols
+    };
+    Some(AppAction::JumpTo(CellAddress {
+        row: row_index,
+        col: col_index,
+    }))
+}

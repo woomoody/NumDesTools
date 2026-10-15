@@ -1,0 +1,1035 @@
+use crate::app::{App, Mode};
+use crate::input::GridGeometry;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs};
+use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
+
+const ROW_HEADER_WIDTH: u16 = 6;
+const MIN_COL_WIDTH: u16 = 4;
+const MAX_COL_WIDTH: u16 = 24;
+
+pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
+    let status_height = if app.mode == Mode::Insert { 3u16 } else { 1u16 };
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(8),
+            Constraint::Length(status_height),
+            Constraint::Length(1),
+        ])
+        .split(frame.size());
+
+    draw_title(frame, areas[0], app);
+    draw_tabs(frame, areas[1], app);
+    let geometry = draw_grid(frame, areas[2], app);
+    draw_status(frame, areas[3], app);
+    draw_help(frame, areas[4], app);
+
+    if app.mode == Mode::Help {
+        draw_help_overlay(frame, frame.size());
+    }
+    if app.mode == Mode::QuitConfirm {
+        draw_quit_overlay(frame, frame.size());
+    }
+    if app.mode == Mode::OpenPath {
+        draw_open_path_overlay(frame, frame.size(), &app.open_path_buffer);
+    }
+    if app.mode == Mode::Address {
+        draw_address_overlay(frame, frame.size(), &app.address_buffer);
+    }
+    let mut geometry = geometry;
+    if app.mode == Mode::OpenPicker {
+        let picker = draw_open_picker_overlay(frame, frame.size(), app);
+        geometry.picker_active = true;
+        geometry.picker_x = picker.x;
+        geometry.picker_y = picker.y;
+        geometry.picker_width = picker.width;
+        geometry.picker_height = picker.height;
+        geometry.picker_list_y = picker.list_y;
+        geometry.picker_visible_rows = picker.visible_rows;
+        geometry.picker_items_len = picker.items_len;
+        geometry.picker_window_start = picker.window_start;
+        geometry.picker_selected = picker.selected;
+    }
+    if app.mode == Mode::OpenConfirm {
+        draw_open_confirm_overlay(frame, frame.size());
+    }
+    geometry
+}
+
+fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let mode = match app.mode {
+        Mode::Normal => "NORMAL",
+        Mode::Insert => "INSERT",
+        Mode::Search => "SEARCH",
+        Mode::Help => "HELP",
+        Mode::QuitConfirm => "QUIT",
+        Mode::OpenPath => "OPEN",
+        Mode::Address => "ADDRESS",
+        Mode::OpenPicker => "OPEN-PICKER",
+        Mode::OpenConfirm => "OPEN-CONFIRM",
+    };
+    let dirty = if app.dirty { " *dirty" } else { "" };
+    let title = Paragraph::new(format!("lazyxlsx · {mode}{dirty}"));
+    frame.render_widget(title, area);
+}
+
+fn draw_tabs(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let titles = app
+        .workbook
+        .sheets
+        .iter()
+        .map(|sheet| Line::from(sheet.name.clone()))
+        .collect::<Vec<_>>();
+    let tabs = Tabs::new(titles)
+        .select(app.sheet_index)
+        .style(Style::default().fg(Color::Gray))
+        .highlight_style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_widget(tabs, area);
+}
+
+fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
+    let sheet = &app.workbook.sheets[app.sheet_index];
+    let widths = column_widths(sheet);
+    let available_width = area.width.saturating_sub(ROW_HEADER_WIDTH + 2);
+    let mut visible_cols = 0usize;
+    let mut used_width = 0u16;
+    for width in widths.iter().skip(app.col_offset) {
+        if visible_cols > 0 && used_width + *width > available_width {
+            break;
+        }
+        used_width += *width;
+        visible_cols += 1;
+    }
+    let visible_cols = visible_cols.max(1);
+    let visible_rows = area.height.saturating_sub(3).max(1) as usize;
+    let frozen_rows = app.effective_frozen_rows_for(visible_rows);
+    let frozen_cols = app.effective_frozen_cols_for(visible_cols);
+
+    let mut constraints = Vec::with_capacity(visible_cols + 1);
+    constraints.push(Constraint::Length(ROW_HEADER_WIDTH));
+    for index in 0..visible_cols {
+        let actual_col = if index < frozen_cols {
+            index
+        } else {
+            app.col_offset + index - frozen_cols
+        };
+        let width = widths.get(actual_col).copied().unwrap_or(MIN_COL_WIDTH);
+        constraints.push(Constraint::Length(width));
+    }
+
+    let mut header = vec![Cell::from("#")];
+    for i in 0..visible_cols {
+        let actual_col = if i < frozen_cols {
+            i
+        } else {
+            app.col_offset + i - frozen_cols
+        };
+        let style = if app.spotlight_enabled && app.cursor.col == actual_col {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        header.push(Cell::from(col_name(actual_col)).style(style));
+    }
+
+    let mut rows = Vec::with_capacity(visible_rows);
+    for visual_row in 0..visible_rows {
+        let actual_row = if visual_row < frozen_rows {
+            visual_row
+        } else {
+            app.row_offset + visual_row - frozen_rows
+        };
+        let row_header = Cell::from((actual_row + 1).to_string());
+        let row_spotlight = app.spotlight_enabled && app.cursor.row == actual_row;
+        let row_header = row_header.style(if row_spotlight {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else if actual_row < frozen_rows {
+            Style::default()
+                .fg(Color::Gray)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        });
+        let mut cells = vec![row_header];
+        for col_idx in 0..visible_cols {
+            let actual_col = if col_idx < frozen_cols {
+                col_idx
+            } else {
+                app.col_offset + col_idx - frozen_cols
+            };
+            let text = sheet
+                .cells
+                .get(actual_row)
+                .and_then(|row| row.get(actual_col))
+                .cloned()
+                .unwrap_or_default();
+            let width = widths.get(actual_col).copied().unwrap_or(MIN_COL_WIDTH);
+            let clipped = clip_display(&text, width.saturating_sub(1) as usize);
+            let is_cursor = app.cursor.row == actual_row && app.cursor.col == actual_col;
+            let is_jump_overlay = app.jump_animation.is_some_and(|animation| {
+                animation.to.row == actual_row && animation.to.col == actual_col
+            });
+            let is_trail = app
+                .movement_trail
+                .is_some_and(|trail| trail.cell.row == actual_row && trail.cell.col == actual_col);
+            let style = cell_style_with_flags(
+                app,
+                actual_row,
+                actual_col,
+                frozen_rows,
+                is_cursor,
+                is_jump_overlay,
+                is_trail,
+            );
+            cells.push(Cell::from(clipped).style(style));
+        }
+        rows.push(Row::new(cells));
+    }
+
+    let table = Table::new(rows, constraints)
+        .header(Row::new(header).style(Style::default().add_modifier(Modifier::BOLD)))
+        .block(Block::default().borders(Borders::ALL));
+    frame.render_widget(table, area);
+
+    let mut col_widths = [MIN_COL_WIDTH; 256];
+    for (index, width) in widths.iter().enumerate() {
+        if index >= col_widths.len() {
+            break;
+        }
+        col_widths[index] = *width;
+    }
+    GridGeometry {
+        x: area.x,
+        y: area.y,
+        row_header_width: ROW_HEADER_WIDTH,
+        col_width: widths.get(app.col_offset).copied().unwrap_or(MIN_COL_WIDTH),
+        col_widths,
+        row_height: 1,
+        visible_rows,
+        visible_cols,
+        frozen_rows,
+        row_offset: app.row_offset,
+        col_offset: app.col_offset,
+        frozen_cols,
+        picker_active: false,
+        picker_x: 0,
+        picker_y: 0,
+        picker_width: 0,
+        picker_height: 0,
+        picker_list_y: 0,
+        picker_visible_rows: 0,
+        picker_items_len: 0,
+        picker_window_start: 0,
+        picker_selected: 0,
+    }
+}
+
+pub fn cell_style(app: &App, actual_row: usize, actual_col: usize, frozen_rows: usize) -> Style {
+    let is_cursor = app.cursor.row == actual_row && app.cursor.col == actual_col;
+    let is_jump_overlay = app
+        .jump_animation
+        .is_some_and(|animation| animation.to.row == actual_row && animation.to.col == actual_col);
+    let is_trail = app
+        .movement_trail
+        .is_some_and(|trail| trail.cell.row == actual_row && trail.cell.col == actual_col);
+    cell_style_with_flags(
+        app,
+        actual_row,
+        actual_col,
+        frozen_rows,
+        is_cursor,
+        is_jump_overlay,
+        is_trail,
+    )
+}
+
+fn cell_style_with_flags(
+    app: &App,
+    actual_row: usize,
+    actual_col: usize,
+    frozen_rows: usize,
+    is_cursor: bool,
+    is_jump_overlay: bool,
+    is_trail: bool,
+) -> Style {
+    let is_changed = app.changes.iter().find(|change| {
+        change.sheet_index == app.sheet_index
+            && change.address.row == actual_row
+            && change.address.col == actual_col
+    });
+    if is_cursor {
+        return if is_jump_overlay {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::LightGreen)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Black).bg(Color::Cyan)
+        };
+    }
+    if is_trail {
+        let trail_color = match app.movement_trail.map_or(0, |trail| trail.ticks_remaining) {
+            3 => Color::Cyan,
+            2 => Color::Blue,
+            _ => Color::DarkGray,
+        };
+        return Style::default().fg(Color::Gray).bg(trail_color);
+    }
+    if let Some(change) = is_changed {
+        let marker = if change.value.is_empty() {
+            Color::LightGreen
+        } else {
+            Color::LightYellow
+        };
+        return Style::default().fg(Color::Black).bg(marker);
+    }
+    if app.spotlight_enabled && (app.cursor.row == actual_row || app.cursor.col == actual_col) {
+        return Style::default().fg(Color::Gray).bg(Color::Rgb(28, 38, 56));
+    }
+    if actual_row < frozen_rows {
+        return Style::default().fg(Color::Gray);
+    }
+    Style::default()
+}
+
+/// Render the "Current:" edit line spans with exactly one caret marker at `edit_caret`.
+/// The caret (`▏`) is inserted before the character at the edit position, or at the end
+/// if `edit_caret` is past the last character. Hidden when `caret_visible` is false (blink off).
+fn render_current_edit_spans(
+    segments: &[DiffSegment],
+    edit_caret: usize,
+    caret_visible: bool,
+) -> Vec<Span<'_>> {
+    let mut current_index = 0usize;
+    let mut spans: Vec<Span> = Vec::new();
+    for segment in segments {
+        if segment.kind == DiffKind::Before {
+            continue;
+        }
+        for character in segment.text.chars() {
+            if current_index == edit_caret && caret_visible {
+                spans.push(Span::styled("▏", Style::default().fg(Color::LightCyan)));
+            }
+            let color = if segment.kind == DiffKind::Current {
+                Color::Green
+            } else {
+                Color::Gray
+            };
+            spans.push(Span::styled(
+                character.to_string(),
+                Style::default().fg(color),
+            ));
+            current_index += 1;
+        }
+    }
+    // Post-loop: add caret only when at end of text (not already inserted during the loop)
+    if current_index == edit_caret && caret_visible {
+        spans.push(Span::styled("▏", Style::default().fg(Color::LightCyan)));
+    }
+    spans
+}
+
+fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    if app.mode == Mode::Insert {
+        let mut lines = vec![Line::from(app.status.clone())];
+        let diff = app
+            .edit_comparison()
+            .map(|(before, current)| diff_segments(before, current));
+        if let Some(ref segments) = diff {
+            let before_spans: Vec<Span> = std::iter::once(Span::styled(
+                "Before: ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .chain(segments.iter().filter_map(|segment| match segment.kind {
+                DiffKind::Current => None,
+                _ => {
+                    let style = if segment.kind == DiffKind::Before {
+                        Style::default()
+                            .fg(Color::Red)
+                            .add_modifier(Modifier::CROSSED_OUT)
+                    } else {
+                        Style::default().fg(Color::Gray)
+                    };
+                    Some(Span::styled(segment.text.clone(), style))
+                }
+            }))
+            .collect();
+            lines.push(Line::from(before_spans));
+
+            let mut current_spans: Vec<Span> = vec![Span::styled(
+                "Current: ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            current_spans.extend(render_current_edit_spans(
+                segments,
+                app.edit_caret,
+                app.caret_visible,
+            ));
+            lines.push(Line::from(current_spans));
+        }
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    let edit = if app.mode == Mode::OpenPath {
+        format!(" | path: {}", app.open_path_buffer)
+    } else if app.mode == Mode::Address {
+        format!(" | address: {}", app.address_buffer)
+    } else if app.mode == Mode::OpenPicker {
+        format!(" | query: {}", app.open_picker_query)
+    } else if app.mode == Mode::Search {
+        let caret = if app.caret_visible { "▏" } else { "" };
+        format!(" | query: {}{}", app.search_buffer, caret)
+    } else {
+        String::new()
+    };
+    let status = Paragraph::new(format!("{}{}", app.status, edit));
+    frame.render_widget(status, area);
+}
+
+fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let mode_tip = match app.mode {
+        Mode::Normal => {
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+F search | F6 spotlight | F7/F8 freeze | q quit | ? help"
+        }
+        Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
+        Mode::Search => "Type query | Enter cycle | Backspace | Esc cancel",
+        Mode::Help => "Esc or ? to close help",
+        Mode::QuitConfirm => "s save+quit | y discard | n cancel",
+        Mode::OpenPath => "Type path | Enter open | Esc cancel",
+        Mode::Address => "Type A1 address | Enter jump | Esc cancel",
+        Mode::OpenPicker => "Type filter | Up/Down select | Enter open | Esc cancel",
+        Mode::OpenConfirm => "s save+open | y discard+open | n cancel",
+    };
+    let help = Paragraph::new(mode_tip).style(Style::default().fg(Color::DarkGray));
+    frame.render_widget(help, area);
+}
+
+fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
+    let popup = centered_rect(72, 48, area);
+    let text = vec![
+        Line::from("lazyxlsx help"),
+        Line::from("Arrows: move cell"),
+        Line::from("PageUp/PageDown or wheel: scroll rows"),
+        Line::from("Tab/Shift+Tab: switch sheet"),
+        Line::from("Mouse left click: select cell"),
+        Line::from("Enter: edit / commit"),
+        Line::from("Left/Right: move caret | Backspace/Delete: edit | Esc: cancel edit"),
+        Line::from("Ctrl+S: save (atomic overwrite)"),
+        Line::from("Ctrl+C: copy current cell | Ctrl+V: paste rectangular TSV batch in Normal"),
+        Line::from("Ctrl+Z/Y: undo/redo committed edit"),
+        Line::from("Ctrl+O: recursive workbook picker"),
+        Line::from("F6: toggle row/column spotlight"),
+        Line::from("F7: freeze rows/columns through the selected cell"),
+        Line::from("F8: clear frozen rows and columns"),
+        Line::from("Ctrl+D/U: full data page | Ctrl+F: search (Enter cycle, Esc cancel)"),
+        Line::from("g/G: first/last row | Ctrl+G: address jump"),
+        Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
+        Line::from("Movement leaves a brief weak trail that fades on ticks"),
+    ];
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title("Help"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
+    let popup = centered_rect(64, 24, area);
+    let text = vec![
+        Line::from(Span::styled(
+            "Unsaved changes",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from("s: save and quit"),
+        Line::from("y: discard and quit"),
+        Line::from("n: back"),
+    ];
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title("Quit?"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+fn draw_open_path_overlay(frame: &mut Frame<'_>, area: Rect, current_path: &str) {
+    let popup = centered_rect(76, 22, area);
+    let text = vec![
+        Line::from("Input workbook path"),
+        Line::from(current_path.to_string()),
+        Line::from("Enter: open | Esc: cancel"),
+    ];
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title("Open File"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+fn draw_address_overlay(frame: &mut Frame<'_>, area: Rect, address: &str) {
+    let popup = centered_rect(54, 18, area);
+    let text = vec![
+        Line::from("Jump to cell address"),
+        Line::from(address.to_string()),
+        Line::from("Enter: jump | Esc: cancel"),
+    ];
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title("Address"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
+    let popup = centered_rect(64, 24, area);
+    let text = vec![
+        Line::from(Span::styled(
+            "Unsaved changes",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from("s: save and open"),
+        Line::from("y: discard and open"),
+        Line::from("n: back"),
+    ];
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title("Open?"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+struct PickerOverlayGeometry {
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+    list_y: u16,
+    visible_rows: usize,
+    items_len: usize,
+    window_start: usize,
+    selected: usize,
+}
+
+fn draw_open_picker_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) -> PickerOverlayGeometry {
+    let popup = centered_rect(84, 72, area);
+    let filtered = app.filtered_candidates();
+    let items_len = filtered.len();
+    let selected = if items_len == 0 {
+        0
+    } else {
+        app.open_picker_selected.min(items_len - 1)
+    };
+    let visible_rows = popup.height.saturating_sub(5).max(1) as usize;
+    let mut window_start = selected.saturating_sub(visible_rows / 2);
+    if window_start + visible_rows > items_len {
+        window_start = items_len.saturating_sub(visible_rows);
+    }
+    let window_end = (window_start + visible_rows).min(items_len);
+
+    let mut lines = Vec::with_capacity(3 + visible_rows);
+    lines.push(Line::from("Find workbook"));
+    lines.push(Line::from(format!("Query: {}", app.open_picker_query)));
+    lines.push(Line::from("Enter open | Esc cancel | Wheel scroll"));
+    if items_len == 0 {
+        lines.push(Line::from("(no matched .xlsx files)"));
+    } else {
+        for (idx, item) in filtered[window_start..window_end].iter().enumerate() {
+            let absolute_index = window_start + idx;
+            let marker = if absolute_index == selected { ">" } else { " " };
+            let rel = item.relative_path.to_string_lossy();
+            let text = clip_display(&rel, popup.width.saturating_sub(4) as usize);
+            lines.push(Line::from(format!("{marker} {text}")));
+        }
+    }
+
+    let block = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Open File Picker"),
+        )
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+
+    PickerOverlayGeometry {
+        x: popup.x,
+        y: popup.y,
+        width: popup.width,
+        height: popup.height,
+        list_y: popup.y + 4,
+        visible_rows,
+        items_len,
+        window_start,
+        selected,
+    }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1])[1]
+}
+
+fn clip_display(value: &str, max_width: usize) -> String {
+    if UnicodeWidthStr::width(value) <= max_width {
+        return value.to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0usize;
+    for ch in value.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width + w + 1 > max_width {
+            break;
+        }
+        out.push(ch);
+        width += w;
+    }
+    out.push('…');
+    out
+}
+
+pub fn column_widths(sheet: &crate::model::SheetModel) -> Vec<u16> {
+    (0..sheet.cols.max(1))
+        .map(|col| {
+            let header_width = UnicodeWidthStr::width(col_name(col).as_str());
+            let content_width = sheet
+                .cells
+                .iter()
+                .filter_map(|row| row.get(col))
+                .map(|value| UnicodeWidthStr::width(value.as_str()))
+                .max()
+                .unwrap_or(0);
+            header_width
+                .max(content_width)
+                .saturating_add(1)
+                .clamp(MIN_COL_WIDTH as usize, MAX_COL_WIDTH as usize) as u16
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    Before,
+    Current,
+    Unchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffSegment {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+pub fn diff_segments(before: &str, current: &str) -> Vec<DiffSegment> {
+    let before_chars = before.chars().collect::<Vec<_>>();
+    let current_chars = current.chars().collect::<Vec<_>>();
+    let prefix = before_chars
+        .iter()
+        .zip(&current_chars)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let suffix = before_chars[prefix..]
+        .iter()
+        .rev()
+        .zip(current_chars[prefix..].iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let before_end = before_chars.len().saturating_sub(suffix);
+    let current_end = current_chars.len().saturating_sub(suffix);
+    let mut segments = Vec::new();
+    push_diff_segment(&mut segments, DiffKind::Unchanged, &before_chars[..prefix]);
+    push_diff_segment(
+        &mut segments,
+        DiffKind::Before,
+        &before_chars[prefix..before_end],
+    );
+    push_diff_segment(
+        &mut segments,
+        DiffKind::Current,
+        &current_chars[prefix..current_end],
+    );
+    push_diff_segment(
+        &mut segments,
+        DiffKind::Unchanged,
+        &before_chars[before_end..],
+    );
+    segments
+}
+
+fn push_diff_segment(segments: &mut Vec<DiffSegment>, kind: DiffKind, chars: &[char]) {
+    if chars.is_empty() {
+        return;
+    }
+    segments.push(DiffSegment {
+        kind,
+        text: chars.iter().collect(),
+    });
+}
+
+fn col_name(mut index: usize) -> String {
+    let mut out = String::new();
+    loop {
+        let rem = index % 26;
+        out.insert(0, (b'A' + rem as u8) as char);
+        if index < 26 {
+            break;
+        }
+        index = (index / 26) - 1;
+    }
+    out
+}
+
+/// Calculate the terminal screen position (col, row) for the Insert-mode caret,
+/// or None if the cursor is not in the visible viewport.
+///
+/// The returned coordinates are 0-based terminal columns/rows suitable for
+/// crossterm `cursor::MoveTo`.
+pub fn caret_screen_position(geometry: &GridGeometry, app: &App) -> Option<(u16, u16)> {
+    if app.mode != Mode::Insert {
+        return None;
+    }
+
+    // Visual row of the cursor cell
+    let visual_row = if app.cursor.row < geometry.frozen_rows {
+        app.cursor.row
+    } else {
+        let vr = app
+            .cursor
+            .row
+            .wrapping_sub(geometry.row_offset)
+            .wrapping_add(geometry.frozen_rows);
+        if vr >= geometry.visible_rows {
+            return None;
+        }
+        vr
+    };
+
+    // Visual column of the cursor cell
+    let visual_col = if app.cursor.col < geometry.frozen_cols {
+        app.cursor.col
+    } else {
+        let vc = app
+            .cursor
+            .col
+            .wrapping_sub(geometry.col_offset)
+            .wrapping_add(geometry.frozen_cols);
+        if vc >= geometry.visible_cols {
+            return None;
+        }
+        vc
+    };
+
+    let vi = visual_col.min(255);
+
+    // Screen Y: grid top + 1 (top border) + 1 (column header row) + visual row
+    let screen_y = geometry.y + 1 + 1 + visual_row as u16;
+
+    // Screen X: grid left + 1 (left border) + row header + sum of column widths before visual column
+    let mut screen_x = geometry.x + 1 + geometry.row_header_width;
+    for i in 0..vi {
+        screen_x = screen_x.saturating_add(geometry.col_widths[i]);
+    }
+
+    // Add Unicode display width of text before the caret position
+    let text_before: String = app.edit_buffer.chars().take(app.edit_caret).collect();
+    let text_before_width = UnicodeWidthStr::width(text_before.as_str());
+    let col_width = geometry.col_widths[vi] as usize;
+    let caret_offset = text_before_width.min(col_width.saturating_sub(1));
+    screen_x = screen_x.saturating_add(caret_offset as u16);
+
+    // Clamp to the right edge of the cell
+    let cell_right = geometry
+        .x
+        .saturating_add(1)
+        .saturating_add(geometry.row_header_width)
+        .saturating_add(geometry.col_widths[..=vi].iter().sum::<u16>())
+        .saturating_sub(1);
+    screen_x = screen_x.min(cell_right);
+
+    Some((screen_x, screen_y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caret_screen_position;
+    use super::column_widths;
+    use super::render_current_edit_spans;
+    use super::DiffKind;
+    use super::DiffSegment;
+    use super::GridGeometry;
+    use crate::app::{App, Mode};
+    use crate::model::{CellAddress, SheetModel, WorkbookModel};
+
+    fn test_app() -> App {
+        App::new(WorkbookModel {
+            sheets: vec![SheetModel {
+                name: "Sheet1".into(),
+                rows: 50,
+                cols: 10,
+                cells: vec![vec![String::new(); 10]; 50],
+                active_cell: None,
+                top_left_cell: None,
+            }],
+            active_sheet_index: 0,
+        })
+        .expect("test app")
+    }
+
+    fn test_geometry() -> GridGeometry {
+        GridGeometry {
+            x: 0,
+            y: 0,
+            row_header_width: 6,
+            col_width: 10,
+            col_widths: [10; 256],
+            row_height: 1,
+            visible_rows: 10,
+            visible_cols: 5,
+            frozen_rows: 4,
+            frozen_cols: 2,
+            row_offset: 0,
+            col_offset: 0,
+            picker_active: false,
+            picker_x: 0,
+            picker_y: 0,
+            picker_width: 0,
+            picker_height: 0,
+            picker_list_y: 0,
+            picker_visible_rows: 0,
+            picker_items_len: 0,
+            picker_window_start: 0,
+            picker_selected: 0,
+        }
+    }
+
+    #[test]
+    fn column_widths_use_unicode_display_width_and_cap_at_24() {
+        let sheet = SheetModel {
+            name: String::from("Sheet1"),
+            rows: 2,
+            cols: 3,
+            cells: vec![
+                vec![String::from("A"), String::from("中文"), "x".repeat(40)],
+                vec![String::new(), String::new(), String::new()],
+            ],
+            active_cell: None,
+            top_left_cell: None,
+        };
+        let widths = column_widths(&sheet);
+        assert_eq!(widths[0], 4);
+        assert_eq!(widths[1], 5);
+        assert_eq!(widths[2], 24);
+    }
+
+    #[test]
+    fn caret_screen_returns_none_in_normal_mode() {
+        let mut app = test_app();
+        app.mode = Mode::Normal;
+        let geometry = test_geometry();
+        assert_eq!(caret_screen_position(&geometry, &app), None);
+    }
+
+    #[test]
+    fn caret_screen_frozen_zone_row_0_col_0() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 0, col: 0 };
+        app.edit_buffer = String::from("hello");
+        app.edit_caret = 0;
+        let geometry = test_geometry();
+        let (x, y) = caret_screen_position(&geometry, &app).expect("position");
+        // grid.x + 1 (border) + row_header_width (6) + col_widths[0] offset (0) + caret_offset (0)
+        assert_eq!(x, 1 + 6);
+        // grid.y + 1 (border) + 1 (header) + visual_row (0)
+        assert_eq!(y, 1 + 1);
+    }
+
+    #[test]
+    fn caret_screen_frozen_zone_caret_after_text() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 1, col: 0 };
+        app.edit_buffer = String::from("ab");
+        app.edit_caret = 2;
+        let geometry = test_geometry();
+        let (x, y) = caret_screen_position(&geometry, &app).expect("position");
+        // offset by 2 for "ab" display width
+        assert_eq!(x, 1 + 6 + 2);
+        assert_eq!(y, 1 + 1 + 1);
+    }
+
+    #[test]
+    fn caret_screen_data_zone_maps_through_row_offset() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 6, col: 0 };
+        app.edit_buffer = String::from("xyz");
+        app.edit_caret = 1;
+        let geometry = GridGeometry {
+            row_offset: 4,
+            ..test_geometry()
+        };
+        // visual_row = 6 - 4 + 4 = 6
+        let (x, y) = caret_screen_position(&geometry, &app).expect("position");
+        assert_eq!(x, 1 + 6 + 1);
+        assert_eq!(y, 1 + 1 + 6);
+    }
+
+    #[test]
+    fn caret_screen_data_zone_col_offset_shifts_x() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 4, col: 5 };
+        app.edit_buffer = String::from("hi");
+        app.edit_caret = 2;
+        let geometry = GridGeometry {
+            col_offset: 3,
+            ..test_geometry()
+        };
+        // visual_col = 5 - 3 + 2 = 4 (frozen_cols=2)
+        // visual_row = 4 - 0 + 4 = 8 (frozen_rows=4, row_offset=0)
+        // x = 1 + 6 + sum(col_widths[0..4]) + 2
+        let expected_x = 1 + 6 + 10 * 4 + 2;
+        let (x, y) = caret_screen_position(&geometry, &app).expect("position");
+        assert_eq!(x, expected_x);
+        assert_eq!(y, 1 + 1 + 8);
+    }
+
+    #[test]
+    fn caret_screen_returns_none_when_cursor_not_visible() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 99, col: 0 };
+        let geometry = test_geometry();
+        assert_eq!(caret_screen_position(&geometry, &app), None);
+    }
+
+    #[test]
+    fn caret_screen_caret_offset_clamped_to_cell_width() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 0, col: 0 };
+        // 50 chars of text, but col_width is 10 → caret_offset should be clamped to 9
+        app.edit_buffer = "x".repeat(50);
+        app.edit_caret = 40;
+        let geometry = test_geometry();
+        let (x, _) = caret_screen_position(&geometry, &app).expect("position");
+        // cell right edge: 1 + 6 + 10 = 17, minus 1 = 16
+        // x should be clamped to 16
+        assert_eq!(x, 16, "caret offset should be clamped to cell right edge");
+    }
+
+    #[test]
+    fn caret_screen_unicode_text_width() {
+        let mut app = test_app();
+        app.mode = Mode::Insert;
+        app.cursor = CellAddress { row: 0, col: 0 };
+        // Each CJK char is width 2 → "中文" = 4
+        app.edit_buffer = String::from("中文");
+        app.edit_caret = 2; // after both chars
+        let geometry = test_geometry();
+        let (x, _) = caret_screen_position(&geometry, &app).expect("position");
+        // x = 1 + 6 + 0 + 4 (unicode width of "中文")
+        assert_eq!(x, 11);
+    }
+
+    #[test]
+    fn render_current_edit_spans_exactly_one_caret_in_middle() {
+        let segments = vec![DiffSegment {
+            kind: DiffKind::Unchanged,
+            text: "abc".into(),
+        }];
+        let spans = render_current_edit_spans(&segments, 1, true);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(caret_count, 1, "caret at position 1 should appear once");
+    }
+
+    #[test]
+    fn render_current_edit_spans_exactly_one_caret_at_start() {
+        let segments = vec![DiffSegment {
+            kind: DiffKind::Unchanged,
+            text: "abc".into(),
+        }];
+        let spans = render_current_edit_spans(&segments, 0, true);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(caret_count, 1, "caret at position 0 should appear once");
+    }
+
+    #[test]
+    fn render_current_edit_spans_exactly_one_caret_at_end() {
+        let segments = vec![DiffSegment {
+            kind: DiffKind::Unchanged,
+            text: "abc".into(),
+        }];
+        let spans = render_current_edit_spans(&segments, 3, true);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(caret_count, 1, "caret at end should appear once");
+    }
+
+    #[test]
+    fn render_current_edit_spans_no_caret_when_blink_off() {
+        let segments = vec![DiffSegment {
+            kind: DiffKind::Unchanged,
+            text: "abc".into(),
+        }];
+        let spans = render_current_edit_spans(&segments, 1, false);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(caret_count, 0, "no caret when blink off");
+    }
+
+    #[test]
+    fn render_current_edit_spans_caret_in_empty_text() {
+        let segments = vec![DiffSegment {
+            kind: DiffKind::Unchanged,
+            text: String::new(),
+        }];
+        let spans = render_current_edit_spans(&segments, 0, true);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(caret_count, 1, "caret in empty text at position 0");
+    }
+
+    #[test]
+    fn render_current_edit_spans_with_before_segments_skipped() {
+        let segments = vec![
+            DiffSegment {
+                kind: DiffKind::Before,
+                text: "old".into(),
+            },
+            DiffSegment {
+                kind: DiffKind::Current,
+                text: "new".into(),
+            },
+        ];
+        let spans = render_current_edit_spans(&segments, 2, true);
+        let caret_count = spans.iter().filter(|s| s.content.as_ref() == "▏").count();
+        assert_eq!(
+            caret_count, 1,
+            "caret at position 2 ignoring Before segments"
+        );
+    }
+}

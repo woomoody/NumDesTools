@@ -1,0 +1,944 @@
+use crate::file_picker::{filter_candidates, CandidateFile};
+use crate::model::{CellAddress, CellChange, CellChangeBatch, WorkbookModel};
+use crate::settings::{SettingsStore, WorkbookSettings, DEFAULT_FROZEN_COLS, DEFAULT_FROZEN_ROWS};
+use std::path::PathBuf;
+use thiserror::Error;
+
+mod actions;
+
+pub use actions::{apply_action, apply_action_with_clipboard};
+
+pub const MOVEMENT_TRAIL_TICKS: u8 = 3;
+pub const JUMP_ANIMATION_TICKS: u8 = 2;
+pub const CARET_BLINK_TICKS: u8 = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovementTrail {
+    pub cell: CellAddress,
+    pub ticks_remaining: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JumpAnimation {
+    pub from: CellAddress,
+    pub to: CellAddress,
+    pub ticks_remaining: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Insert,
+    Search,
+    Help,
+    QuitConfirm,
+    OpenPath,
+    Address,
+    OpenPicker,
+    OpenConfirm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAction {
+    Move { row_delta: isize, col_delta: isize },
+    JumpTo(CellAddress),
+    JumpToAddress(String),
+    Page { row_delta: isize },
+    HalfPage { row_delta: isize },
+    FullPage { row_delta: isize },
+    FirstRow,
+    LastRow,
+    BeginAddress,
+    AddressChar(char),
+    AddressBackspace,
+    AddressSubmit,
+    AddressCancel,
+    SheetNext,
+    SheetPrevious,
+    BeginEdit,
+    EditChar(char),
+    EditLeft,
+    EditRight,
+    Backspace,
+    Delete,
+    CommitEdit,
+    CancelEdit,
+    Save,
+    BeginOpenPicker,
+    PickerChar(char),
+    PickerBackspace,
+    PickerMove(isize),
+    PickerSubmit,
+    PickerCancel,
+    OpenPath,
+    OpenPathChar(char),
+    OpenPathBackspace,
+    OpenPathSubmit,
+    OpenPathCancel,
+    ConfirmOpen(bool),
+    ConfirmOpenSave,
+    Quit,
+    ConfirmQuit(bool),
+    ConfirmQuitSave,
+    ToggleHelp,
+    ToggleSpotlight,
+    ToggleFreeze,
+    ClearFreeze,
+    SearchBegin,
+    SearchChar(char),
+    SearchBackspace,
+    SearchSubmit,
+    SearchCancel,
+    Undo,
+    Redo,
+    CopyCell,
+    PasteCell,
+    Paste { text: String },
+    EditInsertText(String),
+}
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("no sheets loaded")]
+    NoSheets,
+    #[error("sheet index out of range: {0}")]
+    InvalidSheet(usize),
+    #[error("clipboard error: {0}")]
+    Clipboard(#[from] crate::clipboard::ClipboardError),
+    #[error("paste range is out of bounds")]
+    PasteOutOfBounds,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    pub workbook: WorkbookModel,
+    pub sheet_index: usize,
+    pub cursor: CellAddress,
+    pub row_offset: usize,
+    pub col_offset: usize,
+    pub mode: Mode,
+    pub edit_buffer: String,
+    pub edit_caret: usize,
+    pub dirty: bool,
+    pub status: String,
+    pub changes: Vec<CellChange>,
+    pub undo_stack: Vec<CellChangeBatch>,
+    pub redo_stack: Vec<CellChangeBatch>,
+    baseline: WorkbookModel,
+    pub save_requested: bool,
+    pub quit_requested: bool,
+    pub quit_after_save: bool,
+    pub viewport_rows: usize,
+    pub viewport_cols: usize,
+    pub open_path_buffer: String,
+    pub open_picker_requested: bool,
+    pub open_picker_root: Option<PathBuf>,
+    pub open_picker_candidates: Vec<CandidateFile>,
+    pub open_picker_query: String,
+    pub open_picker_selected: usize,
+    pub open_requested: Option<PathBuf>,
+    pub open_confirm_path: Option<PathBuf>,
+    pub open_after_save: Option<PathBuf>,
+    pub spotlight_enabled: bool,
+    pub freeze_enabled: bool,
+    pub frozen_rows: usize,
+    pub frozen_cols: usize,
+    pub movement_trail: Option<MovementTrail>,
+    pub jump_animation: Option<JumpAnimation>,
+    pub address_buffer: String,
+    pub search_buffer: String,
+    pub search_match_index: Option<usize>,
+    pub caret_visible: bool,
+    caret_ticks: u8,
+    workbook_path: Option<PathBuf>,
+    settings_store: SettingsStore,
+}
+
+impl App {
+    pub fn new(workbook: WorkbookModel) -> Result<Self, AppError> {
+        Self::new_with_settings(workbook, SettingsStore::default_path())
+    }
+
+    pub fn new_with_settings(
+        workbook: WorkbookModel,
+        settings_path: Option<PathBuf>,
+    ) -> Result<Self, AppError> {
+        if workbook.sheets.is_empty() {
+            return Err(AppError::NoSheets);
+        }
+        let sheet_index = workbook.active_sheet_index.min(workbook.sheets.len() - 1);
+        let baseline = workbook.clone();
+        let mut app = Self {
+            workbook,
+            sheet_index,
+            cursor: CellAddress { row: 0, col: 0 },
+            row_offset: 0,
+            col_offset: 0,
+            mode: Mode::Normal,
+            edit_buffer: String::new(),
+            edit_caret: 0,
+            dirty: false,
+            status: String::from("Ready"),
+            changes: Vec::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            baseline,
+            save_requested: false,
+            quit_requested: false,
+            quit_after_save: false,
+            viewport_rows: 20,
+            viewport_cols: 8,
+            open_path_buffer: String::new(),
+            open_picker_requested: false,
+            open_picker_root: None,
+            open_picker_candidates: Vec::new(),
+            open_picker_query: String::new(),
+            open_picker_selected: 0,
+            open_requested: None,
+            open_confirm_path: None,
+            open_after_save: None,
+            spotlight_enabled: true,
+            freeze_enabled: true,
+            frozen_rows: DEFAULT_FROZEN_ROWS,
+            frozen_cols: DEFAULT_FROZEN_COLS,
+            movement_trail: None,
+            jump_animation: None,
+            address_buffer: String::new(),
+            search_buffer: String::new(),
+            search_match_index: None,
+            caret_visible: true,
+            caret_ticks: 0,
+            workbook_path: None,
+            settings_store: settings_path
+                .map(SettingsStore::from_path)
+                .unwrap_or_else(SettingsStore::disabled),
+        };
+        app.apply_sheet_view();
+        Ok(app)
+    }
+
+    pub fn current_sheet_rows_cols(&self) -> Result<(usize, usize), AppError> {
+        let sheet = self
+            .workbook
+            .sheet(self.sheet_index)
+            .ok_or(AppError::InvalidSheet(self.sheet_index))?;
+        Ok((sheet.rows.max(1), sheet.cols.max(1)))
+    }
+
+    pub fn set_viewport(&mut self, rows: usize, cols: usize) {
+        self.viewport_rows = rows.max(1);
+        self.viewport_cols = cols.max(1);
+        self.ensure_cursor_visible();
+    }
+
+    pub fn tick(&mut self) {
+        if let Some(animation) = &mut self.jump_animation {
+            animation.ticks_remaining = animation.ticks_remaining.saturating_sub(1);
+            if animation.ticks_remaining == 0 {
+                self.jump_animation = None;
+            }
+        }
+        if self.mode == Mode::Insert || self.mode == Mode::Search {
+            self.caret_ticks = self.caret_ticks.saturating_add(1);
+            if self.caret_ticks >= CARET_BLINK_TICKS {
+                self.caret_ticks = 0;
+                self.caret_visible = !self.caret_visible;
+            }
+        } else {
+            self.caret_visible = false;
+            self.caret_ticks = 0;
+        }
+        let Some(trail) = &mut self.movement_trail else {
+            return;
+        };
+        trail.ticks_remaining = trail.ticks_remaining.saturating_sub(1);
+        if trail.ticks_remaining == 0 {
+            self.movement_trail = None;
+        }
+    }
+
+    pub const fn jump_animation_duration_ticks(&self) -> u8 {
+        JUMP_ANIMATION_TICKS
+    }
+
+    pub fn start_jump_animation(&mut self, from: CellAddress) {
+        if from != self.cursor {
+            self.jump_animation = Some(JumpAnimation {
+                from,
+                to: self.cursor,
+                ticks_remaining: JUMP_ANIMATION_TICKS,
+            });
+        }
+    }
+
+    pub fn replace_movement_trail(&mut self, cell: CellAddress) {
+        self.movement_trail = Some(MovementTrail {
+            cell,
+            ticks_remaining: MOVEMENT_TRAIL_TICKS,
+        });
+    }
+
+    pub fn effective_frozen_rows(&self) -> usize {
+        self.effective_frozen_rows_for(self.viewport_rows)
+    }
+
+    pub fn effective_frozen_rows_for(&self, viewport_rows: usize) -> usize {
+        self.frozen_rows.min(viewport_rows)
+    }
+
+    pub fn effective_frozen_cols(&self) -> usize {
+        self.effective_frozen_cols_for(self.viewport_cols)
+    }
+
+    pub fn effective_frozen_cols_for(&self, viewport_cols: usize) -> usize {
+        self.frozen_cols.min(viewport_cols)
+    }
+
+    pub fn data_viewport_rows(&self) -> usize {
+        self.data_viewport_rows_for(self.viewport_rows)
+    }
+
+    pub fn data_viewport_rows_for(&self, viewport_rows: usize) -> usize {
+        viewport_rows
+            .saturating_sub(self.effective_frozen_rows_for(viewport_rows))
+            .max(1)
+    }
+
+    pub fn data_viewport_cols_for(&self, viewport_cols: usize) -> usize {
+        viewport_cols
+            .saturating_sub(self.effective_frozen_cols_for(viewport_cols))
+            .max(1)
+    }
+
+    pub fn search_matches(&self) -> Vec<CellAddress> {
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return Vec::new();
+        };
+        let query = self.search_buffer.to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for (row_idx, row) in sheet.cells.iter().enumerate() {
+            for (col_idx, cell) in row.iter().enumerate() {
+                if cell.to_lowercase().contains(&query) {
+                    matches.push(CellAddress {
+                        row: row_idx,
+                        col: col_idx,
+                    });
+                }
+            }
+        }
+        matches
+    }
+
+    pub fn clear_save_request(&mut self) {
+        self.save_requested = false;
+    }
+
+    pub fn clear_dirty_and_changes(&mut self) {
+        self.dirty = false;
+        self.changes.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.baseline = self.workbook.clone();
+    }
+
+    pub fn take_open_request(&mut self) -> Option<PathBuf> {
+        self.open_requested.take()
+    }
+
+    pub fn take_open_picker_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_picker_requested)
+    }
+
+    pub fn pending_open_after_save(&self) -> Option<&PathBuf> {
+        self.open_after_save.as_ref()
+    }
+
+    pub fn take_open_after_save(&mut self) -> Option<PathBuf> {
+        self.open_after_save.take()
+    }
+
+    pub fn clear_open_after_save(&mut self) {
+        self.open_after_save = None;
+        self.movement_trail = None;
+    }
+
+    pub fn begin_open_picker(&mut self, root: &std::path::Path, candidates: Vec<CandidateFile>) {
+        self.mode = Mode::OpenPicker;
+        self.open_picker_root = Some(root.to_path_buf());
+        self.open_picker_candidates = candidates;
+        self.open_picker_query.clear();
+        self.open_picker_selected = 0;
+        self.status = String::from("Select workbook (Enter open, Esc cancel)");
+    }
+
+    pub fn filtered_candidates(&self) -> Vec<&CandidateFile> {
+        filter_candidates(&self.open_picker_candidates, &self.open_picker_query)
+    }
+
+    pub fn replace_workbook(&mut self, workbook: WorkbookModel) -> Result<(), AppError> {
+        if workbook.sheets.is_empty() {
+            return Err(AppError::NoSheets);
+        }
+        self.workbook = workbook;
+        self.sheet_index = self
+            .workbook
+            .active_sheet_index
+            .min(self.workbook.sheets.len() - 1);
+        self.cursor = self.workbook.sheets[self.sheet_index]
+            .active_cell
+            .unwrap_or(CellAddress { row: 0, col: 0 });
+        let top_left = self.workbook.sheets[self.sheet_index].top_left_cell;
+        self.row_offset = top_left.map_or(0, |cell| cell.row);
+        self.col_offset = top_left.map_or(0, |cell| cell.col);
+        self.mode = Mode::Normal;
+        self.edit_buffer.clear();
+        self.edit_caret = 0;
+        self.dirty = false;
+        self.changes.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.baseline = self.workbook.clone();
+        self.clamp_cursor_to_current_sheet();
+        self.apply_sheet_view();
+        self.save_requested = false;
+        self.quit_requested = false;
+        self.quit_after_save = false;
+        self.open_path_buffer.clear();
+        self.open_picker_requested = false;
+        self.open_picker_root = None;
+        self.open_picker_candidates.clear();
+        self.open_picker_query.clear();
+        self.open_picker_selected = 0;
+        self.open_requested = None;
+        self.open_confirm_path = None;
+        self.open_after_save = None;
+        self.address_buffer.clear();
+        self.search_buffer.clear();
+        self.search_match_index = None;
+        self.caret_visible = false;
+        self.jump_animation = None;
+        Ok(())
+    }
+
+    fn clamp_cursor_to_current_sheet(&mut self) {
+        if let Some(sheet) = self.workbook.sheet(self.sheet_index) {
+            self.cursor.row = self.cursor.row.min(sheet.rows.max(1) - 1);
+            self.cursor.col = self.cursor.col.min(sheet.cols.max(1) - 1);
+        }
+    }
+
+    fn apply_sheet_view(&mut self) {
+        let sheet = &self.workbook.sheets[self.sheet_index];
+        self.cursor = sheet.active_cell.unwrap_or(CellAddress { row: 0, col: 0 });
+        let top_left = sheet.top_left_cell;
+        self.row_offset = top_left.map_or(0, |cell| cell.row);
+        self.col_offset = top_left.map_or(0, |cell| cell.col);
+        self.clamp_cursor_to_current_sheet();
+        self.ensure_cursor_visible();
+    }
+
+    pub fn set_workbook_path(&mut self, path: &std::path::Path) {
+        self.workbook_path = Some(path.to_path_buf());
+        self.apply_settings(self.settings_store.load(path));
+    }
+
+    pub fn replace_workbook_at(
+        &mut self,
+        workbook: WorkbookModel,
+        path: &std::path::Path,
+    ) -> Result<(), AppError> {
+        self.replace_workbook(workbook)?;
+        self.set_workbook_path(path);
+        Ok(())
+    }
+
+    fn apply_settings(&mut self, settings: WorkbookSettings) {
+        self.spotlight_enabled = settings.spotlight_enabled;
+        self.freeze_enabled = settings.freeze_enabled;
+        self.frozen_rows = if settings.freeze_enabled {
+            settings.frozen_rows
+        } else {
+            0
+        };
+        self.frozen_cols = if settings.freeze_enabled {
+            settings.frozen_cols
+        } else {
+            0
+        };
+        self.ensure_cursor_visible();
+    }
+
+    pub fn save_settings(&mut self) {
+        let Some(path) = &self.workbook_path else {
+            return;
+        };
+        let settings = WorkbookSettings {
+            spotlight_enabled: self.spotlight_enabled,
+            frozen_rows: self.frozen_rows,
+            frozen_cols: self.frozen_cols,
+            freeze_enabled: self.freeze_enabled,
+        };
+        let _ = self.settings_store.save(path, settings);
+    }
+
+    pub fn record_change(&mut self, change: CellChange) {
+        if let Some(existing) = self
+            .changes
+            .iter_mut()
+            .find(|item| item.sheet_index == change.sheet_index && item.address == change.address)
+        {
+            existing.value = change.value;
+            return;
+        }
+        self.changes.push(change);
+    }
+
+    pub fn refresh_change(&mut self, address: CellAddress) {
+        self.refresh_change_at(self.sheet_index, address);
+    }
+
+    pub(crate) fn refresh_change_at(&mut self, sheet_index: usize, address: CellAddress) {
+        let current = self
+            .workbook
+            .sheet(sheet_index)
+            .and_then(|sheet| sheet.get(address))
+            .map_or_else(String::new, str::to_owned);
+        let before = self
+            .baseline
+            .sheet(sheet_index)
+            .and_then(|sheet| sheet.get(address))
+            .map_or_else(String::new, str::to_owned);
+        self.changes
+            .retain(|change| change.sheet_index != sheet_index || change.address != address);
+        if current != before {
+            self.changes.push(CellChange {
+                sheet_index,
+                address,
+                before,
+                value: current,
+            });
+        }
+        self.dirty = !self.changes.is_empty();
+    }
+
+    pub fn comparison(&self) -> Option<(&str, &str)> {
+        let address = self.cursor;
+        let current = self.workbook.sheet(self.sheet_index)?.get(address)?;
+        let change = self
+            .changes
+            .iter()
+            .find(|change| change.sheet_index == self.sheet_index && change.address == address)?;
+        Some((&change.before, current))
+    }
+
+    pub fn edit_comparison(&self) -> Option<(&str, &str)> {
+        let before = self.baseline.sheet(self.sheet_index)?.get(self.cursor)?;
+        Some((before, self.edit_buffer.as_str()))
+    }
+
+    pub fn edit_status_line(&self) -> String {
+        self.edit_comparison()
+            .map_or_else(String::new, |(before, current)| {
+                format!("Before: {before} | Current: {current}")
+            })
+    }
+
+    pub fn undo(&mut self) -> Result<(), AppError> {
+        let Some(batch) = self.undo_stack.pop() else {
+            return Ok(());
+        };
+        for change in &batch.changes {
+            self.workbook
+                .sheet_mut(change.sheet_index)
+                .ok_or(AppError::InvalidSheet(change.sheet_index))?
+                .set(change.address, change.before.clone());
+        }
+        if let Some(change) = batch.changes.first() {
+            self.sheet_index = change.sheet_index;
+            self.cursor = change.address;
+        }
+        for change in &batch.changes {
+            self.refresh_change_at(change.sheet_index, change.address);
+        }
+        self.redo_stack.push(batch);
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(())
+    }
+
+    pub fn redo(&mut self) -> Result<(), AppError> {
+        let Some(batch) = self.redo_stack.pop() else {
+            return Ok(());
+        };
+        for change in &batch.changes {
+            self.workbook
+                .sheet_mut(change.sheet_index)
+                .ok_or(AppError::InvalidSheet(change.sheet_index))?
+                .set(change.address, change.value.clone());
+        }
+        if let Some(change) = batch.changes.first() {
+            self.sheet_index = change.sheet_index;
+            self.cursor = change.address;
+        }
+        for change in &batch.changes {
+            self.refresh_change_at(change.sheet_index, change.address);
+        }
+        self.undo_stack.push(batch);
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(())
+    }
+
+    fn ensure_cursor_visible(&mut self) {
+        let effective_frozen = self.effective_frozen_rows();
+        let data_rows = self.data_viewport_rows();
+        self.row_offset = if self.frozen_rows == 0 {
+            self.cursor.row
+        } else {
+            self.row_offset.max(effective_frozen)
+        };
+        if self.frozen_rows > 0 && self.cursor.row >= effective_frozen {
+            if self.cursor.row < self.row_offset {
+                self.row_offset = self.cursor.row.max(effective_frozen);
+            }
+            if self.cursor.row >= self.row_offset + data_rows {
+                self.row_offset = self.cursor.row + 1 - data_rows;
+            }
+        }
+        if self.cursor.col < self.col_offset {
+            self.col_offset = self.cursor.col.max(self.effective_frozen_cols());
+        }
+        let frozen_cols = self.effective_frozen_cols();
+        let data_cols = self.data_viewport_cols_for(self.viewport_cols);
+        if self.cursor.col >= frozen_cols && self.cursor.col >= self.col_offset + data_cols {
+            self.col_offset = self.cursor.col + 1 - data_cols;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::WorkbookModel;
+
+    fn test_app() -> App {
+        let wb = WorkbookModel {
+            sheets: vec![crate::model::SheetModel {
+                name: "Sheet1".into(),
+                rows: 50,
+                cols: 10,
+                cells: vec![vec![String::new(); 10]; 50],
+                active_cell: None,
+                top_left_cell: None,
+            }],
+            active_sheet_index: 0,
+        };
+        App::new(wb).unwrap()
+    }
+
+    fn assert_cursor_in_visible_range(app: &App, label: &str) {
+        let effective_frozen = app.frozen_rows.min(app.viewport_rows);
+        if app.cursor.row < effective_frozen {
+            // Cursor in frozen zone — always visible
+            return;
+        }
+        let data_rows = app.viewport_rows.saturating_sub(effective_frozen).max(1);
+        assert!(
+            app.cursor.row >= app.row_offset,
+            "{label}: cursor row {} < row_offset {}",
+            app.cursor.row,
+            app.row_offset
+        );
+        assert!(
+            app.cursor.row < app.row_offset + data_rows,
+            "{label}: cursor row {} >= row_offset {} + data_rows {}",
+            app.cursor.row,
+            app.row_offset,
+            data_rows
+        );
+    }
+
+    #[test]
+    fn row_offset_after_freeze_toggle_prevents_overlap() {
+        // Bug: when freeze is OFF then ON with cursor in the frozen zone,
+        // row_offset was not adjusted, causing data rows to overlap frozen rows.
+        let mut app = test_app();
+        // Move cursor to a data row (row 5)
+        app.cursor = CellAddress { row: 5, col: 0 };
+        app.set_viewport(20, 8);
+        // row_offset should be >= 4
+        assert!(app.row_offset >= 4, "initial row_offset >= 4");
+        // Toggle freeze OFF: row_offset = cursor.row = 5
+        app.frozen_rows = 0;
+        app.set_viewport(20, 8);
+        assert_eq!(app.row_offset, 5, "freeze off row_offset = cursor.row");
+        // Move cursor to frozen zone (row 0)
+        app.cursor = CellAddress { row: 0, col: 0 };
+        app.set_viewport(20, 8);
+        assert_eq!(app.row_offset, 0, "cursor at 0, row_offset = 0");
+        // Toggle freeze ON: row_offset should be >= 4
+        app.frozen_rows = 4;
+        app.set_viewport(20, 8);
+        assert!(
+            app.row_offset >= 4,
+            "after freeze re-enable, row_offset {} >= 4",
+            app.row_offset
+        );
+        assert_cursor_in_visible_range(&app, "freeze re-enable");
+    }
+
+    #[test]
+    fn cursor_visible_after_page_down_with_frozen_rows() {
+        // PageDown should move cursor by (viewport_rows - frozen_rows) data rows,
+        // and the cursor must always land in the visible rendered range.
+        let mut app = test_app();
+        // Default: frozen_rows=4, viewport_rows=20, cursor at (0,0)
+        let old_row = app.cursor.row;
+        apply_action(&mut app, AppAction::Page { row_delta: 1 }).expect("page down");
+        assert_eq!(
+            app.cursor.row,
+            old_row + app.viewport_rows - app.frozen_rows,
+            "page down moved by data rows, not viewport rows"
+        );
+        assert_cursor_in_visible_range(&app, "page down 1");
+
+        // Second page down
+        let old_row = app.cursor.row;
+        apply_action(&mut app, AppAction::Page { row_delta: 1 }).expect("page down 2");
+        assert_eq!(
+            app.cursor.row,
+            old_row + app.viewport_rows - app.frozen_rows,
+            "page down 2 moved by data rows"
+        );
+        assert_cursor_in_visible_range(&app, "page down 2");
+    }
+
+    #[test]
+    fn cursor_visible_after_page_up_with_frozen_rows() {
+        let mut app = test_app();
+        // Move cursor well past frozen zone
+        app.cursor = CellAddress { row: 30, col: 0 };
+        app.set_viewport(20, 8);
+        assert_cursor_in_visible_range(&app, "after jump to 30");
+
+        // PageUp should move back by data rows and stay visible
+        apply_action(&mut app, AppAction::Page { row_delta: -1 }).expect("page up");
+        assert_cursor_in_visible_range(&app, "page up 1");
+
+        // PageUp again into frozen zone
+        apply_action(&mut app, AppAction::Page { row_delta: -1 }).expect("page up 2");
+        assert_cursor_in_visible_range(&app, "page up 2");
+
+        // PageUp again — cursor should stop at 0 and row_offset >= frozen_rows
+        apply_action(&mut app, AppAction::Page { row_delta: -1 }).expect("page up 3");
+        assert_cursor_in_visible_range(&app, "page up 3");
+        assert!(
+            app.row_offset >= app.frozen_rows,
+            "row_offset {} >= frozen_rows {} after page up to frozen zone",
+            app.row_offset,
+            app.frozen_rows
+        );
+    }
+
+    fn test_multi_sheet_app() -> App {
+        let wb = WorkbookModel {
+            sheets: vec![
+                crate::model::SheetModel {
+                    name: "Large".into(),
+                    rows: 200,
+                    cols: 50,
+                    cells: vec![vec![String::new(); 50]; 200],
+                    active_cell: None,
+                    top_left_cell: None,
+                },
+                crate::model::SheetModel {
+                    name: "Small".into(),
+                    rows: 5,
+                    cols: 3,
+                    cells: vec![vec![String::new(); 3]; 5],
+                    active_cell: None,
+                    top_left_cell: None,
+                },
+            ],
+            active_sheet_index: 0,
+        };
+        App::new(wb).unwrap()
+    }
+
+    fn assert_cursor_within_sheet(app: &App, label: &str) {
+        let (rows, cols) = app.current_sheet_rows_cols().expect("sheet exists");
+        assert!(
+            app.cursor.row < rows,
+            "{label}: cursor row {} >= rows {}",
+            app.cursor.row,
+            rows
+        );
+        assert!(
+            app.cursor.col < cols,
+            "{label}: cursor col {} >= cols {}",
+            app.cursor.col,
+            cols
+        );
+        assert!(
+            app.row_offset < rows,
+            "{label}: row_offset {} >= rows {}",
+            app.row_offset,
+            rows
+        );
+        assert!(
+            app.col_offset < cols,
+            "{label}: col_offset {} >= cols {}",
+            app.col_offset,
+            cols
+        );
+    }
+
+    #[test]
+    fn sheet_switch_clamps_cursor_from_large_to_small_without_freeze() {
+        let mut app = test_multi_sheet_app();
+        // Disable freeze so offsets follow cursor directly
+        app.frozen_rows = 0;
+        app.frozen_cols = 0;
+        // Position cursor far into the large sheet
+        app.cursor = CellAddress { row: 150, col: 30 };
+        app.set_viewport(20, 8);
+        // Switch to small sheet (5 rows, 3 cols)
+        apply_action(&mut app, AppAction::SheetNext).expect("switch to small sheet");
+        assert_eq!(app.sheet_index, 1, "on small sheet");
+        assert_cursor_within_sheet(&app, "large->small no freeze");
+        assert_cursor_in_visible_range(&app, "large->small no freeze");
+        assert!(app.cursor.row <= 4, "cursor.row {} <= 4", app.cursor.row);
+        assert!(app.cursor.col <= 2, "cursor.col {} <= 2", app.cursor.col);
+        assert!(app.row_offset <= 4, "row_offset {} <= 4", app.row_offset);
+        assert!(app.col_offset <= 2, "col_offset {} <= 2", app.col_offset);
+    }
+
+    #[test]
+    fn sheet_switch_clamps_cursor_from_large_to_small_with_freeze() {
+        let mut app = test_multi_sheet_app();
+        // Freeze enabled (default frozen_rows=4, frozen_cols=2)
+        app.frozen_rows = 4;
+        app.frozen_cols = 2;
+        // Position cursor far into the large sheet
+        app.cursor = CellAddress { row: 150, col: 30 };
+        app.set_viewport(20, 8);
+        // Switch to small sheet (5 rows, 3 cols)
+        apply_action(&mut app, AppAction::SheetNext).expect("switch to small sheet");
+        assert_eq!(app.sheet_index, 1, "on small sheet");
+        assert_cursor_within_sheet(&app, "large->small with freeze");
+        assert_cursor_in_visible_range(&app, "large->small with freeze");
+        // cursor should be clamped to small sheet bounds
+        assert!(app.cursor.row <= 4, "cursor.row {} <= 4", app.cursor.row);
+        assert!(app.cursor.col <= 2, "cursor.col {} <= 2", app.cursor.col);
+        // row_offset must be >= frozen_rows and <= 4
+        assert!(
+            app.row_offset >= app.frozen_rows.min(4),
+            "row_offset {} >= {}",
+            app.row_offset,
+            app.frozen_rows.min(4)
+        );
+        assert!(app.row_offset <= 4, "row_offset {} <= 4", app.row_offset);
+    }
+
+    #[test]
+    fn sheet_switch_from_small_to_large_preserves_valid_cursor() {
+        let mut app = test_multi_sheet_app();
+        // Start on small sheet (index 1)
+        app.sheet_index = 1;
+        app.cursor = CellAddress { row: 2, col: 1 };
+        app.set_viewport(20, 8);
+        // Switch to large sheet (index 0)
+        apply_action(&mut app, AppAction::SheetPrevious).expect("switch to large sheet");
+        assert_eq!(app.sheet_index, 0, "on large sheet");
+        // Cursor (2, 1) is valid on large sheet — should be preserved
+        assert_eq!(app.cursor.row, 2, "cursor row preserved");
+        assert_eq!(app.cursor.col, 1, "cursor col preserved");
+        assert_cursor_within_sheet(&app, "small->large");
+        assert_cursor_in_visible_range(&app, "small->large");
+    }
+
+    #[test]
+    fn sheet_switch_round_trip_cursor_always_visible() {
+        let mut app = test_multi_sheet_app();
+        // Large sheet, cursor deep
+        app.cursor = CellAddress { row: 100, col: 20 };
+        app.set_viewport(20, 8);
+        // Switch to small sheet
+        apply_action(&mut app, AppAction::SheetNext).expect("switch to small");
+        assert_cursor_within_sheet(&app, "round 1: small");
+        assert_cursor_in_visible_range(&app, "round 1: small");
+        // Switch back to large sheet
+        apply_action(&mut app, AppAction::SheetPrevious).expect("switch to large");
+        assert_cursor_within_sheet(&app, "round 1: large");
+        assert_cursor_in_visible_range(&app, "round 1: large");
+        // Small to large again
+        apply_action(&mut app, AppAction::SheetNext).expect("switch to small 2");
+        assert_cursor_within_sheet(&app, "round 2: small");
+        assert_cursor_in_visible_range(&app, "round 2: small");
+    }
+
+    #[test]
+    fn sheet_switch_previous_clamps_from_large_to_small() {
+        let mut app = test_multi_sheet_app();
+        // Start on sheet 1 (small), go to sheet 0 (large), position deep, go back
+        // Move to large sheet
+        app.sheet_index = 1;
+        app.cursor = CellAddress { row: 0, col: 0 };
+        app.set_viewport(20, 8);
+        // Switch to large (SheetPrevious from index 1 wraps to index 0)
+        apply_action(&mut app, AppAction::SheetPrevious).expect("small to large");
+        // Now on large, position cursor deep
+        app.cursor = CellAddress { row: 180, col: 40 };
+        app.set_viewport(20, 8);
+        // Switch back to small (SheetPrevious from index 0 wraps to index 1)
+        apply_action(&mut app, AppAction::SheetPrevious).expect("large to small");
+        assert_eq!(app.sheet_index, 1, "back on small sheet");
+        assert_cursor_within_sheet(&app, "prev: large->small");
+        assert_cursor_in_visible_range(&app, "prev: large->small");
+        assert!(app.cursor.row <= 4, "cursor.row {} <= 4", app.cursor.row);
+        assert!(app.cursor.col <= 2, "cursor.col {} <= 2", app.cursor.col);
+    }
+
+    #[test]
+    fn cursor_visible_after_move_down_and_up_with_frozen_rows() {
+        let mut app = test_app();
+        // Move down from frozen zone into data rows
+        for _ in 0..6 {
+            apply_action(
+                &mut app,
+                AppAction::Move {
+                    row_delta: 1,
+                    col_delta: 0,
+                },
+            )
+            .expect("move down");
+            assert_cursor_in_visible_range(&app, "move down");
+        }
+        assert_eq!(app.cursor.row, 6, "moved 6 steps down");
+        assert!(
+            app.row_offset >= app.frozen_rows,
+            "row_offset >= frozen_rows after moving into data"
+        );
+
+        // Move up back into frozen zone
+        for _ in 0..6 {
+            apply_action(
+                &mut app,
+                AppAction::Move {
+                    row_delta: -1,
+                    col_delta: 0,
+                },
+            )
+            .expect("move up");
+            assert_cursor_in_visible_range(&app, "move up");
+        }
+        assert_eq!(app.cursor.row, 0, "moved back to row 0");
+        assert!(
+            app.row_offset >= app.frozen_rows,
+            "row_offset {} >= frozen_rows {} after moving into frozen zone",
+            app.row_offset,
+            app.frozen_rows
+        );
+    }
+}
