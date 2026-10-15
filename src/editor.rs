@@ -2,6 +2,11 @@ use crate::app::{App, AppError};
 use crate::model::{CellChange, CellChangeBatch};
 
 pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
+    // 视图态排序与编辑语义冲突（编辑按下标定位），进入编辑前先复位排序。
+    let had_sort = app.sort_active();
+    if had_sort {
+        app.clear_sort();
+    }
     let sheet = app
         .workbook
         .sheet(app.sheet_index)
@@ -12,7 +17,11 @@ pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
     app.edit_caret = app.edit_buffer.chars().count();
     app.caret_visible = true;
     app.mode = crate::app::Mode::Insert;
-    app.status = format!("Editing {}", app.cursor);
+    app.status = if had_sort {
+        format!("Editing {}（已复位排序）", app.cursor)
+    } else {
+        format!("Editing {}", app.cursor)
+    };
     Ok(())
 }
 

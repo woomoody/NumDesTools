@@ -149,7 +149,7 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         let actual_row = if visual_row < frozen_rows {
             visual_row
         } else {
-            app.row_offset + visual_row - frozen_rows
+            app.data_row_at(app.row_offset + visual_row - frozen_rows)
         };
         let row_header = Cell::from((actual_row + 1).to_string());
         let row_spotlight = app.spotlight_enabled && app.cursor.row == actual_row;

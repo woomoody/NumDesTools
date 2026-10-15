@@ -84,6 +84,8 @@ pub enum AppAction {
     ToggleSpotlight,
     ToggleFreeze,
     ClearFreeze,
+    SortColumn { ascending: bool },
+    ClearSort,
     SearchBegin,
     SearchChar(char),
     SearchBackspace,
@@ -107,6 +109,23 @@ pub enum AppError {
     Clipboard(#[from] crate::clipboard::ClipboardError),
     #[error("paste range is out of bounds")]
     PasteOutOfBounds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+/// 视图态排序：显示顺序只影响渲染/移动，不改动 `cells` 数据本身。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortView {
+    pub col: usize,
+    pub direction: SortDirection,
+    /// 可视行 -> 数据行
+    pub order: Vec<usize>,
+    /// 数据行 -> 可视行
+    pub rank: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +162,8 @@ pub struct App {
     pub freeze_enabled: bool,
     pub frozen_rows: usize,
     pub frozen_cols: usize,
+    /// 视图态排序（None = 按数据顺序显示）
+    pub sort: Option<SortView>,
     pub movement_trail: Option<MovementTrail>,
     pub jump_animation: Option<JumpAnimation>,
     pub address_buffer: String,
@@ -201,6 +222,7 @@ impl App {
             freeze_enabled: true,
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
+            sort: None,
             movement_trail: None,
             jump_animation: None,
             address_buffer: String::new(),
@@ -244,10 +266,108 @@ impl App {
             .map(|sheet| sheet.loaded_rows())
     }
 
+    /// 视图态排序是否生效。
+    pub fn sort_active(&self) -> bool {
+        self.sort.is_some()
+    }
+
+    /// 可视行 -> 数据行（无排序时恒等映射）。
+    pub fn data_row_at(&self, visual_row: usize) -> usize {
+        self.sort
+            .as_ref()
+            .and_then(|sort| sort.order.get(visual_row).copied())
+            .unwrap_or(visual_row)
+    }
+
+    /// 数据行 -> 可视行（无排序时恒等映射）。
+    pub fn visual_row_of(&self, data_row: usize) -> usize {
+        self.sort
+            .as_ref()
+            .and_then(|sort| sort.rank.get(data_row).copied())
+            .unwrap_or(data_row)
+    }
+
+    /// 按指定列建立视图态排序（只覆盖已加载的行，不改动数据本身）。
+    pub fn apply_sort(&mut self, col: usize, direction: SortDirection) {
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return;
+        };
+        let rows = sheet.loaded_rows();
+        let mut order: Vec<usize> = (0..rows).collect();
+        order.sort_by(|&a, &b| {
+            let left = sheet.get(CellAddress { row: a, col }).unwrap_or("");
+            let right = sheet.get(CellAddress { row: b, col }).unwrap_or("");
+            compare_cells(left, right, direction).then(a.cmp(&b))
+        });
+        let mut rank = vec![0usize; rows];
+        for (visual, &data) in order.iter().enumerate() {
+            rank[data] = visual;
+        }
+        let label = if direction == SortDirection::Ascending {
+            "升序"
+        } else {
+            "降序"
+        };
+        self.status = format!("已按 {} 列{label}排序（{rows} 行）", column_label(col));
+        self.sort = Some(SortView {
+            col,
+            direction,
+            order,
+            rank,
+        });
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+    }
+
+    /// 清除视图态排序，恢复数据顺序。
+    pub fn clear_sort(&mut self) {
+        if self.sort.take().is_some() {
+            self.status = String::from("已清除排序（回到数据顺序）");
+            self.set_viewport(self.viewport_rows, self.viewport_cols);
+        }
+    }
+
+    /// 已加载行数内、按可视顺序步进；返回目标数据行。
+    pub fn step_visual_row(&self, from_data: usize, delta: isize) -> usize {
+        let loaded = self.sheet_loaded_rows(self.sheet_index).unwrap_or(0);
+        if loaded == 0 {
+            return from_data;
+        }
+        let current = self.visual_row_of(from_data) as isize;
+        let target = (current + delta).clamp(0, loaded as isize - 1) as usize;
+        self.data_row_at(target)
+    }
+
     pub fn set_viewport(&mut self, rows: usize, cols: usize) {
         self.viewport_rows = rows.max(1);
         self.viewport_cols = cols.max(1);
         self.ensure_cursor_visible();
+    }
+
+    fn ensure_cursor_visible(&mut self) {
+        let effective_frozen = self.effective_frozen_rows();
+        let data_rows = self.data_viewport_rows();
+        let cursor_visual = self.visual_row_of(self.cursor.row);
+        self.row_offset = if self.frozen_rows == 0 {
+            cursor_visual
+        } else {
+            self.row_offset.max(effective_frozen)
+        };
+        if self.frozen_rows > 0 && cursor_visual >= effective_frozen {
+            if cursor_visual < self.row_offset {
+                self.row_offset = cursor_visual.max(effective_frozen);
+            }
+            if cursor_visual >= self.row_offset + data_rows {
+                self.row_offset = cursor_visual + 1 - data_rows;
+            }
+        }
+        if self.cursor.col < self.col_offset {
+            self.col_offset = self.cursor.col.max(self.effective_frozen_cols());
+        }
+        let frozen_cols = self.effective_frozen_cols();
+        let data_cols = self.data_viewport_cols_for(self.viewport_cols);
+        if self.cursor.col >= frozen_cols && self.cursor.col >= self.col_offset + data_cols {
+            self.col_offset = self.cursor.col + 1 - data_cols;
+        }
     }
 
     pub fn tick(&mut self) {
@@ -609,31 +729,51 @@ impl App {
         Ok(())
     }
 
-    fn ensure_cursor_visible(&mut self) {
-        let effective_frozen = self.effective_frozen_rows();
-        let data_rows = self.data_viewport_rows();
-        self.row_offset = if self.frozen_rows == 0 {
-            self.cursor.row
-        } else {
-            self.row_offset.max(effective_frozen)
-        };
-        if self.frozen_rows > 0 && self.cursor.row >= effective_frozen {
-            if self.cursor.row < self.row_offset {
-                self.row_offset = self.cursor.row.max(effective_frozen);
-            }
-            if self.cursor.row >= self.row_offset + data_rows {
-                self.row_offset = self.cursor.row + 1 - data_rows;
-            }
-        }
-        if self.cursor.col < self.col_offset {
-            self.col_offset = self.cursor.col.max(self.effective_frozen_cols());
-        }
-        let frozen_cols = self.effective_frozen_cols();
-        let data_cols = self.data_viewport_cols_for(self.viewport_cols);
-        if self.cursor.col >= frozen_cols && self.cursor.col >= self.col_offset + data_cols {
-            self.col_offset = self.cursor.col + 1 - data_cols;
-        }
+}
+
+/// 数值感知比较：两侧都能解析为数字时按数值比，否则按忽略大小写的文本比；
+/// 空值恒排最后（不受升降序影响）。
+fn compare_cells(left: &str, right: &str, direction: SortDirection) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() && right.is_empty() {
+        return Ordering::Equal;
     }
+    if left.is_empty() {
+        return Ordering::Greater;
+    }
+    if right.is_empty() {
+        return Ordering::Less;
+    }
+    let ordered = match (left.parse::<f64>(), right.parse::<f64>()) {
+        // 数值组内按数值比，并按方向反转
+        (Ok(a), Ok(b)) => {
+            let ord = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+            match direction {
+                SortDirection::Ascending => ord,
+                SortDirection::Descending => ord.reverse(),
+            }
+        }
+        // 文本组内按忽略大小写比较，同样按方向反转
+        (Err(_), Err(_)) => {
+            let ord = left.to_lowercase().cmp(&right.to_lowercase());
+            match direction {
+                SortDirection::Ascending => ord,
+                SortDirection::Descending => ord.reverse(),
+            }
+        }
+        // 类型分组恒定：数值在文本之前（不随升降序翻转），空值已在上方处理
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+    };
+    ordered
+}
+
+/// 列号 -> 列名（如 0 -> "A"）。
+pub fn column_label(col: usize) -> String {
+    let a1 = CellAddress { row: 0, col }.to_a1();
+    a1.chars().take_while(|c| c.is_ascii_alphabetic()).collect()
 }
 
 #[cfg(test)]

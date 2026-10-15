@@ -98,6 +98,10 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::F(6) => Some(AppAction::ToggleSpotlight),
             KeyCode::F(7) => Some(AppAction::ToggleFreeze),
             KeyCode::F(8) => Some(AppAction::ClearFreeze),
+            // VisiData 风格：`[` 升序 / `]` 降序 / `\` 清除排序（视图态，不改数据）
+            KeyCode::Char('[') => Some(AppAction::SortColumn { ascending: true }),
+            KeyCode::Char(']') => Some(AppAction::SortColumn { ascending: false }),
+            KeyCode::Char('\\') => Some(AppAction::ClearSort),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,

@@ -1,4 +1,4 @@
-use crate::app::{App, AppAction, AppError, Mode};
+use crate::app::{App, AppAction, AppError, Mode, SortDirection};
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::editor;
 use crate::model::{CellAddress, CellChange, CellChangeBatch};
@@ -190,6 +190,18 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.status = String::from("Freeze cleared");
             app.save_settings();
         }
+        AppAction::SortColumn { ascending } if app.mode == Mode::Normal => {
+            let col = app.cursor.col;
+            app.apply_sort(
+                col,
+                if ascending {
+                    SortDirection::Ascending
+                } else {
+                    SortDirection::Descending
+                },
+            );
+        }
+        AppAction::ClearSort if app.mode == Mode::Normal => app.clear_sort(),
         AppAction::SearchBegin if app.mode == Mode::Normal => {
             app.mode = Mode::Search;
             app.search_buffer.clear();
@@ -374,11 +386,15 @@ impl Clipboard for ActionClipboard {
 
 fn move_cursor(app: &mut App, row_delta: isize, col_delta: isize) -> Result<(), AppError> {
     let (rows, cols) = app.current_sheet_rows_cols()?;
-    let row = app
-        .cursor
-        .row
-        .saturating_add_signed(row_delta)
-        .min(rows - 1);
+    // 排序生效时按「可视顺序」上下移动（行号显示的是数据行号，便于回溯）。
+    let row = if row_delta != 0 && app.sort_active() {
+        app.step_visual_row(app.cursor.row, row_delta)
+    } else {
+        app.cursor
+            .row
+            .saturating_add_signed(row_delta)
+            .min(rows - 1)
+    };
     let col = app
         .cursor
         .col
