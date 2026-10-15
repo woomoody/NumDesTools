@@ -1,6 +1,10 @@
 # lazyxlsx
 
-最小独立 Rust TUI 演示，用于浏览/编辑 `.xlsx`（多 sheet）并做原地覆盖保存（临时文件 + 原子替换）。
+独立 Rust TUI，用于浏览/编辑 `.xlsx`（多 sheet）并做原地覆盖保存（临时文件 + 原子替换）。
+
+- **位置**：`NumDesTools-xlsx-tui\tools\lazyxlsx`（独立 git 仓，本工程同时保留早期版 `tools\xlsx-tui` 与 `tools\xlsx-tui-poc`）
+- **定位**：`NumDesTools.XlsxEditor`（WPF）的终端版；在 yazi / lazygit 工作流里就地查看与编辑表格
+- **源码说明**：2026-10 该目录曾被删除且未入库，后从 agent 会话转录重放恢复（方法见 skill `recover-lost-source-from-transcripts`）；路线图见 `docs/plans/2026-10-15-lazyxlsx-roadmap.md`
 
 ## 启动
 
@@ -14,10 +18,42 @@ cargo run --manifest-path tools/lazyxlsx/Cargo.toml -- --dump path\to\file.xlsx
 
 不带路径启动会直接进入 TUI 的工作簿选择器（可在应用内筛选并打开）。
 
+## 大表加载（懒加载）
+
+打开大表时不再阻塞等待全量解析：
+
+1. **探针**：只流式读取 worksheet 头部（`dimension` + 视图状态）拿到行列维度，立即渲染首屏（不整读 ZIP entry、不做 DOM 解析）；
+2. **后台流式填充**：由后台线程用 `quick-xml` 顺序扫描工作表 XML，按 400 行一批送入 UI；加载期间状态栏显示 `Loading <sheet>: <已加载>/<总数> rows — Esc 取消`；
+3. **取消**：`Esc` 停止加载并保留已读到的行（不退出程序）；切表或再次打开会重新评估是否需要加载；
+4. **内存护栏**：每行宽度按 `dimension` 截断（部分工作簿含远列格式残留，不截断会把行宽撑到上万列并吃光内存）。
+
+实测基线（`docs/bench/2026-10-15-baseline.json`）：
+
+| 文件 | 规模 | 首屏 | 前 N 行到屏 | 全表加载 | 峰值内存 |
+|---|---|---|---|---|---|
+| ActivityClientData.xlsx | 0.44MB / 2493×34 | 8 ms | 109 ms | 2.5 s | — |
+| Item.xlsx | 22.8MB / 77426×85（解压 260MB XML） | 9 ms | 103 ms | ~0.8 s | 287 MB |
+
+（修复前：Item.xlsx 首屏永不出现、全量解析 ~83 s、峰值内存 35 GB。）
+
+### 性能追踪与基准
+
+```powershell
+# 一次性跑「流式读取 + TUI 首屏」基准，写入 docs\bench\<日期>-baseline.json
+pwsh -File scripts\bench-open.ps1
+pwsh -File scripts\bench-open.ps1 -Files 'C:\path\a.xlsx' -Rows 200
+
+# 只跑流式读取基准
+cargo run --release --example bench_stream -- "C:\path\file.xlsx" Sheet1 200
+
+# 可选：把 TUI 首屏里程碑写入 trace 文件（默认 %LOCALAPPDATA%\lazyxlsx\trace.log）
+$env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
+```
+
 ## 已支持操作
 
 - 方向键：单元格移动
-- Vim-style large jumps：`Ctrl+D`/`Ctrl+U` 整页，`Ctrl+F` 搜索，`Ctrl+B` 已移除，`g` 首行，`G` 末行
+- Vim-style large jumps：`Ctrl+D`/`Ctrl+U` 整页，`Ctrl+F` 搜索，`g` 首行，`G` 末行
 - `Ctrl+G`：输入 A1 地址（例如 `A1`、`B62131`）并跳转
 - 鼠标左键：定位单元格
 - 鼠标滚轮 / `PageUp` / `PageDown`：按页滚动行
@@ -28,7 +64,7 @@ cargo run --manifest-path tools/lazyxlsx/Cargo.toml -- --dump path\to\file.xlsx
 - `Ctrl+Z` / `Ctrl+Y`：Normal 模式逐次撤销 / 重做已提交编辑；编辑态不会触发
 - `Ctrl+S`：保存（先写 `*.xlsx.tui.tmp`，成功后替换原文件）
 - `Ctrl+O`：从当前工作簿所在目录递归扫描 `.xlsx` 打开选择器（dirty 时先确认 save/discard/cancel）
-- `q` / `Esc`：退出（dirty 时进入确认）
+- `q` / `Esc`：退出（dirty 时进入确认）；**加载中 `Esc` = 取消加载**
 - dirty 退出确认：`s` 保存并退出，`y` 放弃并退出，`n` 取消
 - `?`：帮助弹窗
 - `F6`：切换当前单元格的行/列 spotlight 标记（默认开启）；当前单元格保持稳定强高亮，移动后上一单元格短暂弱高亮并按 tick 淡出
@@ -50,11 +86,12 @@ cargo install --path tools/lazyxlsx --force --locked
 
 ## 保存行为（本演示）
 
-- 读取展示使用 `calamine`
+- 展示读取：小表走 `calamine` 全量读取；大表走 `quick-xml` 流式读取（见上）
 - 保存不使用 `umya-spreadsheet`
 - 保存时仅补丁修改目标 worksheet XML，其他 ZIP entry 走 raw-copy
 - 编辑文本写为 `inlineStr`，数字写 `<v>`
 - 未编辑公式单元格保留 `<f>`，不做公式计算/转换
+- 显示层限制：流式读取下「按样式格式化」的数值（如日期）显示为原始数值；编辑与保存不受影响
 
 ## dump 模式
 
@@ -79,7 +116,8 @@ cargo install --path tools/lazyxlsx --force --locked
 ## 明确不支持
 
 - 公式计算
-- 排序 / 筛选
+- 排序 / 筛选（路线图 M2）
 - 整行 / 整列选择
 - 样式、合并单元格、图表、图片编辑
+- 无头 JSON CLI（路线图 M4）
 - Ribbon / Excel-DNA 集成

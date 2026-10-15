@@ -1,0 +1,38 @@
+{
+  "rows_probe": 200,
+  "files": [
+    {
+      "file": "C:\\M1Work\\Public\\Excels\\Tables\\ActivityClientData.xlsx",
+      "size_mb": 0.44,
+      "stream": {
+        "sheet1": {
+          "rows": 200,
+          "first_row_ms": 6,
+          "elapsed_ms": 10
+        }
+      },
+      "tui": {
+        "loaded_done_rows": "2493",
+        "first_draw_ms": "8",
+        "first_rows_ms": "109 rows=2493"
+      }
+    },
+    {
+      "file": "C:\\M1Work\\Public\\Excels\\Tables\\Item.xlsx",
+      "size_mb": 22.78,
+      "stream": {
+        "sheet1": {
+          "rows": 200,
+          "first_row_ms": 54,
+          "elapsed_ms": 65
+        }
+      },
+      "tui": {
+        "loaded_done_rows": "77426",
+        "first_draw_ms": "9",
+        "first_rows_ms": "103 rows=800"
+      }
+    }
+  ],
+  "generated_at": "2026-10-15T18:59:59"
+}
