@@ -160,6 +160,12 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.status = format!("已按检测结果冻结前 {} 行（按文件记忆）", detection.rows);
             }
         }
+        AppAction::BeginSheetPicker if app.mode == Mode::Normal => app.begin_sheet_picker(),
+        AppAction::SheetPickerMove(delta) if app.mode == Mode::Sheets => {
+            app.move_sheet_picker(delta)
+        }
+        AppAction::SheetPickerSubmit if app.mode == Mode::Sheets => app.submit_sheet_picker(),
+        AppAction::SheetPickerCancel if app.mode == Mode::Sheets => app.cancel_sheet_picker(),
         AppAction::GroupCurrentColumn if app.mode == Mode::Normal => {
             if let Err(err) = app.open_group_view(crate::group::AggKind::Count, None) {
                 app.status = format!("分组失败: {err}");
@@ -754,6 +760,20 @@ fn execute_command(
                 },
             }
         }
+        "sheets" => app.begin_sheet_picker(),
+        "sheet" => {
+            if rest.eq_ignore_ascii_case("close") {
+                match app.close_current_sheet() {
+                    Ok(message) => app.status = message,
+                    Err(message) => app.status = message,
+                }
+            } else {
+                match app.switch_sheet_by_token(rest) {
+                    Ok(message) => app.status = message,
+                    Err(message) => app.status = format!("{message}（:sheets 查看列表）"),
+                }
+            }
+        }
         "export" => export_current_view(app, clipboard),
         "goto" => match CellAddress::from_a1(rest) {
             Some(address) => jump_to(app, address)?,
@@ -890,14 +910,26 @@ fn jump_to_row(app: &mut App, row: usize) -> Result<(), AppError> {
 }
 
 fn switch_sheet_next(app: &mut App) -> Result<(), AppError> {
-    app.sheet_index = (app.sheet_index + 1) % app.workbook.sheets.len();
-    clamp_cursor_to_sheet(app)?;
+    let count = app.workbook.sheets.len();
+    if count == 0 {
+        return Ok(());
+    }
+    let next = (app.sheet_index + 1) % count;
+    app.goto_sheet(next).map_err(AppError::SheetSwitch)?;
     Ok(())
 }
 
 fn switch_sheet_previous(app: &mut App) -> Result<(), AppError> {
-    app.sheet_index = (app.sheet_index + app.workbook.sheets.len() - 1) % app.workbook.sheets.len();
-    clamp_cursor_to_sheet(app)?;
+    let count = app.workbook.sheets.len();
+    if count == 0 {
+        return Ok(());
+    }
+    let previous = if app.sheet_index == 0 {
+        count - 1
+    } else {
+        app.sheet_index - 1
+    };
+    app.goto_sheet(previous).map_err(AppError::SheetSwitch)?;
     Ok(())
 }
 

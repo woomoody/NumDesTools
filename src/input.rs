@@ -128,6 +128,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char(':') => Some(AppAction::CommandBegin),
             KeyCode::F(9) => Some(AppAction::ApplyHeaderFreeze),
             KeyCode::Char('F') => Some(AppAction::GroupCurrentColumn),
+            KeyCode::F(10) => Some(AppAction::BeginSheetPicker),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,
@@ -179,6 +180,15 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Enter => Some(AppAction::CommandSubmit),
             KeyCode::Backspace => Some(AppAction::CommandBackspace),
             KeyCode::Char(c) => Some(AppAction::CommandChar(c)),
+            _ => None,
+        },
+        Mode::Sheets => match key.code {
+            KeyCode::Esc => Some(AppAction::SheetPickerCancel),
+            KeyCode::Enter => Some(AppAction::SheetPickerSubmit),
+            KeyCode::Up | KeyCode::Char('k') => Some(AppAction::SheetPickerMove(-1)),
+            KeyCode::Down | KeyCode::Char('j') => Some(AppAction::SheetPickerMove(1)),
+            KeyCode::Home => Some(AppAction::SheetPickerMove(isize::MIN)),
+            KeyCode::End => Some(AppAction::SheetPickerMove(isize::MAX)),
             _ => None,
         },
         Mode::Address => match key.code {

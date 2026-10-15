@@ -63,6 +63,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
     if app.mode == Mode::OpenConfirm {
         draw_open_confirm_overlay(frame, frame.size());
     }
+    if app.mode == Mode::Sheets {
+        draw_sheet_picker_overlay(frame, frame.size(), app);
+    }
     geometry
 }
 
@@ -73,6 +76,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Search => "SEARCH",
         Mode::Filter => "FILTER",
         Mode::Command => "COMMAND",
+        Mode::Sheets => "SHEETS",
         Mode::Help => "HELP",
         Mode::QuitConfirm => "QUIT",
         Mode::OpenPath => "OPEN",
@@ -441,7 +445,8 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
-        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :help",
+        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :sheets | :header | :help",
+        Mode::Sheets => "↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",
         Mode::OpenPath => "Type path | Enter open | Esc cancel",
@@ -472,6 +477,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F8: clear frozen rows and columns"),
         Line::from("F9: 自动检测表头行并冻结（本项目 # / 类型 / 中文名 四行表头约定）"),
         Line::from("Shift+F: 按当前列分组计数（结果作为只读临时表）| :group count|sum|min|max [值列] | :group close"),
+        Line::from("F10 或 :sheets: 工作表列表浮层（Enter 切换）| :sheet <序号|表名> 直接切表 | :sheet close 关闭临时表"),
         Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
         Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),
@@ -516,6 +522,44 @@ fn draw_open_path_overlay(frame: &mut Frame<'_>, area: Rect, current_path: &str)
     ];
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("Open File"))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
+fn draw_sheet_picker_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let lines = app.sheet_list_lines();
+    let window = lines
+        .len()
+        .min(area.height.saturating_sub(6) as usize)
+        .max(1);
+    let start = app
+        .sheet_picker_selected
+        .saturating_sub(window.saturating_sub(1));
+    let mut text = Vec::with_capacity(window + 1);
+    for (offset, line) in lines.iter().skip(start).take(window).enumerate() {
+        let index = start + offset;
+        let marker = if index == app.sheet_picker_selected {
+            "▸ "
+        } else {
+            "  "
+        };
+        let style = if index == app.sheet_picker_selected {
+            Style::default().fg(Color::Black).bg(Color::Cyan)
+        } else if index == app.sheet_index {
+            Style::default().fg(Color::Yellow)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        text.push(Line::from(format!("{marker}{line}")).style(style));
+    }
+    text.push(Line::from("Enter: 切换 | Esc: 取消 | ↑/↓ 或 j/k 选择"));
+    let popup = centered_rect(60, 60, area);
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            "工作表 {}/{}",
+            app.sheet_picker_selected + 1,
+            lines.len()
+        )))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }

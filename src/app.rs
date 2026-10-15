@@ -32,6 +32,7 @@ pub enum Mode {
     Search,
     Filter,
     Command,
+    Sheets,
     Help,
     QuitConfirm,
     OpenPath,
@@ -63,6 +64,10 @@ pub enum AppAction {
     DetectHeader,
     ApplyHeaderFreeze,
     GroupCurrentColumn,
+    BeginSheetPicker,
+    SheetPickerMove(isize),
+    SheetPickerSubmit,
+    SheetPickerCancel,
     BeginAddress,
     AddressChar(char),
     AddressBackspace,
@@ -139,6 +144,8 @@ pub enum AppError {
     Clipboard(#[from] crate::clipboard::ClipboardError),
     #[error("paste range is out of bounds")]
     PasteOutOfBounds,
+    #[error("sheet switch failed: {0}")]
+    SheetSwitch(String),
 }
 
 /// 手动列宽允许范围（下限与自适应一致，上限放宽到 80 显示格）。
@@ -212,6 +219,10 @@ pub struct App {
     pub header_detection: Option<crate::header::HeaderDetection>,
     /// 分组结果临时表在工作簿中的下标（只读，不写回文件）
     pub temp_sheet_index: Option<usize>,
+    /// 打开临时表前所在的工作表（关闭时回到这里）
+    pub temp_sheet_origin: Option<usize>,
+    /// sheet 列表浮层的选中项
+    pub sheet_picker_selected: usize,
     /// 视图态变换（排序 / 筛选）
     pub view: ViewState,
     /// 手动列宽覆盖：(sheet, col) -> 显示宽度
@@ -287,6 +298,8 @@ impl App {
             frozen_cols: DEFAULT_FROZEN_COLS,
             header_detection: None,
             temp_sheet_index: None,
+            temp_sheet_origin: None,
+            sheet_picker_selected: 0,
             view: ViewState::default(),
             col_width_overrides: std::collections::BTreeMap::new(),
             col_drag: None,
@@ -905,6 +918,175 @@ impl App {
         self.ensure_cursor_visible();
     }
 
+    /// 清除排序/筛选（切表时调用；搜索高亮保留，便于跨表搜索）。
+    pub fn reset_view_transforms(&mut self) {
+        if self.view_active() {
+            self.view.sort = None;
+            self.view.filter = None;
+            self.rebuild_view();
+        }
+    }
+
+    /// 切换到指定工作表（0 基），并复位视图变换。
+    pub fn goto_sheet(&mut self, index: usize) -> Result<(), String> {
+        let count = self.workbook.sheets.len();
+        if index >= count {
+            return Err(format!("工作表下标越界（共 {count} 张）"));
+        }
+        self.sheet_index = index;
+        self.reset_view_transforms();
+        let Ok((rows, cols)) = self.current_sheet_rows_cols() else {
+            return Err(String::from("工作表没有可用数据"));
+        };
+        self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
+        self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(())
+    }
+
+    /// 打开 sheet 列表浮层。
+    pub fn begin_sheet_picker(&mut self) {
+        self.mode = Mode::Sheets;
+        self.sheet_picker_selected = self
+            .sheet_index
+            .min(self.workbook.sheets.len().saturating_sub(1));
+        self.status = format!(
+            "工作表 {} 张（↑/↓ 或 j/k 选择，Enter 切换，Esc 取消）",
+            self.workbook.sheets.len()
+        );
+    }
+
+    /// 在 sheet 列表里移动选中项。
+    pub fn move_sheet_picker(&mut self, delta: isize) {
+        let count = self.workbook.sheets.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.sheet_picker_selected as isize;
+        self.sheet_picker_selected = (current + delta).clamp(0, count as isize - 1) as usize;
+    }
+
+    /// 确认切换。
+    pub fn submit_sheet_picker(&mut self) {
+        let target = self.sheet_picker_selected;
+        self.mode = Mode::Normal;
+        match self.goto_sheet(target) {
+            Ok(()) => {
+                let name = self
+                    .workbook
+                    .sheets
+                    .get(target)
+                    .map(|sheet| sheet.name.clone())
+                    .unwrap_or_else(|| target.to_string());
+                let rows = self.sheet_rows(target).unwrap_or(0);
+                self.status = format!(
+                    "已切换到 {}/{} · {name}（{rows} 行）",
+                    target + 1,
+                    self.workbook.sheets.len()
+                );
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    pub fn cancel_sheet_picker(&mut self) {
+        self.mode = Mode::Normal;
+        self.status = String::from("已取消切表");
+    }
+
+    /// sheet 列表浮层的一行文本（含当前标记与临时表标记）。
+    pub fn sheet_list_lines(&self) -> Vec<String> {
+        self.workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| {
+                let mut line = format!(
+                    "{}. {}  {}×{}",
+                    index + 1,
+                    sheet.name,
+                    sheet.rows,
+                    sheet.cols
+                );
+                if index == self.sheet_index {
+                    line.push_str("  ← 当前");
+                }
+                if self.temp_sheet_index == Some(index) {
+                    line.push_str("  [临时视图]");
+                }
+                line
+            })
+            .collect()
+    }
+
+    /// 按「1 基序号」或表名前缀/包含切换工作表。
+    pub fn switch_sheet_by_token(&mut self, token: &str) -> Result<String, String> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(String::from(
+                ":sheet 需要序号或表名，例如 :sheet 2 或 :sheet Sheet1",
+            ));
+        }
+        if let Ok(number) = trimmed.parse::<usize>() {
+            if number == 0 || number > self.workbook.sheets.len() {
+                return Err(format!(
+                    "序号 {number} 越界（1..{}）",
+                    self.workbook.sheets.len()
+                ));
+            }
+            let index = number - 1;
+            self.goto_sheet(index)?;
+            let name = self.workbook.sheets[index].name.clone();
+            return Ok(format!("已切换到第 {number} 张：{name}"));
+        }
+        let needle = trimmed.to_lowercase();
+        let exact = self
+            .workbook
+            .sheets
+            .iter()
+            .position(|sheet| sheet.name.to_lowercase() == needle);
+        let matches: Vec<usize> = match exact {
+            Some(index) => vec![index],
+            None => self
+                .workbook
+                .sheets
+                .iter()
+                .enumerate()
+                .filter(|(_, sheet)| sheet.name.to_lowercase().contains(&needle))
+                .map(|(index, _)| index)
+                .collect(),
+        };
+        match matches.as_slice() {
+            [] => Err(format!("没有匹配「{trimmed}」的工作表")),
+            [index] => {
+                let index = *index;
+                let name = self.workbook.sheets[index].name.clone();
+                self.goto_sheet(index)?;
+                Ok(format!("已切换到第 {} 张：{name}", index + 1))
+            }
+            many => {
+                let names = many
+                    .iter()
+                    .map(|index| self.workbook.sheets[*index].name.clone())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                Err(format!("「{trimmed}」匹配多张表，请指定序号: {names}"))
+            }
+        }
+    }
+
+    /// 关闭当前临时表（分组视图）；源文件工作表不能删除。
+    pub fn close_current_sheet(&mut self) -> Result<String, String> {
+        if self.is_temp_sheet() {
+            self.close_temp_sheet();
+            Ok(String::from("已关闭临时视图表"))
+        } else {
+            Err(String::from(
+                "源文件的工作表不能删除（只支持关闭分组等临时视图表）",
+            ))
+        }
+    }
+
     /// 当前是否停在分组结果临时表上（只读）。
     pub fn is_temp_sheet(&self) -> bool {
         self.temp_sheet_index == Some(self.sheet_index)
@@ -925,21 +1107,23 @@ impl App {
         column_label(col)
     }
 
-    /// 关闭分组结果临时表（若有）。
+    /// 关闭分组结果临时表（若有），并回到打开它之前的工作表。
     pub fn close_temp_sheet(&mut self) -> bool {
         let Some(index) = self.temp_sheet_index else {
             return false;
         };
+        let origin = self.temp_sheet_origin.take();
         self.temp_sheet_index = None;
         if index >= self.workbook.sheets.len() {
             return false;
         }
         self.workbook.sheets.remove(index);
-        if self.sheet_index >= self.workbook.sheets.len() {
-            self.sheet_index = self.workbook.sheets.len().saturating_sub(1);
-        } else if self.sheet_index > index {
-            self.sheet_index -= 1;
-        }
+        self.sheet_index = match origin {
+            Some(sheet) if sheet < self.workbook.sheets.len() => sheet,
+            _ => self
+                .sheet_index
+                .min(self.workbook.sheets.len().saturating_sub(1)),
+        };
         self.view = ViewState::default();
         self.set_viewport(self.viewport_rows, self.viewport_cols);
         true
@@ -989,12 +1173,14 @@ impl App {
         let groups = result.rows.len();
         let skipped = result.skipped_non_numeric;
         let truncated = result.truncated;
+        let origin = self.sheet_index;
 
         self.close_temp_sheet();
         let temp = crate::group::result_sheet(&result, &key_label);
         let index = self.workbook.sheets.len();
         self.workbook.sheets.push(temp);
         self.temp_sheet_index = Some(index);
+        self.temp_sheet_origin = Some(origin);
         self.sheet_index = index;
         self.cursor = CellAddress { row: 0, col: 0 };
         self.view = ViewState::default();
