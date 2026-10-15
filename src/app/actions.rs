@@ -138,6 +138,28 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.status = String::from("列宽已保存（按文件记忆）");
             }
         }
+        AppAction::DetectHeader if app.mode == Mode::Normal => {
+            let detection = app.detect_header();
+            app.header_detection = Some(detection);
+            app.status = format!(
+                "{}（当前冻结 {} 行；F9 应用检测结果）",
+                detection.describe(),
+                app.frozen_rows
+            );
+        }
+        AppAction::ApplyHeaderFreeze if app.mode == Mode::Normal => {
+            let detection = app.detect_header();
+            app.header_detection = Some(detection);
+            if detection.rows == 0 {
+                app.status = format!("{}，未改动冻结行", detection.describe());
+            } else {
+                app.freeze_enabled = true;
+                app.frozen_rows = detection.rows;
+                app.set_viewport(app.viewport_rows, app.viewport_cols);
+                app.save_settings();
+                app.status = format!("已按检测结果冻结前 {} 行（按文件记忆）", detection.rows);
+            }
+        }
         AppAction::BeginAddress if app.mode == Mode::Normal => {
             app.mode = Mode::Address;
             app.address_buffer.clear();
@@ -674,6 +696,26 @@ fn execute_command(
             }
         }
         "clear" => app.clear_view(),
+        "header" => {
+            let detection = app.detect_header();
+            app.header_detection = Some(detection);
+            if rest.eq_ignore_ascii_case("apply") {
+                if detection.rows == 0 {
+                    app.status = format!("{}，未改动冻结行", detection.describe());
+                } else {
+                    app.freeze_enabled = true;
+                    app.frozen_rows = detection.rows;
+                    app.set_viewport(app.viewport_rows, app.viewport_cols);
+                    app.save_settings();
+                    app.status =
+                        format!("{}，已冻结前 {} 行", detection.describe(), detection.rows);
+                }
+            } else if rest.is_empty() {
+                app.status = format!("{}（:header apply 一键冻结）", detection.describe());
+            } else {
+                app.status = format!(":header 只支持 apply，或省略参数仅检测（收到 {rest}）");
+            }
+        }
         "export" => export_current_view(app, clipboard),
         "goto" => match CellAddress::from_a1(rest) {
             Some(address) => jump_to(app, address)?,

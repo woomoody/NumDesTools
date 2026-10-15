@@ -126,6 +126,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             }
             KeyCode::Char('0') => Some(AppAction::ResetColumnWidth),
             KeyCode::Char(':') => Some(AppAction::CommandBegin),
+            KeyCode::F(9) => Some(AppAction::ApplyHeaderFreeze),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,

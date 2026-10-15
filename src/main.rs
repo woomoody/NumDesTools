@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use lazyxlsx::app::App;
 use lazyxlsx::dump::{render_dump, DumpOptions};
 use lazyxlsx::file_picker::scan_xlsx_files;
+use lazyxlsx::io::stream::{stream_sheet_rows, StreamOptions};
 use lazyxlsx::io::{load_workbook, probe_workbook};
 use lazyxlsx::loader::{LoadUpdate, SheetLoader};
 use lazyxlsx::model::{SheetModel, WorkbookModel};
@@ -13,7 +14,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 enum MainError {
     #[error(
-        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx"
+        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx"
     )]
     Usage,
     #[error("--dump requires exactly one path argument")]
@@ -88,6 +89,37 @@ fn main() -> Result<(), MainError> {
             );
         }
         [flag] if flag == "--dump" => return Err(MainError::DumpUsage),
+        [flag, path] if flag == "--header" => {
+            let workbook_path = PathBuf::from(path);
+            let probe = probe_workbook(&workbook_path)?;
+            let index = probe
+                .active_sheet_index
+                .min(probe.sheets.len().saturating_sub(1));
+            let info = probe.sheets.get(index).ok_or(MainError::Usage)?;
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            stream_sheet_rows(
+                &workbook_path,
+                &info.name,
+                &StreamOptions {
+                    max_rows: Some(lazyxlsx::header::MAX_HEADER_ROWS + 4),
+                    max_cols: None,
+                },
+                |_, cells| {
+                    rows.push(cells);
+                    true
+                },
+            )?;
+            let sheet = SheetModel {
+                name: info.name.clone(),
+                rows: info.rows.max(rows.len()),
+                cols: info.cols,
+                cells: rows,
+                active_cell: None,
+                top_left_cell: None,
+            };
+            let detection = lazyxlsx::header::detect_header(&sheet);
+            println!("{}: {}", info.name, detection.describe());
+        }
         [flag, path] if flag == "--export-view" => {
             let workbook_path = PathBuf::from(path);
             let target = lazyxlsx::export::default_export_path(&workbook_path);

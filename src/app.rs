@@ -60,6 +60,8 @@ pub enum AppAction {
     BeginColumnDrag { col: usize, x: u16 },
     ColumnDragTo { x: u16 },
     EndColumnDrag,
+    DetectHeader,
+    ApplyHeaderFreeze,
     BeginAddress,
     AddressChar(char),
     AddressBackspace,
@@ -205,6 +207,8 @@ pub struct App {
     pub freeze_enabled: bool,
     pub frozen_rows: usize,
     pub frozen_cols: usize,
+    /// 最近一次表头检测结果
+    pub header_detection: Option<crate::header::HeaderDetection>,
     /// 视图态变换（排序 / 筛选）
     pub view: ViewState,
     /// 手动列宽覆盖：(sheet, col) -> 显示宽度
@@ -278,6 +282,7 @@ impl App {
             freeze_enabled: true,
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
+            header_detection: None,
             view: ViewState::default(),
             col_width_overrides: std::collections::BTreeMap::new(),
             col_drag: None,
@@ -894,6 +899,17 @@ impl App {
         self.col_offset = top_left.map_or(0, |cell| cell.col);
         self.clamp_cursor_to_current_sheet();
         self.ensure_cursor_visible();
+    }
+
+    /// 检测当前工作表的表头行数（只扫描已加载的行）。
+    pub fn detect_header(&self) -> crate::header::HeaderDetection {
+        match self.workbook.sheet(self.sheet_index) {
+            Some(sheet) => crate::header::detect_header(sheet),
+            None => crate::header::HeaderDetection {
+                rows: 0,
+                confidence: 0.0,
+            },
+        }
     }
 
     /// 指定列手动列宽（无覆盖时为 None）。

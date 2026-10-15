@@ -470,6 +470,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F6: toggle row/column spotlight"),
         Line::from("F7: freeze rows/columns through the selected cell"),
         Line::from("F8: clear frozen rows and columns"),
+        Line::from("F9: 自动检测表头行并冻结（本项目 # / 类型 / 中文名 四行表头约定）"),
         Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
         Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),
