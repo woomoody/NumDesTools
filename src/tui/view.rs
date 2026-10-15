@@ -104,7 +104,7 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
 fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
     let sheet = &app.workbook.sheets[app.sheet_index];
-    let widths = column_widths(sheet);
+    let widths = effective_widths(app);
     let available_width = area.width.saturating_sub(ROW_HEADER_WIDTH + 2);
     let mut visible_cols = 0usize;
     let mut used_width = 0u16;
@@ -432,7 +432,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | / search | n/N match | [ ] sort | | filter | \\ clear view | Home/End 行首尾 | Ctrl+Home/End 表首尾 | Ctrl+←/→ 非空边界 | F6/F7/F8 | q quit | ? help"
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | \\ clear view | + / - / 0 列宽 | Home/End 行首尾 | Ctrl+Home/End 表首尾 | F6/F7/F8 | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
@@ -470,6 +470,8 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),
         Line::from("Ctrl+Home/Ctrl+End: A1 / 表尾最后一个非空单元格"),
         Line::from("Ctrl+Left/Ctrl+Right: 跳到本行上一个/下一个非空单元格"),
+        Line::from("+ / -: 加宽 / 收窄当前列（0 恢复内容自适应；也可拖拽列标题右边界）"),
+        Line::from("列宽按文件记忆（写入 settings.json 的 col_widths）"),
         Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
         Line::from("Movement leaves a brief weak trail that fades on ticks"),
     ];
@@ -640,6 +642,21 @@ fn clip_display(value: &str, max_width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+/// 生效列宽：内容自适应 + 手动覆盖（T2.6）。
+pub fn effective_widths(app: &App) -> Vec<u16> {
+    let sheet = &app.workbook.sheets[app.sheet_index];
+    let mut widths = column_widths(sheet);
+    for ((sheet_index, col), width) in &app.col_width_overrides {
+        if *sheet_index != app.sheet_index {
+            continue;
+        }
+        if let Some(slot) = widths.get_mut(*col) {
+            *slot = *width;
+        }
+    }
+    widths
 }
 
 pub fn column_widths(sheet: &crate::model::SheetModel) -> Vec<u16> {

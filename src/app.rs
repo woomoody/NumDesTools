@@ -54,6 +54,11 @@ pub enum AppAction {
     RowStart,
     RowEnd,
     JumpNonEmpty { forward: bool },
+    AdjustColumnWidth { delta: isize },
+    ResetColumnWidth,
+    BeginColumnDrag { col: usize, x: u16 },
+    ColumnDragTo { x: u16 },
+    EndColumnDrag,
     BeginAddress,
     AddressChar(char),
     AddressBackspace,
@@ -127,6 +132,18 @@ pub enum AppError {
     PasteOutOfBounds,
 }
 
+/// 手动列宽允许范围（下限与自适应一致，上限放宽到 80 显示格）。
+pub const MIN_MANUAL_COL_WIDTH: u16 = 4;
+pub const MAX_MANUAL_COL_WIDTH: u16 = 80;
+
+/// 列宽拖拽会话：记录起始鼠标位置与起始宽度，拖拽时按位移换算新宽度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnDrag {
+    pub col: usize,
+    pub start_x: u16,
+    pub start_width: u16,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
     Ascending,
@@ -184,6 +201,10 @@ pub struct App {
     pub frozen_cols: usize,
     /// 视图态变换（排序 / 筛选）
     pub view: ViewState,
+    /// 手动列宽覆盖：(sheet, col) -> 显示宽度
+    pub col_width_overrides: std::collections::BTreeMap<(usize, usize), u16>,
+    /// 正在进行的列宽拖拽
+    pub col_drag: Option<ColumnDrag>,
     pub movement_trail: Option<MovementTrail>,
     pub jump_animation: Option<JumpAnimation>,
     pub address_buffer: String,
@@ -250,6 +271,8 @@ impl App {
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
             view: ViewState::default(),
+            col_width_overrides: std::collections::BTreeMap::new(),
+            col_drag: None,
             movement_trail: None,
             jump_animation: None,
             address_buffer: String::new(),
@@ -860,6 +883,57 @@ impl App {
         self.ensure_cursor_visible();
     }
 
+    /// 指定列手动列宽（无覆盖时为 None）。
+    pub fn column_width_override(&self, col: usize) -> Option<u16> {
+        self.col_width_overrides
+            .get(&(self.sheet_index, col))
+            .copied()
+    }
+
+    /// 当前生效的列宽：手动覆盖优先，否则用内容自适应宽度。
+    pub fn effective_column_width(&self, col: usize) -> u16 {
+        if let Some(width) = self.column_width_override(col) {
+            return width;
+        }
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return MIN_MANUAL_COL_WIDTH;
+        };
+        crate::tui::view::column_widths(sheet)
+            .get(col)
+            .copied()
+            .unwrap_or(MIN_MANUAL_COL_WIDTH)
+    }
+
+    /// 设置手动列宽（钳制到允许范围），并写入按文件的设置。
+    pub fn set_column_width(&mut self, col: usize, width: u16) -> u16 {
+        let width = width.clamp(MIN_MANUAL_COL_WIDTH, MAX_MANUAL_COL_WIDTH);
+        self.col_width_overrides
+            .insert((self.sheet_index, col), width);
+        self.save_settings();
+        width
+    }
+
+    /// 加宽/收窄当前列（`delta` 为显示宽度增量）。
+    pub fn adjust_column_width(&mut self, col: usize, delta: isize) -> u16 {
+        let current = self.effective_column_width(col) as isize;
+        let target = (current + delta)
+            .clamp(MIN_MANUAL_COL_WIDTH as isize, MAX_MANUAL_COL_WIDTH as isize)
+            as u16;
+        self.set_column_width(col, target)
+    }
+
+    /// 清除当前列的手动宽度（回到内容自适应）。
+    pub fn reset_column_width(&mut self, col: usize) -> bool {
+        let removed = self
+            .col_width_overrides
+            .remove(&(self.sheet_index, col))
+            .is_some();
+        if removed {
+            self.save_settings();
+        }
+        removed
+    }
+
     /// 当前工作簿的来源路径（保存、导出默认目录都用它）。
     pub fn workbook_path(&self) -> Option<&std::path::Path> {
         self.workbook_path.as_deref()
@@ -893,6 +967,13 @@ impl App {
         } else {
             0
         };
+        self.col_width_overrides = settings
+            .col_widths
+            .iter()
+            .filter_map(|(key, width)| {
+                crate::settings::parse_column_width_key(key).map(|parsed| (parsed, *width))
+            })
+            .collect();
         self.ensure_cursor_visible();
     }
 
@@ -905,6 +986,13 @@ impl App {
             frozen_rows: self.frozen_rows,
             frozen_cols: self.frozen_cols,
             freeze_enabled: self.freeze_enabled,
+            col_widths: self
+                .col_width_overrides
+                .iter()
+                .map(|((sheet, col), width)| {
+                    (crate::settings::column_width_key(*sheet, *col), *width)
+                })
+                .collect(),
         };
         let _ = self.settings_store.save(path, settings);
     }

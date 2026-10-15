@@ -117,6 +117,14 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char('n') if mode == Mode::Normal => Some(AppAction::SearchNext),
             KeyCode::Char('N') if mode == Mode::Normal => Some(AppAction::SearchPrev),
             KeyCode::Char('\\') => Some(AppAction::ClearView),
+            // T2.6 列宽：+/- 调整当前列，0 恢复自适应
+            KeyCode::Char('+') | KeyCode::Char('=') => {
+                Some(AppAction::AdjustColumnWidth { delta: 2 })
+            }
+            KeyCode::Char('-') | KeyCode::Char('_') => {
+                Some(AppAction::AdjustColumnWidth { delta: -2 })
+            }
+            KeyCode::Char('0') => Some(AppAction::ResetColumnWidth),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,
@@ -197,9 +205,55 @@ fn map_mouse(mouse: MouseEvent, mode: Mode, grid: GridGeometry) -> Option<AppAct
     match mouse.kind {
         MouseEventKind::ScrollDown => Some(AppAction::Page { row_delta: 1 }),
         MouseEventKind::ScrollUp => Some(AppAction::Page { row_delta: -1 }),
-        MouseEventKind::Down(MouseButton::Left) => map_click(mouse.column, mouse.row, grid),
+        MouseEventKind::Down(MouseButton::Left) => {
+            // 点在列标题的右边界 -> 开始拖拽列宽；否则按普通点击处理
+            match column_edge_at(&grid, mouse.column, mouse.row) {
+                Some(col) => Some(AppAction::BeginColumnDrag {
+                    col,
+                    x: mouse.column,
+                }),
+                None => map_click(mouse.column, mouse.row, grid),
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            Some(AppAction::ColumnDragTo { x: mouse.column })
+        }
+        MouseEventKind::Up(MouseButton::Left) => Some(AppAction::EndColumnDrag),
         _ => None,
     }
+}
+
+/// 表头行上是否点在某一列的右边界（用于拖拽列宽）；返回该列的实际列号。
+fn column_edge_at(grid: &GridGeometry, x: u16, y: u16) -> Option<usize> {
+    if grid.picker_active {
+        return None;
+    }
+    // 网格顶部边框占 1 行，其下是列标题行
+    if y != grid.y.saturating_add(1) {
+        return None;
+    }
+    let mut cursor_x = grid
+        .x
+        .saturating_add(1)
+        .saturating_add(grid.row_header_width);
+    for visual in 0..grid.visible_cols {
+        let width = grid.col_widths.get(visual).copied().unwrap_or(4);
+        if x >= cursor_x && x < cursor_x.saturating_add(width) {
+            let actual = if visual < grid.frozen_cols {
+                visual
+            } else {
+                grid.col_offset + visual - grid.frozen_cols
+            };
+            // 仅当落在该列最右侧 1 格内才算边界
+            return if x == cursor_x.saturating_add(width).saturating_sub(1) {
+                Some(actual)
+            } else {
+                None
+            };
+        }
+        cursor_x = cursor_x.saturating_add(width);
+    }
+    None
 }
 
 fn map_picker_mouse(mouse: MouseEvent, grid: GridGeometry) -> Option<AppAction> {

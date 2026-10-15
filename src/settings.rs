@@ -9,13 +9,16 @@ use thiserror::Error;
 pub const DEFAULT_FROZEN_ROWS: usize = 4;
 pub const DEFAULT_FROZEN_COLS: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbookSettings {
     pub spotlight_enabled: bool,
     pub frozen_rows: usize,
     #[serde(default = "default_frozen_cols")]
     pub frozen_cols: usize,
     pub freeze_enabled: bool,
+    /// 手动列宽：key = "sheet:col"（0 基），value = 显示宽度
+    #[serde(default)]
+    pub col_widths: std::collections::BTreeMap<String, u16>,
 }
 
 impl Default for WorkbookSettings {
@@ -25,8 +28,20 @@ impl Default for WorkbookSettings {
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
             freeze_enabled: true,
+            col_widths: std::collections::BTreeMap::new(),
         }
     }
+}
+
+/// 手动列宽 key：`sheet:col`。
+pub fn column_width_key(sheet: usize, col: usize) -> String {
+    format!("{sheet}:{col}")
+}
+
+/// 解析手动列宽 key。
+pub fn parse_column_width_key(key: &str) -> Option<(usize, usize)> {
+    let (sheet, col) = key.split_once(':')?;
+    Some((sheet.parse().ok()?, col.parse().ok()?))
 }
 
 fn default_frozen_cols() -> usize {
@@ -75,7 +90,7 @@ impl SettingsStore {
     pub fn load(&self, workbook_path: &Path) -> WorkbookSettings {
         self.entries
             .get(&canonical_key(workbook_path))
-            .copied()
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -140,9 +155,12 @@ mod tests {
             frozen_rows: 0,
             frozen_cols: 0,
             freeze_enabled: false,
+            col_widths: std::collections::BTreeMap::new(),
         };
 
-        store.save(&workbook_a, changed).expect("save settings");
+        store
+            .save(&workbook_a, changed.clone())
+            .expect("save settings");
         assert_eq!(store.load(&workbook_a), changed);
         assert_eq!(store.load(&workbook_b), WorkbookSettings::default());
 

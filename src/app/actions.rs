@@ -1,4 +1,4 @@
-use crate::app::{column_label, App, AppAction, AppError, Mode, SortDirection};
+use crate::app::{column_label, App, AppAction, AppError, ColumnDrag, Mode, SortDirection};
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::editor;
 use crate::model::{CellAddress, CellChange, CellChangeBatch};
@@ -90,6 +90,49 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                         "本行之前没有非空单元格"
                     });
                 }
+            }
+        }
+        AppAction::AdjustColumnWidth { delta } if app.mode == Mode::Normal => {
+            let col = app.cursor.col;
+            let width = app.adjust_column_width(col, delta);
+            let label = column_label(col);
+            app.status = format!("列 {label} 宽度 {width}（按文件记忆）");
+            app.set_viewport(app.viewport_rows, app.viewport_cols);
+        }
+        AppAction::ResetColumnWidth if app.mode == Mode::Normal => {
+            let col = app.cursor.col;
+            let label = column_label(col);
+            app.status = if app.reset_column_width(col) {
+                format!("列 {label} 已恢复内容自适应宽度")
+            } else {
+                format!("列 {label} 本来就是自适应宽度")
+            };
+            app.set_viewport(app.viewport_rows, app.viewport_cols);
+        }
+        AppAction::BeginColumnDrag { col, x } if app.mode == Mode::Normal => {
+            let start_width = app.effective_column_width(col);
+            app.col_drag = Some(ColumnDrag {
+                col,
+                start_x: x,
+                start_width,
+            });
+            app.status = format!(
+                "拖动调整 {} 列宽度（起始 {start_width}；松开保存）",
+                column_label(col)
+            );
+        }
+        AppAction::ColumnDragTo { x } if app.mode == Mode::Normal => {
+            if let Some(drag) = app.col_drag {
+                let delta = x as isize - drag.start_x as isize;
+                let target = (drag.start_width as isize + delta).max(0) as u16;
+                let width = app.set_column_width(drag.col, target);
+                app.set_viewport(app.viewport_rows, app.viewport_cols);
+                app.status = format!("{} 列宽度 {width}", column_label(drag.col));
+            }
+        }
+        AppAction::EndColumnDrag if app.mode == Mode::Normal => {
+            if app.col_drag.take().is_some() {
+                app.status = String::from("列宽已保存（按文件记忆）");
             }
         }
         AppAction::BeginAddress if app.mode == Mode::Normal => {
