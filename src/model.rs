@@ -203,7 +203,13 @@ mod tests {
         assert_eq!(sheet.cols, 34);
         assert_eq!(sheet.loaded_rows(), 0);
         assert!(!sheet.is_row_loaded(0));
-        assert_eq!(sheet.get(CellAddress { row: 199_999, col: 33 }), None);
+        assert_eq!(
+            sheet.get(CellAddress {
+                row: 199_999,
+                col: 33
+            }),
+            None
+        );
     }
 
     #[test]
@@ -236,11 +242,29 @@ mod tests {
     #[test]
     fn set_far_below_loaded_rows_does_not_materialize_the_whole_sheet() {
         let mut sheet = SheetModel::new_lazy(String::from("Sheet1"), 200_000, 5, None, None);
-        sheet.set(CellAddress { row: 150_000, col: 0 }, String::from("x"));
+        sheet.set(
+            CellAddress {
+                row: 150_000,
+                col: 0,
+            },
+            String::from("x"),
+        );
         assert_eq!(sheet.cells.len(), 150_001);
-        assert_eq!(sheet.get(CellAddress { row: 150_000, col: 0 }), Some("x"));
+        assert_eq!(
+            sheet.get(CellAddress {
+                row: 150_000,
+                col: 0
+            }),
+            Some("x")
+        );
         // 缺口行保持零宽度，按空白读取，不占用整表内存
         assert!(sheet.cells[149_999].is_empty());
-        assert_eq!(sheet.get(CellAddress { row: 149_999, col: 4 }), None);
+        assert_eq!(
+            sheet.get(CellAddress {
+                row: 149_999,
+                col: 4
+            }),
+            None
+        );
     }
 }

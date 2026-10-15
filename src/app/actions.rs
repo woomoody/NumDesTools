@@ -202,6 +202,43 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             );
         }
         AppAction::ClearSort if app.mode == Mode::Normal => app.clear_sort(),
+        AppAction::ClearView if app.mode == Mode::Normal => app.clear_view(),
+        AppAction::FilterBegin if app.mode == Mode::Normal => {
+            app.mode = Mode::Filter;
+            app.filter_buffer.clear();
+            app.caret_visible = true;
+            app.status = format!(
+                "筛选 {} 列（不区分大小写正则；Enter 应用，Esc 取消）:",
+                crate::app::column_label(app.cursor.col)
+            );
+        }
+        AppAction::FilterChar(c) if app.mode == Mode::Filter => {
+            app.filter_buffer.push(c);
+            app.caret_visible = true;
+        }
+        AppAction::FilterBackspace if app.mode == Mode::Filter => {
+            app.filter_buffer.pop();
+            app.caret_visible = true;
+        }
+        AppAction::FilterSubmit if app.mode == Mode::Filter => {
+            let col = app.cursor.col;
+            let pattern = app.filter_buffer.clone();
+            match app.apply_filter(col, &pattern) {
+                Ok(_) => {
+                    app.mode = Mode::Normal;
+                    if app.view.visible_rows == 0 {
+                        app.status = format!("筛选 {col} 列 ~/{pattern}/ → 0 行（无匹配）");
+                    }
+                }
+                Err(err) => app.status = format!("正则无效，请修改: {err}"),
+            }
+        }
+        AppAction::FilterCancel if app.mode == Mode::Filter => {
+            app.filter_buffer.clear();
+            app.mode = Mode::Normal;
+            app.caret_visible = false;
+            app.status = String::from("已取消筛选输入");
+        }
         AppAction::SearchBegin if app.mode == Mode::Normal => {
             app.mode = Mode::Search;
             app.search_buffer.clear();
@@ -290,7 +327,8 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             let value = match clipboard.get_text() {
                 Ok(value) => value,
                 Err(error) => {
-                    app.status = format!("Key Ctrl+V | Paste failed: clipboard read error: {error}");
+                    app.status =
+                        format!("Key Ctrl+V | Paste failed: clipboard read error: {error}");
                     return Ok(());
                 }
             };
@@ -343,7 +381,10 @@ fn paste_tsv(app: &mut App, text: &str, source: &str) -> Result<(), AppError> {
         }
     }
     if changes.is_empty() {
-        app.status = format!("{source} | clipboard {} bytes | grid {height}x{width} | No changes", text.len());
+        app.status = format!(
+            "{source} | clipboard {} bytes | grid {height}x{width} | No changes",
+            text.len()
+        );
         return Ok(());
     }
     for change in &changes {
@@ -386,8 +427,8 @@ impl Clipboard for ActionClipboard {
 
 fn move_cursor(app: &mut App, row_delta: isize, col_delta: isize) -> Result<(), AppError> {
     let (rows, cols) = app.current_sheet_rows_cols()?;
-    // 排序生效时按「可视顺序」上下移动（行号显示的是数据行号，便于回溯）。
-    let row = if row_delta != 0 && app.sort_active() {
+    // 排序/筛选生效时按「可视顺序」上下移动（行号显示的是数据行号，便于回溯）。
+    let row = if row_delta != 0 && app.view_active() {
         app.step_visual_row(app.cursor.row, row_delta)
     } else {
         app.cursor

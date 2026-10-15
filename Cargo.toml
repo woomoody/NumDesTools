@@ -7,6 +7,7 @@ edition = "2021"
 calamine = "0.26"
 crossterm = "0.27"
 quick-xml = "0.31"
+regex = "1"
 ratatui = "0.26"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

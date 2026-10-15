@@ -160,7 +160,10 @@ fn rendered_grid_follows_sorted_order_when_rows_are_not_frozen() {
     let pos2 = joined.find("2").expect("值 2 出现在渲染中");
     let pos9 = joined.find("9").expect("值 9 出现在渲染中");
     let pos10 = joined.find("10").expect("值 10 出现在渲染中");
-    assert!(pos2 < pos9 && pos9 < pos10, "渲染顺序应为 2 < 9 < 10，实际: {joined}");
+    assert!(
+        pos2 < pos9 && pos9 < pos10,
+        "渲染顺序应为 2 < 9 < 10，实际: {joined}"
+    );
 }
 #[test]
 fn sort_column_action_sorts_by_cursor_column() {

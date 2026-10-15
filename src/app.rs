@@ -30,6 +30,7 @@ pub enum Mode {
     Normal,
     Insert,
     Search,
+    Filter,
     Help,
     QuitConfirm,
     OpenPath,
@@ -86,6 +87,12 @@ pub enum AppAction {
     ClearFreeze,
     SortColumn { ascending: bool },
     ClearSort,
+    ClearView,
+    FilterBegin,
+    FilterChar(char),
+    FilterBackspace,
+    FilterSubmit,
+    FilterCancel,
     SearchBegin,
     SearchChar(char),
     SearchBackspace,
@@ -117,14 +124,18 @@ pub enum SortDirection {
     Descending,
 }
 
-/// 视图态排序：显示顺序只影响渲染/移动，不改动 `cells` 数据本身。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SortView {
-    pub col: usize,
-    pub direction: SortDirection,
+/// 视图态变换（排序 + 列筛选）：只影响渲染/移动顺序，不改动 `cells` 数据本身。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewState {
+    /// 排序列与方向
+    pub sort: Option<(usize, SortDirection)>,
+    /// 列筛选：列号 + 不区分大小写的正则
+    pub filter: Option<(usize, String)>,
+    /// 当前可见（未被筛掉）的行数
+    pub visible_rows: usize,
     /// 可视行 -> 数据行
     pub order: Vec<usize>,
-    /// 数据行 -> 可视行
+    /// 数据行 -> 可视行（`usize::MAX` 表示被筛掉）
     pub rank: Vec<usize>,
 }
 
@@ -162,12 +173,13 @@ pub struct App {
     pub freeze_enabled: bool,
     pub frozen_rows: usize,
     pub frozen_cols: usize,
-    /// 视图态排序（None = 按数据顺序显示）
-    pub sort: Option<SortView>,
+    /// 视图态变换（排序 / 筛选）
+    pub view: ViewState,
     pub movement_trail: Option<MovementTrail>,
     pub jump_animation: Option<JumpAnimation>,
     pub address_buffer: String,
     pub search_buffer: String,
+    pub filter_buffer: String,
     pub search_match_index: Option<usize>,
     pub caret_visible: bool,
     caret_ticks: u8,
@@ -222,11 +234,12 @@ impl App {
             freeze_enabled: true,
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
-            sort: None,
+            view: ViewState::default(),
             movement_trail: None,
             jump_animation: None,
             address_buffer: String::new(),
             search_buffer: String::new(),
+            filter_buffer: String::new(),
             search_match_index: None,
             caret_visible: true,
             caret_ticks: 0,
@@ -266,74 +279,215 @@ impl App {
             .map(|sheet| sheet.loaded_rows())
     }
 
-    /// 视图态排序是否生效。
-    pub fn sort_active(&self) -> bool {
-        self.sort.is_some()
+    /// 当前视图下可见的行数（无视图变换时 = 已加载行数）。
+    pub fn visible_row_count(&self) -> usize {
+        if self.view.order.is_empty() {
+            self.sheet_loaded_rows(self.sheet_index).unwrap_or(0)
+        } else {
+            self.view.visible_rows
+        }
     }
 
-    /// 可视行 -> 数据行（无排序时恒等映射）。
+    /// 状态栏常显的视图态标记（排序/筛选激活时非空）。
+    pub fn view_badge(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some((col, direction)) = self.view.sort {
+            let arrow = if direction == SortDirection::Ascending {
+                "↑"
+            } else {
+                "↓"
+            };
+            parts.push(format!("排序 {}列{arrow}", column_label(col)));
+        }
+        if let Some((col, pattern)) = &self.view.filter {
+            parts.push(format!("筛选 {}列~/{pattern}/", column_label(*col)));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "[{} · 可见 {} 行] ",
+                parts.join(" "),
+                self.view.visible_rows
+            )
+        }
+    }
+
+    /// 是否处于排序视图。
+    pub fn sort_active(&self) -> bool {
+        self.view.sort.is_some()
+    }
+
+    /// 是否处于任何视图态变换（排序或筛选）。
+    pub fn view_active(&self) -> bool {
+        self.view.sort.is_some() || self.view.filter.is_some()
+    }
+
+    /// 可视行 -> 数据行（无变换时恒等映射）。
     pub fn data_row_at(&self, visual_row: usize) -> usize {
-        self.sort
-            .as_ref()
-            .and_then(|sort| sort.order.get(visual_row).copied())
+        if self.view.order.is_empty() {
+            return visual_row;
+        }
+        self.view
+            .order
+            .get(visual_row)
+            .copied()
             .unwrap_or(visual_row)
     }
 
-    /// 数据行 -> 可视行（无排序时恒等映射）。
+    /// 数据行 -> 可视行（无变换时恒等映射；被筛掉的行回落到 0）。
     pub fn visual_row_of(&self, data_row: usize) -> usize {
-        self.sort
-            .as_ref()
-            .and_then(|sort| sort.rank.get(data_row).copied())
-            .unwrap_or(data_row)
+        if self.view.order.is_empty() {
+            return data_row;
+        }
+        match self.view.rank.get(data_row) {
+            Some(&rank) if rank != usize::MAX => rank,
+            _ => 0,
+        }
     }
 
-    /// 按指定列建立视图态排序（只覆盖已加载的行，不改动数据本身）。
-    pub fn apply_sort(&mut self, col: usize, direction: SortDirection) {
-        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+    /// 该数据行是否被筛选隐藏。
+    pub fn row_hidden(&self, data_row: usize) -> bool {
+        self.view
+            .rank
+            .get(data_row)
+            .is_some_and(|rank| *rank == usize::MAX)
+    }
+
+    /// 重建视图：先筛选，再排序；两者都只作用于「已加载的行」。
+    fn rebuild_view(&mut self) {
+        if self.workbook.sheet(self.sheet_index).is_none() {
+            self.view = ViewState::default();
             return;
+        }
+        let (rows, mut kept) = {
+            let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+                return;
+            };
+            let rows = sheet.loaded_rows();
+            let kept: Vec<usize> = match &self.view.filter {
+                Some((col, pattern)) => {
+                    match regex::RegexBuilder::new(pattern)
+                        .case_insensitive(true)
+                        .build()
+                    {
+                        Ok(re) => (0..rows)
+                            .filter(|row| {
+                                re.is_match(
+                                    sheet
+                                        .get(CellAddress {
+                                            row: *row,
+                                            col: *col,
+                                        })
+                                        .unwrap_or(""),
+                                )
+                            })
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    }
+                }
+                None => (0..rows).collect(),
+            };
+            (rows, kept)
         };
-        let rows = sheet.loaded_rows();
-        let mut order: Vec<usize> = (0..rows).collect();
-        order.sort_by(|&a, &b| {
-            let left = sheet.get(CellAddress { row: a, col }).unwrap_or("");
-            let right = sheet.get(CellAddress { row: b, col }).unwrap_or("");
-            compare_cells(left, right, direction).then(a.cmp(&b))
-        });
-        let mut rank = vec![0usize; rows];
-        for (visual, &data) in order.iter().enumerate() {
+
+        if let Some((col, direction)) = self.view.sort {
+            if let Some(sheet) = self.workbook.sheet(self.sheet_index) {
+                kept.sort_by(|&a, &b| {
+                    let left = sheet.get(CellAddress { row: a, col }).unwrap_or("");
+                    let right = sheet.get(CellAddress { row: b, col }).unwrap_or("");
+                    compare_cells(left, right, direction).then(a.cmp(&b))
+                });
+            }
+        }
+
+        let mut rank = vec![usize::MAX; rows];
+        for (visual, &data) in kept.iter().enumerate() {
             rank[data] = visual;
         }
+        self.view.visible_rows = kept.len();
+        self.view.order = kept;
+        self.view.rank = rank;
+    }
+
+    /// 应用/更新排序（保留已激活的筛选）。
+    pub fn apply_sort(&mut self, col: usize, direction: SortDirection) {
+        self.view.sort = Some((col, direction));
+        self.rebuild_view();
         let label = if direction == SortDirection::Ascending {
             "升序"
         } else {
             "降序"
         };
-        self.status = format!("已按 {} 列{label}排序（{rows} 行）", column_label(col));
-        self.sort = Some(SortView {
-            col,
-            direction,
-            order,
-            rank,
-        });
+        self.status = format!(
+            "已按 {} 列{label}排序（{} 行）",
+            column_label(col),
+            self.view.visible_rows
+        );
         self.set_viewport(self.viewport_rows, self.viewport_cols);
     }
 
-    /// 清除视图态排序，恢复数据顺序。
+    /// 应用列筛选（不区分大小写的正则）。返回命中行数；正则非法时返回错误信息。
+    pub fn apply_filter(&mut self, col: usize, pattern: &str) -> Result<usize, String> {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            self.clear_filter();
+            return Ok(self.view.visible_rows);
+        }
+        regex::RegexBuilder::new(trimmed)
+            .case_insensitive(true)
+            .build()
+            .map_err(|err| err.to_string())?;
+        self.view.filter = Some((col, trimmed.to_string()));
+        self.rebuild_view();
+        let matches = self.view.visible_rows;
+        self.status = format!("筛选 {} 列 ~/{trimmed}/ → {matches} 行", column_label(col));
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        Ok(matches)
+    }
+
+    /// 清除筛选（保留排序）。
+    pub fn clear_filter(&mut self) {
+        if self.view.filter.take().is_some() {
+            self.rebuild_view();
+            self.status = String::from("已清除筛选");
+            self.set_viewport(self.viewport_rows, self.viewport_cols);
+        }
+    }
+
+    /// 清除全部视图态变换（排序 + 筛选）。
+    pub fn clear_view(&mut self) {
+        if !self.view_active() {
+            return;
+        }
+        self.view.sort = None;
+        self.view.filter = None;
+        self.rebuild_view();
+        self.status = String::from("已清除视图变换（排序与筛选）");
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+    }
+
+    /// 只清除排序（保留筛选）。
     pub fn clear_sort(&mut self) {
-        if self.sort.take().is_some() {
+        if self.view.sort.take().is_some() {
+            self.rebuild_view();
             self.status = String::from("已清除排序（回到数据顺序）");
             self.set_viewport(self.viewport_rows, self.viewport_cols);
         }
     }
 
-    /// 已加载行数内、按可视顺序步进；返回目标数据行。
+    /// 在「可见行」范围内按可视顺序步进；返回目标数据行。
     pub fn step_visual_row(&self, from_data: usize, delta: isize) -> usize {
-        let loaded = self.sheet_loaded_rows(self.sheet_index).unwrap_or(0);
-        if loaded == 0 {
+        let visible = if self.view.order.is_empty() {
+            self.sheet_loaded_rows(self.sheet_index).unwrap_or(0)
+        } else {
+            self.view.visible_rows
+        };
+        if visible == 0 {
             return from_data;
         }
         let current = self.visual_row_of(from_data) as isize;
-        let target = (current + delta).clamp(0, loaded as isize - 1) as usize;
+        let target = (current + delta).clamp(0, visible as isize - 1) as usize;
         self.data_row_at(target)
     }
 
@@ -377,7 +531,7 @@ impl App {
                 self.jump_animation = None;
             }
         }
-        if self.mode == Mode::Insert || self.mode == Mode::Search {
+        if self.mode == Mode::Insert || self.mode == Mode::Search || self.mode == Mode::Filter {
             self.caret_ticks = self.caret_ticks.saturating_add(1);
             if self.caret_ticks >= CARET_BLINK_TICKS {
                 self.caret_ticks = 0;
@@ -728,7 +882,6 @@ impl App {
         self.set_viewport(self.viewport_rows, self.viewport_cols);
         Ok(())
     }
-
 }
 
 /// 数值感知比较：两侧都能解析为数字时按数值比，否则按忽略大小写的文本比；
@@ -746,7 +899,7 @@ fn compare_cells(left: &str, right: &str, direction: SortDirection) -> std::cmp:
     if right.is_empty() {
         return Ordering::Less;
     }
-    let ordered = match (left.parse::<f64>(), right.parse::<f64>()) {
+    match (left.parse::<f64>(), right.parse::<f64>()) {
         // 数值组内按数值比，并按方向反转
         (Ok(a), Ok(b)) => {
             let ord = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
@@ -766,8 +919,7 @@ fn compare_cells(left: &str, right: &str, direction: SortDirection) -> std::cmp:
         // 类型分组恒定：数值在文本之前（不随升降序翻转），空值已在上方处理
         (Ok(_), Err(_)) => Ordering::Less,
         (Err(_), Ok(_)) => Ordering::Greater,
-    };
-    ordered
+    }
 }
 
 /// 列号 -> 列名（如 0 -> "A"）。

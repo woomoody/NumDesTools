@@ -7,15 +7,11 @@ fn tui_event_boundary_dispatches_ctrl_v_and_bracketed_paste_in_normal_mode() {
         value: String::from("lazyxlsx-cell"),
     };
 
-    tui::handle_event(
-        &mut app,
-        ctrl_v_event(),
-        test_grid(),
-        &mut clipboard,
-    )
-    .expect("Ctrl+V event");
+    tui::handle_event(&mut app, ctrl_v_event(), test_grid(), &mut clipboard).expect("Ctrl+V event");
     assert_eq!(app.workbook.sheets[0].cells[0][0], "lazyxlsx-cell");
-    assert!(app.status.starts_with("Key Ctrl+V | clipboard 13 bytes | grid 1x1 | Pasted"));
+    assert!(app
+        .status
+        .starts_with("Key Ctrl+V | clipboard 13 bytes | grid 1x1 | Pasted"));
 
     app.cursor = CellAddress { row: 1, col: 0 };
     tui::handle_event(
@@ -29,7 +25,9 @@ fn tui_event_boundary_dispatches_ctrl_v_and_bracketed_paste_in_normal_mode() {
     assert_eq!(app.workbook.sheets[0].cells[1][1], "b");
     assert_eq!(app.workbook.sheets[0].cells[2][0], "c");
     assert_eq!(app.workbook.sheets[0].cells[2][1], "d");
-    assert!(app.status.starts_with("Event::Paste | clipboard 8 bytes | grid 2x2 | Pasted"));
+    assert!(app
+        .status
+        .starts_with("Event::Paste | clipboard 8 bytes | grid 2x2 | Pasted"));
 }
 use lazyxlsx::app::{apply_action, apply_action_with_clipboard, App, AppAction, Mode};
 use lazyxlsx::clipboard::{Clipboard, ClipboardError};

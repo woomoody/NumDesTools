@@ -98,10 +98,11 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::F(6) => Some(AppAction::ToggleSpotlight),
             KeyCode::F(7) => Some(AppAction::ToggleFreeze),
             KeyCode::F(8) => Some(AppAction::ClearFreeze),
-            // VisiData 风格：`[` 升序 / `]` 降序 / `\` 清除排序（视图态，不改数据）
+            // VisiData 风格：`[` 升序 / `]` 降序 / `|` 筛选 / `\` 清除排序与筛选（均为视图态，不改数据）
             KeyCode::Char('[') => Some(AppAction::SortColumn { ascending: true }),
             KeyCode::Char(']') => Some(AppAction::SortColumn { ascending: false }),
-            KeyCode::Char('\\') => Some(AppAction::ClearSort),
+            KeyCode::Char('|') => Some(AppAction::FilterBegin),
+            KeyCode::Char('\\') => Some(AppAction::ClearView),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,
@@ -138,6 +139,13 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Enter => Some(AppAction::SearchSubmit),
             KeyCode::Backspace => Some(AppAction::SearchBackspace),
             KeyCode::Char(c) => Some(AppAction::SearchChar(c)),
+            _ => None,
+        },
+        Mode::Filter => match key.code {
+            KeyCode::Esc => Some(AppAction::FilterCancel),
+            KeyCode::Enter => Some(AppAction::FilterSubmit),
+            KeyCode::Backspace => Some(AppAction::FilterBackspace),
+            KeyCode::Char(c) => Some(AppAction::FilterChar(c)),
             _ => None,
         },
         Mode::Address => match key.code {

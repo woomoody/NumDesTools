@@ -67,6 +67,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Normal => "NORMAL",
         Mode::Insert => "INSERT",
         Mode::Search => "SEARCH",
+        Mode::Filter => "FILTER",
         Mode::Help => "HELP",
         Mode::QuitConfirm => "QUIT",
         Mode::OpenPath => "OPEN",
@@ -146,11 +147,22 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
 
     let mut rows = Vec::with_capacity(visible_rows);
     for visual_row in 0..visible_rows {
-        let actual_row = if visual_row < frozen_rows {
-            visual_row
+        // 视图态变换（排序/筛选）后，视口按「可视行」映射；越界行渲染为空行，
+        // 不能回落到原始数据行，否则筛选后会出现重复行。
+        let (actual_row, in_view) = if visual_row < frozen_rows {
+            (visual_row, true)
         } else {
-            app.data_row_at(app.row_offset + visual_row - frozen_rows)
+            let visual = app.row_offset + visual_row - frozen_rows;
+            (app.data_row_at(visual), visual < app.visible_row_count())
         };
+        if !in_view {
+            let mut cells = vec![Cell::from(String::new())];
+            for _ in 0..visible_cols {
+                cells.push(Cell::from(String::new()));
+            }
+            rows.push(Row::new(cells));
+            continue;
+        }
         let row_header = Cell::from((actual_row + 1).to_string());
         let row_spotlight = app.spotlight_enabled && app.cursor.row == actual_row;
         let row_header = row_header.style(if row_spotlight {
@@ -397,20 +409,24 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else if app.mode == Mode::Search {
         let caret = if app.caret_visible { "▏" } else { "" };
         format!(" | query: {}{}", app.search_buffer, caret)
+    } else if app.mode == Mode::Filter {
+        let caret = if app.caret_visible { "▏" } else { "" };
+        format!(" | filter: {}{}", app.filter_buffer, caret)
     } else {
         String::new()
     };
-    let status = Paragraph::new(format!("{}{}", app.status, edit));
+    let status = Paragraph::new(format!("{}{}{}", app.view_badge(), app.status, edit));
     frame.render_widget(status, area);
 }
 
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+F search | F6 spotlight | F7/F8 freeze | q quit | ? help"
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+F search | [ ] sort | | filter | \\ clear view | F6 spotlight | F7/F8 freeze | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Backspace | Esc cancel",
+        Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",
         Mode::OpenPath => "Type path | Enter open | Esc cancel",

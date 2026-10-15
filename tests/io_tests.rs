@@ -258,8 +258,10 @@ fn real_item_fixture_optional_smoke() {
 #[test]
 fn parse_sheet_dimension_reads_ref_range_and_handles_missing() {
     assert_eq!(
-        parse_sheet_dimension(br#"<worksheet><dimension ref="A1:AH2493"/><sheetData/></worksheet>"#)
-            .expect("dimension"),
+        parse_sheet_dimension(
+            br#"<worksheet><dimension ref="A1:AH2493"/><sheetData/></worksheet>"#
+        )
+        .expect("dimension"),
         Some((2493, 34))
     );
     assert_eq!(

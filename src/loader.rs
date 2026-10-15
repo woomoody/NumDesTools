@@ -7,7 +7,7 @@
 use crate::io::stream::{stream_sheet_rows, StreamOptions};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 /// 单批送入 UI 的行数：小到首屏够快，大到不淹没事件循环。
@@ -134,24 +134,19 @@ impl SheetLoader {
     /// 非阻塞取出所有已到达的更新。
     pub fn poll(&mut self) -> Vec<LoadUpdate> {
         let mut updates = Vec::new();
-        loop {
-            match self.rx.try_recv() {
-                Ok(update) => {
-                    match &update {
-                        LoadUpdate::Rows { rows, done, .. } => {
-                            self.rows_received += rows.len();
-                            if *done {
-                                self.done = true;
-                            }
-                        }
-                        LoadUpdate::Failed { .. } => {
-                            self.done = true;
-                        }
+        while let Ok(update) = self.rx.try_recv() {
+            match &update {
+                LoadUpdate::Rows { rows, done, .. } => {
+                    self.rows_received += rows.len();
+                    if *done {
+                        self.done = true;
                     }
-                    updates.push(update);
                 }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+                LoadUpdate::Failed { .. } => {
+                    self.done = true;
+                }
             }
+            updates.push(update);
         }
         updates
     }

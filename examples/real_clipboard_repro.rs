@@ -34,7 +34,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .replace('\t', "<TAB>")
     );
     println!("CLIPBOARD_BYTES={:?}", raw.as_bytes());
-    apply_action_with_clipboard(&mut app, action.ok_or("Ctrl+V was not mapped")?, &mut clipboard)?;
+    apply_action_with_clipboard(
+        &mut app,
+        action.ok_or("Ctrl+V was not mapped")?,
+        &mut clipboard,
+    )?;
     println!("STATUS={}", app.status);
     println!("CELL_A1={}", app.workbook.sheets[0].cells[0][0]);
     println!("CELL_B1={}", app.workbook.sheets[0].cells[0][1]);

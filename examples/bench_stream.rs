@@ -8,10 +8,14 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = args.first().cloned().unwrap_or_else(|| {
-        String::from(r"C:\M1Work\Public\Excels\Tables\Item.xlsx")
-    });
-    let sheet = args.get(1).cloned().unwrap_or_else(|| String::from("Sheet1"));
+    let path = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| String::from(r"C:\M1Work\Public\Excels\Tables\Item.xlsx"));
+    let sheet = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| String::from("Sheet1"));
     let limit: Option<usize> = args
         .get(2)
         .and_then(|value| value.parse::<usize>().ok())

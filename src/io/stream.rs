@@ -15,21 +15,12 @@ use std::path::Path;
 use zip::ZipArchive;
 
 /// 流式读取选项。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StreamOptions {
     /// 最多发出多少行（None = 不限）。
     pub max_rows: Option<usize>,
     /// 每行最多保留多少列（None = 依 dimension / 实际最大列）。
     pub max_cols: Option<usize>,
-}
-
-impl Default for StreamOptions {
-    fn default() -> Self {
-        Self {
-            max_rows: None,
-            max_cols: None,
-        }
-    }
 }
 
 /// 流式读取结果。
@@ -105,8 +96,13 @@ where
                         };
                         // 稀疏行：补齐中间空缺行，保持行号对齐
                         while next_row_to_emit < row_index {
-                            if !emit_row(next_row_to_emit, Vec::new(), options, &mut on_row, &mut stats)
-                            {
+                            if !emit_row(
+                                next_row_to_emit,
+                                Vec::new(),
+                                options,
+                                &mut on_row,
+                                &mut stats,
+                            ) {
                                 return Ok(stats);
                             }
                             next_row_to_emit += 1;
@@ -163,13 +159,16 @@ pub struct SheetHeadMeta {
 ///
 /// 不能用 xmltree 那种整文件 DOM 解析：Item.xlsx 的 sheet1 解压后 260MB，
 /// DOM 解析会吃掉数 GB 内存并把首屏拖到几十秒（实测）。
-pub fn read_sheet_head<R: Read>(reader: R, budget_bytes: usize) -> Result<SheetHeadMeta, XlsxError> {
+pub fn read_sheet_head<R: Read>(
+    reader: R,
+    budget_bytes: usize,
+) -> Result<SheetHeadMeta, XlsxError> {
     let mut xml = Reader::from_reader(BufReader::new(reader));
     xml.trim_text(false);
     let mut buf = Vec::new();
     let mut meta = SheetHeadMeta::default();
     loop {
-        if xml.buffer_position() as usize > budget_bytes {
+        if xml.buffer_position() > budget_bytes {
             break;
         }
         match xml.read_event_into(&mut buf)? {
@@ -330,10 +329,7 @@ fn format_number(raw: &str) -> String {
     }
     match raw.parse::<f64>() {
         Ok(value) if value.fract() == 0.0 && value.abs() < 1e15 => (value as i64).to_string(),
-        Ok(value) => {
-            let text = value.to_string();
-            text
-        }
+        Ok(value) => value.to_string(),
         Err(_) => raw.to_string(),
     }
 }
@@ -343,7 +339,10 @@ fn column_from_ref(reference: &str) -> Option<usize> {
 }
 
 fn parse_index(raw: &str) -> Option<usize> {
-    raw.trim().parse::<usize>().ok().map(|value| value.saturating_sub(1))
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .map(|value| value.saturating_sub(1))
 }
 
 fn attr_value(element: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {

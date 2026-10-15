@@ -208,7 +208,12 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
     let mut failed: Option<String> = None;
     for update in active.poll() {
         match update {
-            LoadUpdate::Rows { sheet_index, rows, done, .. } => {
+            LoadUpdate::Rows {
+                sheet_index,
+                rows,
+                done,
+                ..
+            } => {
                 if !rows.is_empty() {
                     app.apply_loaded_rows(sheet_index, rows);
                 }
@@ -331,19 +336,17 @@ fn try_open(open_path: &Path, current_path: &mut PathBuf, app: &mut App) -> Resu
             app.status = format!("Opened {} (loading…)", open_path.display());
             return Ok(());
         }
-        Err(probe_err) => {
-            match load_workbook(open_path) {
-                Ok(workbook) => {
-                    app.replace_workbook_at(workbook, open_path)?;
-                    *current_path = open_path.to_path_buf();
-                    app.status = format!("Opened {}", open_path.display());
-                }
-                Err(err) => {
-                    app.mode = Mode::Normal;
-                    app.status = format!("Open failed: {err} (probe: {probe_err})");
-                }
+        Err(probe_err) => match load_workbook(open_path) {
+            Ok(workbook) => {
+                app.replace_workbook_at(workbook, open_path)?;
+                *current_path = open_path.to_path_buf();
+                app.status = format!("Opened {}", open_path.display());
             }
-        }
+            Err(err) => {
+                app.mode = Mode::Normal;
+                app.status = format!("Open failed: {err} (probe: {probe_err})");
+            }
+        },
     }
     Ok(())
 }
