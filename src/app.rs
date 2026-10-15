@@ -31,6 +31,7 @@ pub enum Mode {
     Insert,
     Search,
     Filter,
+    Command,
     Help,
     QuitConfirm,
     OpenPath,
@@ -103,6 +104,11 @@ pub enum AppAction {
     FilterBackspace,
     FilterSubmit,
     FilterCancel,
+    CommandBegin,
+    CommandChar(char),
+    CommandBackspace,
+    CommandSubmit,
+    CommandCancel,
     SearchBegin,
     SearchNext,
     SearchPrev,
@@ -216,6 +222,8 @@ pub struct App {
     /// 已提交搜索的命中数（状态栏显示用；避免每帧重扫）
     pub search_hit_count: usize,
     pub filter_buffer: String,
+    /// `:` 命令模式输入缓冲
+    pub command_buffer: String,
     pub search_match_index: Option<usize>,
     pub caret_visible: bool,
     caret_ticks: u8,
@@ -281,6 +289,7 @@ impl App {
             search_all_sheets: false,
             search_hit_count: 0,
             filter_buffer: String::new(),
+            command_buffer: String::new(),
             search_match_index: None,
             caret_visible: true,
             caret_ticks: 0,
@@ -580,7 +589,11 @@ impl App {
                 self.jump_animation = None;
             }
         }
-        if self.mode == Mode::Insert || self.mode == Mode::Search || self.mode == Mode::Filter {
+        if self.mode == Mode::Insert
+            || self.mode == Mode::Search
+            || self.mode == Mode::Filter
+            || self.mode == Mode::Command
+        {
             self.caret_ticks = self.caret_ticks.saturating_add(1);
             if self.caret_ticks >= CARET_BLINK_TICKS {
                 self.caret_ticks = 0;
@@ -1146,6 +1159,20 @@ fn compare_cells(left: &str, right: &str, direction: SortDirection) -> std::cmp:
 pub fn column_label(col: usize) -> String {
     let a1 = CellAddress { row: 0, col }.to_a1();
     a1.chars().take_while(|c| c.is_ascii_alphabetic()).collect()
+}
+
+/// 列名 -> 列号（如 "A" -> 0、"ab" -> 27）；非法输入返回 None。
+pub fn column_index_from_label(label: &str) -> Option<usize> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut index = 0usize;
+    for ch in trimmed.chars() {
+        let value = ch.to_ascii_uppercase() as u8 - b'A' + 1;
+        index = index * 26 + value as usize;
+    }
+    Some(index - 1)
 }
 
 #[cfg(test)]

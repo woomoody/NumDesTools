@@ -1,4 +1,7 @@
-use crate::app::{column_label, App, AppAction, AppError, ColumnDrag, Mode, SortDirection};
+use crate::app::{
+    column_index_from_label, column_label, App, AppAction, AppError, ColumnDrag, Mode,
+    SortDirection,
+};
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::editor;
 use crate::model::{CellAddress, CellChange, CellChangeBatch};
@@ -413,33 +416,33 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.status = String::from("Search canceled");
         }
         AppAction::Undo if app.mode == Mode::Normal => app.undo()?,
-        AppAction::ExportView if app.mode == Mode::Normal => {
-            // 导出「当前视图」：含排序/筛选，懒加载表只导已物化行
-            let Some(source) = app.workbook_path().map(|path| path.to_path_buf()) else {
-                app.status =
-                    String::from("导出失败：当前工作簿没有已知路径（请先 Ctrl+O 打开文件）");
-                return Ok(());
-            };
-            let path = crate::export::default_export_path(&source);
-            let (content, rows, cols) = crate::export::view_to_tsv(app);
-            match crate::export::write_tsv_file(&content, &path) {
-                Ok(bytes) => {
-                    let scope = if app.view_active() {
-                        "（含排序/筛选）"
-                    } else {
-                        ""
-                    };
-                    let clipboard_note = match clipboard.set_text(&content) {
-                        Ok(()) => "，内容已复制到剪贴板",
-                        Err(_) => "",
-                    };
-                    app.status = format!(
-                        "已导出{scope} {rows} 行 x {cols} 列（{bytes} 字节）-> {}{clipboard_note}",
-                        path.display()
-                    );
-                }
-                Err(err) => app.status = format!("导出失败: {err}"),
-            }
+        AppAction::ExportView if app.mode == Mode::Normal => export_current_view(app, clipboard),
+        AppAction::CommandBegin if app.mode == Mode::Normal => {
+            app.mode = Mode::Command;
+            app.command_buffer.clear();
+            app.caret_visible = true;
+            app.status = String::from("命令（Enter 执行，Esc 取消；:help 查看全部）:");
+        }
+        AppAction::CommandChar(c) if app.mode == Mode::Command => {
+            app.command_buffer.push(c);
+            app.caret_visible = true;
+        }
+        AppAction::CommandBackspace if app.mode == Mode::Command => {
+            app.command_buffer.pop();
+            app.caret_visible = true;
+        }
+        AppAction::CommandCancel if app.mode == Mode::Command => {
+            app.command_buffer.clear();
+            app.mode = Mode::Normal;
+            app.caret_visible = false;
+            app.status = String::from("已取消命令输入");
+        }
+        AppAction::CommandSubmit if app.mode == Mode::Command => {
+            let line = app.command_buffer.clone();
+            app.command_buffer.clear();
+            app.mode = Mode::Normal;
+            app.caret_visible = false;
+            execute_command(app, &line, clipboard)?;
         }
         AppAction::Redo if app.mode == Mode::Normal => app.redo()?,
         AppAction::CopyCell if app.mode == Mode::Normal => {
@@ -566,6 +569,125 @@ fn jump_to_cell(app: &mut App, address: CellAddress) {
         app.start_jump_animation(previous);
     }
     app.set_viewport(app.viewport_rows, app.viewport_cols);
+}
+
+/// 导出「当前视图」：含排序/筛选，懒加载表只导已物化行。
+fn export_current_view(app: &mut App, clipboard: &mut dyn Clipboard) {
+    let Some(source) = app.workbook_path().map(|path| path.to_path_buf()) else {
+        app.status = String::from("导出失败：当前工作簿没有已知路径（请先 Ctrl+O 打开文件）");
+        return;
+    };
+    let target = crate::export::default_export_path(&source);
+    let (content, rows, cols) = crate::export::view_to_tsv(app);
+    match crate::export::write_tsv_file(&content, &target) {
+        Ok(bytes) => {
+            let scope = if app.view_active() {
+                "（含排序/筛选）"
+            } else {
+                ""
+            };
+            let clipboard_note = match clipboard.set_text(&content) {
+                Ok(()) => "，内容已复制到剪贴板",
+                Err(_) => "",
+            };
+            app.status = format!(
+                "已导出{scope} {rows} 行 x {cols} 列（{bytes} 字节）-> {}{clipboard_note}",
+                target.display()
+            );
+        }
+        Err(err) => app.status = format!("导出失败: {err}"),
+    }
+}
+
+/// 执行 `:` 命令（T2.7）。所有命令都复用现有能力，不另起一套实现。
+fn execute_command(
+    app: &mut App,
+    line: &str,
+    clipboard: &mut dyn Clipboard,
+) -> Result<(), AppError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        app.status = String::from("空命令（:help 查看全部）");
+        return Ok(());
+    }
+    let (name, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((name, rest)) => (name, rest.trim()),
+        None => (trimmed, ""),
+    };
+    match name {
+        "w" => {
+            app.save_requested = true;
+            app.status = String::from(":w 保存");
+        }
+        "wq" => {
+            app.save_requested = true;
+            app.quit_after_save = true;
+            app.status = String::from(":wq 保存并退出");
+        }
+        "q" => request_quit(app),
+        "q!" => {
+            app.quit_requested = true;
+        }
+        "freeze" => match rest.parse::<usize>() {
+            Ok(requested) => {
+                let total = app.sheet_rows(app.sheet_index).unwrap_or(requested);
+                let rows = requested.min(total);
+                app.freeze_enabled = true;
+                app.frozen_rows = rows;
+                app.set_viewport(app.viewport_rows, app.viewport_cols);
+                app.save_settings();
+                app.status = format!("已冻结前 {rows} 行");
+            }
+            Err(_) => app.status = String::from(":freeze 需要行数，例如 :freeze 2"),
+        },
+        "sort" => {
+            let mut col = app.cursor.col;
+            let mut direction = SortDirection::Ascending;
+            for token in rest.split_whitespace() {
+                if token.eq_ignore_ascii_case("asc") {
+                    direction = SortDirection::Ascending;
+                } else if token.eq_ignore_ascii_case("desc") {
+                    direction = SortDirection::Descending;
+                } else if let Some(parsed) = column_index_from_label(token) {
+                    col = parsed;
+                } else {
+                    app.status =
+                        format!(":sort 无法识别的参数 {token}（用法 :sort [列] [asc|desc]）");
+                    return Ok(());
+                }
+            }
+            let cols = app.current_sheet_rows_cols()?.1;
+            if col >= cols {
+                app.status = format!(":sort 列 {} 超出范围（共 {cols} 列）", column_label(col));
+                return Ok(());
+            }
+            app.apply_sort(col, direction);
+        }
+        "filter" => {
+            if rest.is_empty() {
+                app.status = String::from(":filter 需要正则，例如 :filter ^abc");
+                return Ok(());
+            }
+            let col = app.cursor.col;
+            if let Err(err) = app.apply_filter(col, rest) {
+                app.status = format!("正则无效: {err}");
+            }
+        }
+        "clear" => app.clear_view(),
+        "export" => export_current_view(app, clipboard),
+        "goto" => match CellAddress::from_a1(rest) {
+            Some(address) => jump_to(app, address)?,
+            None => app.status = String::from(":goto 需要 A1 形式地址，例如 :goto C3"),
+        },
+        "help" => {
+            app.mode = Mode::Help;
+            app.status = String::from("命令列表见帮助面板");
+        }
+        other => {
+            app.status = format!("未知命令: {other}（:help 查看可用命令）");
+        }
+    }
+    Ok(())
 }
 
 /// 在已提交搜索的命中之间循环（vim 的 n / N）；跨表命中会自动切换工作表。

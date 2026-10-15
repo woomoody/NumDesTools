@@ -125,6 +125,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
                 Some(AppAction::AdjustColumnWidth { delta: -2 })
             }
             KeyCode::Char('0') => Some(AppAction::ResetColumnWidth),
+            KeyCode::Char(':') => Some(AppAction::CommandBegin),
             KeyCode::Char('G') => Some(AppAction::LastRow),
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,
@@ -169,6 +170,13 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Enter => Some(AppAction::FilterSubmit),
             KeyCode::Backspace => Some(AppAction::FilterBackspace),
             KeyCode::Char(c) => Some(AppAction::FilterChar(c)),
+            _ => None,
+        },
+        Mode::Command => match key.code {
+            KeyCode::Esc => Some(AppAction::CommandCancel),
+            KeyCode::Enter => Some(AppAction::CommandSubmit),
+            KeyCode::Backspace => Some(AppAction::CommandBackspace),
+            KeyCode::Char(c) => Some(AppAction::CommandChar(c)),
             _ => None,
         },
         Mode::Address => match key.code {

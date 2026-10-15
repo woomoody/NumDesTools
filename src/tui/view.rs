@@ -72,6 +72,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "INSERT",
         Mode::Search => "SEARCH",
         Mode::Filter => "FILTER",
+        Mode::Command => "COMMAND",
         Mode::Help => "HELP",
         Mode::QuitConfirm => "QUIT",
         Mode::OpenPath => "OPEN",
@@ -422,6 +423,9 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else if app.mode == Mode::Filter {
         let caret = if app.caret_visible { "▏" } else { "" };
         format!(" | filter: {}{}", app.filter_buffer, caret)
+    } else if app.mode == Mode::Command {
+        let caret = if app.caret_visible { "▏" } else { "" };
+        format!(" | :{}{}", app.command_buffer, caret)
     } else {
         String::new()
     };
@@ -437,6 +441,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
+        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :help",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",
         Mode::OpenPath => "Type path | Enter open | Esc cancel",
@@ -472,6 +477,8 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("Ctrl+Left/Ctrl+Right: 跳到本行上一个/下一个非空单元格"),
         Line::from("+ / -: 加宽 / 收窄当前列（0 恢复内容自适应；也可拖拽列标题右边界）"),
         Line::from("列宽按文件记忆（写入 settings.json 的 col_widths）"),
+        Line::from("`:` 命令：:w 保存 | :wq 保存并退出 | :q 退出 | :q! 放弃退出"),
+        Line::from("        :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :help"),
         Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
         Line::from("Movement leaves a brief weak trail that fades on ticks"),
     ];
