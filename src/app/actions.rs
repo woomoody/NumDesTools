@@ -160,6 +160,11 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.status = format!("已按检测结果冻结前 {} 行（按文件记忆）", detection.rows);
             }
         }
+        AppAction::GroupCurrentColumn if app.mode == Mode::Normal => {
+            if let Err(err) = app.open_group_view(crate::group::AggKind::Count, None) {
+                app.status = format!("分组失败: {err}");
+            }
+        }
         AppAction::BeginAddress if app.mode == Mode::Normal => {
             app.mode = Mode::Address;
             app.address_buffer.clear();
@@ -714,6 +719,39 @@ fn execute_command(
                 app.status = format!("{}（:header apply 一键冻结）", detection.describe());
             } else {
                 app.status = format!(":header 只支持 apply，或省略参数仅检测（收到 {rest}）");
+            }
+        }
+        "group" => {
+            let mut tokens = rest.split_whitespace();
+            match tokens.next() {
+                None => {
+                    app.status = String::from(":group count|sum|min|max [值列]，或 :group close")
+                }
+                Some("close") => {
+                    app.status = if app.close_temp_sheet() {
+                        String::from("已关闭分组结果表")
+                    } else {
+                        String::from("当前没有分组结果表")
+                    };
+                }
+                Some(token) => match crate::group::AggKind::parse(token) {
+                    None => app.status = format!("未知聚合 {token}（count/sum/min/max）"),
+                    Some(agg) => {
+                        let value_col = match tokens.next() {
+                            Some(col_token) => match column_index_from_label(col_token) {
+                                Some(col) => Some(col),
+                                None => {
+                                    app.status = format!("无法识别的列名 {col_token}");
+                                    return Ok(());
+                                }
+                            },
+                            None => None,
+                        };
+                        if let Err(err) = app.open_group_view(agg, value_col) {
+                            app.status = format!("分组失败: {err}");
+                        }
+                    }
+                },
             }
         }
         "export" => export_current_view(app, clipboard),

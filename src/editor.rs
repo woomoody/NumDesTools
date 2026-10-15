@@ -2,6 +2,12 @@ use crate::app::{App, AppError};
 use crate::model::{CellChange, CellChangeBatch};
 
 pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
+    // 分组结果等临时表是只读视图，不允许编辑（避免改动写回源文件）
+    if app.is_temp_sheet() {
+        app.status =
+            String::from("分组结果是只读临时表（Ctrl+E 导出，:group close 关闭后回到数据表）");
+        return Ok(());
+    }
     // 视图态排序与编辑语义冲突（编辑按下标定位），进入编辑前先复位排序。
     let had_sort = app.sort_active();
     if had_sort {

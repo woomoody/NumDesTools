@@ -436,7 +436,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | \\ clear view | + / - / 0 列宽 | Home/End 行首尾 | Ctrl+Home/End 表首尾 | F6/F7/F8 | q quit | ? help"
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | \\ clear view | Shift+F 分组 | + / - / 0 列宽 | Home/End 行首尾 | Ctrl+Home/End 表首尾 | F6/F7/F8/F9 | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
@@ -471,6 +471,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F7: freeze rows/columns through the selected cell"),
         Line::from("F8: clear frozen rows and columns"),
         Line::from("F9: 自动检测表头行并冻结（本项目 # / 类型 / 中文名 四行表头约定）"),
+        Line::from("Shift+F: 按当前列分组计数（结果作为只读临时表）| :group count|sum|min|max [值列] | :group close"),
         Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
         Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),

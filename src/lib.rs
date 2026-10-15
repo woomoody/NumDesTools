@@ -4,6 +4,7 @@ pub mod dump;
 pub mod editor;
 pub mod export;
 pub mod file_picker;
+pub mod group;
 pub mod header;
 pub mod input;
 pub mod io;

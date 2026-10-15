@@ -62,6 +62,7 @@ pub enum AppAction {
     EndColumnDrag,
     DetectHeader,
     ApplyHeaderFreeze,
+    GroupCurrentColumn,
     BeginAddress,
     AddressChar(char),
     AddressBackspace,
@@ -209,6 +210,8 @@ pub struct App {
     pub frozen_cols: usize,
     /// 最近一次表头检测结果
     pub header_detection: Option<crate::header::HeaderDetection>,
+    /// 分组结果临时表在工作簿中的下标（只读，不写回文件）
+    pub temp_sheet_index: Option<usize>,
     /// 视图态变换（排序 / 筛选）
     pub view: ViewState,
     /// 手动列宽覆盖：(sheet, col) -> 显示宽度
@@ -283,6 +286,7 @@ impl App {
             frozen_rows: DEFAULT_FROZEN_ROWS,
             frozen_cols: DEFAULT_FROZEN_COLS,
             header_detection: None,
+            temp_sheet_index: None,
             view: ViewState::default(),
             col_width_overrides: std::collections::BTreeMap::new(),
             col_drag: None,
@@ -899,6 +903,116 @@ impl App {
         self.col_offset = top_left.map_or(0, |cell| cell.col);
         self.clamp_cursor_to_current_sheet();
         self.ensure_cursor_visible();
+    }
+
+    /// 当前是否停在分组结果临时表上（只读）。
+    pub fn is_temp_sheet(&self) -> bool {
+        self.temp_sheet_index == Some(self.sheet_index)
+    }
+
+    /// 取该列的表头名（扫描前几行里第一个非空文本），拿不到时回落到列字母。
+    pub fn column_header_label(&self, col: usize) -> String {
+        if let Some(sheet) = self.workbook.sheet(self.sheet_index) {
+            for row in 0..sheet.loaded_rows().min(4) {
+                if let Some(value) = sheet.get(CellAddress { row, col }) {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() && trimmed != "#" {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+        column_label(col)
+    }
+
+    /// 关闭分组结果临时表（若有）。
+    pub fn close_temp_sheet(&mut self) -> bool {
+        let Some(index) = self.temp_sheet_index else {
+            return false;
+        };
+        self.temp_sheet_index = None;
+        if index >= self.workbook.sheets.len() {
+            return false;
+        }
+        self.workbook.sheets.remove(index);
+        if self.sheet_index >= self.workbook.sheets.len() {
+            self.sheet_index = self.workbook.sheets.len().saturating_sub(1);
+        } else if self.sheet_index > index {
+            self.sheet_index -= 1;
+        }
+        self.view = ViewState::default();
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+        true
+    }
+
+    /// 按当前列分组，结果作为只读临时表打开（不写回文件）。
+    pub fn open_group_view(
+        &mut self,
+        agg: crate::group::AggKind,
+        value_col: Option<usize>,
+    ) -> Result<usize, String> {
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return Err(String::from("没有打开的工作表"));
+        };
+        if self.is_temp_sheet() {
+            return Err(String::from("请先切回数据表（:group close 关闭分组视图）"));
+        }
+        let key_col = self.cursor.col;
+        let cols = sheet.cols;
+        if key_col >= cols {
+            return Err(format!(
+                "键列 {} 超出范围（共 {cols} 列）",
+                column_label(key_col)
+            ));
+        }
+        if agg.needs_value_column() {
+            let Some(col) = value_col else {
+                return Err(format!(
+                    "{} 需要值列，例如 :group {} {}",
+                    agg.label(),
+                    agg.label(),
+                    column_label(key_col)
+                ));
+            };
+            if col >= cols {
+                return Err(format!(
+                    "值列 {} 超出范围（共 {cols} 列）",
+                    column_label(col)
+                ));
+            }
+        }
+        let key_label = self.column_header_label(key_col);
+        let result = crate::group::group_by(sheet, key_col, agg, value_col);
+        if result.rows.is_empty() {
+            return Err(String::from("当前没有可分组的数据行"));
+        }
+        let groups = result.rows.len();
+        let skipped = result.skipped_non_numeric;
+        let truncated = result.truncated;
+
+        self.close_temp_sheet();
+        let temp = crate::group::result_sheet(&result, &key_label);
+        let index = self.workbook.sheets.len();
+        self.workbook.sheets.push(temp);
+        self.temp_sheet_index = Some(index);
+        self.sheet_index = index;
+        self.cursor = CellAddress { row: 0, col: 0 };
+        self.view = ViewState::default();
+        self.mode = Mode::Normal;
+        self.set_viewport(self.viewport_rows, self.viewport_cols);
+
+        let mut status = format!(
+            "分组 {key_label} 列 · {} → {groups} 组（临时只读表，Ctrl+E 导出，:group close 关闭）",
+            agg.label()
+        );
+        if skipped > 0 {
+            status.push_str(&format!("；跳过 {skipped} 个非数值单元格"));
+        }
+        if truncated {
+            status.push_str(&format!("；已达 {} 组上限截断", crate::group::MAX_GROUPS));
+        }
+        self.status = status;
+        Ok(groups)
     }
 
     /// 检测当前工作表的表头行数（只扫描已加载的行）。
