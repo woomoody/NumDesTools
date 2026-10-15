@@ -151,6 +151,15 @@ pub enum AppError {
     SheetSwitch(String),
 }
 
+/// 单元格值类型（来自表头类型行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueType {
+    Int,
+    Float,
+    Bool,
+    Text,
+}
+
 /// 手动列宽允许范围（下限与自适应一致，上限放宽到 80 显示格）。
 pub const MIN_MANUAL_COL_WIDTH: u16 = 4;
 pub const MAX_MANUAL_COL_WIDTH: u16 = 80;
@@ -986,6 +995,127 @@ impl App {
         } else {
             self.view.col_order = order;
         }
+    }
+
+    /// 该列的类型提示：读前几行里的类型 token（int/string/...）。
+    pub fn column_type_hint(&self, col: usize) -> Option<ValueType> {
+        let sheet = self.workbook.sheet(self.sheet_index)?;
+        let scan = sheet
+            .loaded_rows()
+            .min(crate::header::MAX_HEADER_ROWS)
+            .max(1);
+        for row in 0..scan {
+            let Some(text) = sheet.get(CellAddress { row, col }) else {
+                continue;
+            };
+            let token = text.trim().to_ascii_lowercase();
+            if token.is_empty() || token == "#" {
+                continue;
+            }
+            match token.as_str() {
+                "int" | "int8" | "int16" | "int32" | "int64" | "uint" | "byte" | "short"
+                | "long" => return Some(ValueType::Int),
+                "float" | "double" | "number" | "num" => return Some(ValueType::Float),
+                "bool" | "boolean" => return Some(ValueType::Bool),
+                "string" | "str" | "text" => return Some(ValueType::Text),
+                _ => continue,
+            }
+        }
+        None
+    }
+
+    /// 按列类型校验输入；空值（清空单元格）与无类型提示时一律放行。
+    pub fn validate_value_for_column(&self, col: usize, value: &str) -> Result<(), String> {
+        if value.trim().is_empty() {
+            return Ok(());
+        }
+        let Some(kind) = self.column_type_hint(col) else {
+            return Ok(());
+        };
+        let label = column_label(col);
+        match kind {
+            ValueType::Int => value
+                .trim()
+                .parse::<i64>()
+                .map(|_| ())
+                .map_err(|_| format!("{label} 列类型为 int，请输入整数（Esc 取消编辑）")),
+            ValueType::Float => value
+                .trim()
+                .parse::<f64>()
+                .map(|_| ())
+                .map_err(|_| format!("{label} 列类型为 float，请输入数字（Esc 取消编辑）")),
+            ValueType::Bool => {
+                let normalized = value.trim().to_ascii_lowercase();
+                if ["true", "false", "0", "1", "是", "否"].contains(&normalized.as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!("{label} 列类型为 bool，请输入 true/false/0/1"))
+                }
+            }
+            ValueType::Text => Ok(()),
+        }
+    }
+
+    /// 从当前单元格向下填充 n 行（同值），作为一次可撤销的批量编辑。
+    pub fn fill_down(&mut self, count: usize) -> Result<usize, String> {
+        if self.is_temp_sheet() {
+            return Err(String::from("临时表只读，不能填充"));
+        }
+        if count == 0 {
+            return Err(String::from(":filldown 需要行数，例如 :filldown 10"));
+        }
+        let (rows, value, changes) = {
+            let sheet = self
+                .workbook
+                .sheet(self.sheet_index)
+                .ok_or_else(|| String::from("没有打开的工作表"))?;
+            let rows = sheet.loaded_rows();
+            let start = self.cursor.row;
+            if start + 1 >= rows {
+                return Err(String::from("已经是最后一行，下面没有可填充的行"));
+            }
+            let value = sheet.get(self.cursor).unwrap_or("").to_string();
+            let end = (start + count).min(rows - 1);
+            let mut changes = Vec::new();
+            for row in (start + 1)..=end {
+                let address = CellAddress {
+                    row,
+                    col: self.cursor.col,
+                };
+                let before = sheet.get(address).unwrap_or("").to_string();
+                if before == value {
+                    continue;
+                }
+                changes.push(CellChange {
+                    sheet_index: self.sheet_index,
+                    address,
+                    before,
+                    value: value.clone(),
+                });
+            }
+            (rows, value, changes)
+        };
+        let _ = (rows, &value);
+        if changes.is_empty() {
+            return Err(String::from("下面的行已经是同一个值，无需填充"));
+        }
+        let applied = changes.len();
+        if let Some(sheet) = self.workbook.sheet_mut(self.sheet_index) {
+            for change in &changes {
+                sheet.set(change.address, change.value.clone());
+            }
+        }
+        for change in &changes {
+            self.refresh_change(change.address);
+        }
+        self.undo_stack.push(CellChangeBatch { changes });
+        self.redo_stack.clear();
+        self.status = format!(
+            "已向下填充 {applied} 行（{} 列 = {}）",
+            column_label(self.cursor.col),
+            value
+        );
+        Ok(applied)
     }
 
     /// 隐藏当前列（视图态，不写回文件）。

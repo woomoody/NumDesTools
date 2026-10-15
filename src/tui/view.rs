@@ -451,7 +451,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
-        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :sheets | :header | :help",
+        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :help",
         Mode::Sheets => "↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",

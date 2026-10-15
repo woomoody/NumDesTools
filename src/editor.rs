@@ -31,7 +31,12 @@ pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn commit_edit(app: &mut App) -> Result<(), AppError> {
+pub fn commit_edit(app: &mut App) -> Result<bool, AppError> {
+    // 类型感知：列有类型提示时先校验输入，不通过就留在编辑态让用户改
+    if let Err(reason) = app.validate_value_for_column(app.cursor.col, &app.edit_buffer) {
+        app.status = reason;
+        return Ok(false);
+    }
     let sheet = app
         .workbook
         .sheet_mut(app.sheet_index)
@@ -60,7 +65,7 @@ pub fn commit_edit(app: &mut App) -> Result<(), AppError> {
     }
     app.edit_buffer.clear();
     app.edit_caret = 0;
-    Ok(())
+    Ok(true)
 }
 
 pub fn cancel_edit(app: &mut App) {

@@ -249,8 +249,10 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             }
         }
         AppAction::CommitEdit if app.mode == Mode::Insert => {
-            editor::commit_edit(app)?;
-            app.mode = Mode::Normal;
+            // 类型校验不通过时 commit_edit 返回 false：留在编辑态让用户改
+            if editor::commit_edit(app)? {
+                app.mode = Mode::Normal;
+            }
         }
         AppAction::CancelEdit if app.mode == Mode::Insert => {
             editor::cancel_edit(app);
@@ -718,6 +720,13 @@ fn execute_command(
             }
         }
         "clear" => app.clear_view(),
+        "filldown" => match rest.parse::<usize>() {
+            Ok(count) => match app.fill_down(count) {
+                Ok(applied) => app.status = format!("已向下填充 {applied} 行"),
+                Err(message) => app.status = message,
+            },
+            Err(_) => app.status = String::from(":filldown 需要行数，例如 :filldown 10"),
+        },
         "hide" => match app.hide_current_column() {
             Ok(message) => app.status = message,
             Err(message) => app.status = message,
