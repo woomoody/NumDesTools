@@ -94,6 +94,9 @@ pub enum AppAction {
     FilterSubmit,
     FilterCancel,
     SearchBegin,
+    SearchNext,
+    SearchPrev,
+    ToggleSearchAllSheets,
     SearchChar(char),
     SearchBackspace,
     SearchSubmit,
@@ -179,6 +182,12 @@ pub struct App {
     pub jump_animation: Option<JumpAnimation>,
     pub address_buffer: String,
     pub search_buffer: String,
+    /// 已提交的搜索关键字（用于高亮与 n/N 循环）
+    pub search_query: String,
+    /// 搜索是否跨 sheet
+    pub search_all_sheets: bool,
+    /// 已提交搜索的命中数（状态栏显示用；避免每帧重扫）
+    pub search_hit_count: usize,
     pub filter_buffer: String,
     pub search_match_index: Option<usize>,
     pub caret_visible: bool,
@@ -239,6 +248,9 @@ impl App {
             jump_animation: None,
             address_buffer: String::new(),
             search_buffer: String::new(),
+            search_query: String::new(),
+            search_all_sheets: false,
+            search_hit_count: 0,
             filter_buffer: String::new(),
             search_match_index: None,
             caret_visible: true,
@@ -301,6 +313,12 @@ impl App {
         }
         if let Some((col, pattern)) = &self.view.filter {
             parts.push(format!("筛选 {}列~/{pattern}/", column_label(*col)));
+        }
+        if !self.search_query.is_empty() {
+            parts.push(format!(
+                "搜索 /{}/ {} 命中",
+                self.search_query, self.search_hit_count
+            ));
         }
         if parts.is_empty() {
             String::new()
@@ -455,15 +473,17 @@ impl App {
         }
     }
 
-    /// 清除全部视图态变换（排序 + 筛选）。
+    /// 清除全部视图态变换（排序 + 筛选 + 搜索高亮）。
     pub fn clear_view(&mut self) {
-        if !self.view_active() {
+        let had_search = !self.search_query.is_empty();
+        if !self.view_active() && !had_search {
             return;
         }
         self.view.sort = None;
         self.view.filter = None;
+        self.clear_search_highlight();
         self.rebuild_view();
-        self.status = String::from("已清除视图变换（排序与筛选）");
+        self.status = String::from("已清除视图变换（排序 / 筛选 / 搜索高亮）");
         self.set_viewport(self.viewport_rows, self.viewport_cols);
     }
 
@@ -601,6 +621,70 @@ impl App {
         viewport_cols
             .saturating_sub(self.effective_frozen_cols_for(viewport_cols))
             .max(1)
+    }
+
+    /// 在指定 sheet 上按小写关键字查找命中（不区分大小写子串匹配）。
+    pub fn matches_in_sheet(&self, sheet_index: usize, query_lower: &str) -> Vec<CellAddress> {
+        if query_lower.is_empty() {
+            return Vec::new();
+        }
+        let Some(sheet) = self.workbook.sheet(sheet_index) else {
+            return Vec::new();
+        };
+        let mut matches = Vec::new();
+        for (row_idx, row) in sheet.cells.iter().enumerate() {
+            for (col_idx, cell) in row.iter().enumerate() {
+                if cell.to_lowercase().contains(query_lower) {
+                    matches.push(CellAddress {
+                        row: row_idx,
+                        col: col_idx,
+                    });
+                }
+            }
+        }
+        matches
+    }
+
+    /// 已提交搜索的命中（当前 sheet，或开启跨表时的全部 sheet）。
+    pub fn committed_matches(&self) -> Vec<(usize, CellAddress)> {
+        let query = self.search_query.to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        if !self.search_all_sheets {
+            return self
+                .matches_in_sheet(self.sheet_index, &query)
+                .into_iter()
+                .map(|address| (self.sheet_index, address))
+                .collect();
+        }
+        let mut hits = Vec::new();
+        for sheet_index in 0..self.workbook.sheets.len() {
+            for address in self.matches_in_sheet(sheet_index, &query) {
+                hits.push((sheet_index, address));
+            }
+        }
+        hits
+    }
+
+    /// 该文本是否命中当前高亮关键字（渲染时逐可见单元格调用，只做子串判断）。
+    pub fn cell_highlighted(&self, text: &str) -> bool {
+        !self.search_query.is_empty()
+            && text
+                .to_lowercase()
+                .contains(&self.search_query.to_lowercase())
+    }
+
+    /// 提交搜索：记录关键字与命中数。
+    pub fn commit_search(&mut self, query: &str) {
+        self.search_query = query.to_string();
+        self.search_hit_count = self.committed_matches().len();
+    }
+
+    /// 清除已提交的搜索高亮。
+    pub fn clear_search_highlight(&mut self) {
+        self.search_query.clear();
+        self.search_hit_count = 0;
     }
 
     pub fn search_matches(&self) -> Vec<CellAddress> {

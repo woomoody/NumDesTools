@@ -754,18 +754,21 @@ fn search_finds_matching_cell_and_jumps_to_it() {
         Some(0),
         "should start at first match"
     );
-    // Enter jumps to first match
+    // Enter 提交：跳转到自光标起的首个命中并退出输入态（vim 风格，n/N 立即可用）
     apply_action(&mut app, AppAction::SearchSubmit).expect("search submit");
+    assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.cursor, CellAddress { row: 1, col: 1 });
-    assert_eq!(app.search_match_index, Some(1));
-    // Next Enter wraps to second match
-    apply_action(&mut app, AppAction::SearchSubmit).expect("search submit 2");
+    assert_eq!(app.search_query, "target");
+    assert_eq!(app.search_hit_count, 2);
+    // n 前进到第二个命中
+    apply_action(&mut app, AppAction::SearchNext).expect("search next");
     assert_eq!(app.cursor, CellAddress { row: 3, col: 3 });
-    assert_eq!(app.search_match_index, Some(0));
-    // Next Enter wraps back to first match
-    apply_action(&mut app, AppAction::SearchSubmit).expect("search submit 3");
+    // n 再前进回绕到第一个命中
+    apply_action(&mut app, AppAction::SearchNext).expect("search next wrap");
     assert_eq!(app.cursor, CellAddress { row: 1, col: 1 });
-    assert_eq!(app.search_match_index, Some(1));
+    // N 反向回绕到最后一个命中
+    apply_action(&mut app, AppAction::SearchPrev).expect("search prev");
+    assert_eq!(app.cursor, CellAddress { row: 3, col: 3 });
 }
 
 #[test]

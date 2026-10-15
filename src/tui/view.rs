@@ -5,7 +5,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs};
 use ratatui::Frame;
+
 use unicode_width::UnicodeWidthStr;
+
+/// 搜索命中单元格的底色（与光标/spotlight 高亮区分）。
+const SEARCH_HIT_BG: Color = Color::Rgb(90, 80, 0);
 
 const ROW_HEADER_WIDTH: u16 = 6;
 const MIN_COL_WIDTH: u16 = 4;
@@ -207,6 +211,12 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
                 is_jump_overlay,
                 is_trail,
             );
+            // 已提交搜索的命中单元格加底色（光标高亮优先）
+            let style = if !is_cursor && app.cell_highlighted(&text) {
+                style.bg(SEARCH_HIT_BG)
+            } else {
+                style
+            };
             cells.push(Cell::from(clipped).style(style));
         }
         rows.push(Row::new(cells));
@@ -422,10 +432,10 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | Ctrl+F search | [ ] sort | | filter | \\ clear view | F6 spotlight | F7/F8 freeze | q quit | ? help"
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | / or Ctrl+F search | n/N next/prev match | [ ] sort | | filter | \\ clear view | F6 spotlight | F7/F8 freeze | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
-        Mode::Search => "Type query | Enter cycle | Backspace | Esc cancel",
+        Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",
@@ -455,7 +465,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F6: toggle row/column spotlight"),
         Line::from("F7: freeze rows/columns through the selected cell"),
         Line::from("F8: clear frozen rows and columns"),
-        Line::from("Ctrl+D/U: full data page | Ctrl+F: search (Enter cycle, Esc cancel)"),
+        Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
         Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
         Line::from("Movement leaves a brief weak trail that fades on ticks"),

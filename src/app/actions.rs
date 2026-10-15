@@ -244,7 +244,31 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.search_buffer.clear();
             app.search_match_index = None;
             app.caret_visible = true;
-            app.status = String::from("Search (Enter cycles, Esc cancel):");
+            let scope = if app.search_all_sheets {
+                "全部工作表"
+            } else {
+                "当前工作表"
+            };
+            app.status = format!("搜索（{scope}；Enter 循环命中，Tab 切换范围，Esc 取消）:");
+        }
+        AppAction::SearchNext if app.mode == Mode::Normal => cycle_search(app, false),
+        AppAction::SearchPrev if app.mode == Mode::Normal => cycle_search(app, true),
+        AppAction::ToggleSearchAllSheets if app.mode == Mode::Search => {
+            app.search_all_sheets = !app.search_all_sheets;
+            let scope = if app.search_all_sheets {
+                "全部工作表"
+            } else {
+                "当前工作表"
+            };
+            let query = app.search_buffer.to_lowercase();
+            let hits = if app.search_all_sheets {
+                (0..app.workbook.sheets.len())
+                    .map(|index| app.matches_in_sheet(index, &query).len())
+                    .sum::<usize>()
+            } else {
+                app.matches_in_sheet(app.sheet_index, &query).len()
+            };
+            app.status = format!("搜索范围: {scope}（命中 {hits}）");
         }
         AppAction::SearchChar(c) if app.mode == Mode::Search => {
             app.search_buffer.push(c);
@@ -274,30 +298,17 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             }
         }
         AppAction::SearchSubmit if app.mode == Mode::Search => {
-            let matches = app.search_matches();
-            if matches.is_empty() {
-                // Stay in search mode, no match
+            // 提交关键字：开启命中高亮与 n/N 循环；有命中则跳转并退出输入态（vim `/` + Enter）
+            let query = app.search_buffer.clone();
+            app.commit_search(&query);
+            if app.search_hit_count == 0 {
+                // 无命中：留在输入态便于修改
+                app.status = format!("搜索 /{query}/ 无命中（修改后重试，Esc 退出）");
             } else {
-                let current = app.search_match_index.unwrap_or(0);
-                let addr = matches[current];
-                let prev_cursor = app.cursor;
-                app.cursor = addr;
-                if app.cursor != prev_cursor {
-                    app.start_jump_animation(prev_cursor);
-                }
-                app.set_viewport(app.viewport_rows, app.viewport_cols);
-                let next = if current + 1 < matches.len() {
-                    current + 1
-                } else {
-                    0
-                };
-                app.search_match_index = Some(next);
-                app.status = format!(
-                    "Search: match {}/{} at {}",
-                    current + 1,
-                    matches.len(),
-                    addr.to_a1()
-                );
+                app.mode = Mode::Normal;
+                app.caret_visible = false;
+                app.search_match_index = None;
+                cycle_search(app, false);
             }
         }
         AppAction::SearchCancel if app.mode == Mode::Search => {
@@ -423,6 +434,56 @@ impl Clipboard for ActionClipboard {
             Self::Noop => Ok(String::new()),
         }
     }
+}
+
+/// 在已提交搜索的命中之间循环（vim 的 n / N）；跨表命中会自动切换工作表。
+fn cycle_search(app: &mut App, backward: bool) {
+    if app.search_query.is_empty() {
+        app.status = String::from("没有可循环的搜索（先按 / 或 Ctrl+F）");
+        return;
+    }
+    let hits = app.committed_matches();
+    if hits.is_empty() {
+        app.status = format!("搜索 /{}/ 无命中", app.search_query);
+        return;
+    }
+    let sheet = app.sheet_index;
+    let cursor = app.cursor;
+    let index = if backward {
+        hits.iter()
+            .rposition(|(s, a)| (*s, a.row, a.col) < (sheet, cursor.row, cursor.col))
+            .unwrap_or(hits.len() - 1)
+    } else {
+        hits.iter()
+            .position(|(s, a)| (*s, a.row, a.col) > (sheet, cursor.row, cursor.col))
+            .unwrap_or(0)
+    };
+    let (target_sheet, address) = hits[index];
+    let prev_sheet = app.sheet_index;
+    let prev_cursor = app.cursor;
+    app.sheet_index = target_sheet;
+    app.cursor = address;
+    if clamp_cursor_to_sheet(app).is_err() {
+        app.status = String::from("搜索跳转失败");
+        return;
+    }
+    if target_sheet == prev_sheet && prev_cursor != address {
+        app.start_jump_animation(prev_cursor);
+    }
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    let sheet_note = if target_sheet != prev_sheet {
+        format!("（切到第 {} 个工作表）", target_sheet + 1)
+    } else {
+        String::new()
+    };
+    app.status = format!(
+        "搜索 /{}/ 命中 {}/{} at {}{}",
+        app.search_query,
+        index + 1,
+        hits.len(),
+        address.to_a1(),
+        sheet_note
+    );
 }
 
 fn move_cursor(app: &mut App, row_delta: isize, col_delta: isize) -> Result<(), AppError> {
