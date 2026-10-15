@@ -142,6 +142,8 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char(':') => Some(AppAction::CommandBegin),
             KeyCode::F(9) => Some(AppAction::ApplyHeaderFreeze),
             KeyCode::Char('F') => Some(AppAction::GroupCurrentColumn),
+            // T3.6 表体检
+            KeyCode::Char('C') => Some(AppAction::RunHealthCheck),
             // T3.3 列隐藏 / 重排（视图态）
             KeyCode::Char('h') => Some(AppAction::HideColumn),
             KeyCode::Char('U') => Some(AppAction::ShowColumns),
@@ -164,6 +166,18 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
         },
         Mode::Help => match key.code {
             KeyCode::Esc | KeyCode::Char('?') => Some(AppAction::ToggleHelp),
+            _ => None,
+        },
+        Mode::Health => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('C') => Some(AppAction::HealthClose),
+            KeyCode::Enter => Some(AppAction::HealthJump),
+            KeyCode::Char('y') => Some(AppAction::HealthCopy),
+            KeyCode::Down | KeyCode::Char('j') => Some(AppAction::HealthMove(1)),
+            KeyCode::Up | KeyCode::Char('k') => Some(AppAction::HealthMove(-1)),
+            KeyCode::PageDown => Some(AppAction::HealthMove(10)),
+            KeyCode::PageUp => Some(AppAction::HealthMove(-10)),
+            KeyCode::Home => Some(AppAction::HealthMove(isize::MIN / 2)),
+            KeyCode::End => Some(AppAction::HealthMove(isize::MAX / 2)),
             _ => None,
         },
         Mode::QuitConfirm => match key.code {

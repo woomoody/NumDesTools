@@ -6,6 +6,7 @@ pub mod export;
 pub mod file_picker;
 pub mod group;
 pub mod header;
+pub mod health;
 pub mod input;
 pub mod io;
 pub mod loader;

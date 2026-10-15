@@ -66,7 +66,60 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
     if app.mode == Mode::Sheets {
         draw_sheet_picker_overlay(frame, frame.size(), app);
     }
+    if app.mode == Mode::Health {
+        draw_health_overlay(frame, frame.size(), app);
+    }
     geometry
+}
+
+/// 表体检结果面板（T3.6）：j/k 选择、Enter 跳转、y 复制、Esc 关闭。
+fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let lines = app.health_lines();
+    let window = lines
+        .len()
+        .min(area.height.saturating_sub(6) as usize)
+        .max(1);
+    let start = app.health_selected.saturating_sub(window.saturating_sub(1));
+    let mut text = Vec::with_capacity(window + 2);
+    for (offset, line) in lines.iter().skip(start).take(window).enumerate() {
+        let index = start + offset;
+        let marker = if index == app.health_selected {
+            "▸ "
+        } else {
+            "  "
+        };
+        let style = if index == app.health_selected {
+            Style::default().fg(Color::Black).bg(Color::Cyan)
+        } else if line.contains("[错误]") {
+            Style::default().fg(Color::LightRed)
+        } else if line.contains("[警告]") {
+            Style::default().fg(Color::Yellow)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        text.push(Line::from(format!("{marker}{line}")).style(style));
+    }
+    text.push(Line::from(String::new()));
+    text.push(Line::from(
+        "Enter: 跳到该位置 | j/k: 选择 | y: 复制报告 | Esc: 关闭",
+    ));
+    let title = app
+        .health_report
+        .as_ref()
+        .map(|report| {
+            format!(
+                "表体检 {}/{} — {}",
+                app.health_selected + 1,
+                report.issues.len().max(1),
+                report.summary()
+            )
+        })
+        .unwrap_or_else(|| String::from("表体检"));
+    let popup = centered_rect(88, 70, area);
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
 }
 
 fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -83,6 +136,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Address => "ADDRESS",
         Mode::OpenPicker => "OPEN-PICKER",
         Mode::OpenConfirm => "OPEN-CONFIRM",
+        Mode::Health => "HEALTH",
     };
     let dirty = if app.dirty { " *dirty" } else { "" };
     let title = Paragraph::new(format!("lazyxlsx · {mode}{dirty}"));
@@ -459,8 +513,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
-        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :help",
+        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :check | :help",
         Mode::Sheets => "↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消",
+        Mode::Health => "j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭",
         Mode::Help => "Esc or ? to close help",
         Mode::QuitConfirm => "s save+quit | y discard | n cancel",
         Mode::OpenPath => "Type path | Enter open | Esc cancel",

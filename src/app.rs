@@ -1,4 +1,5 @@
 use crate::file_picker::{filter_candidates, CandidateFile};
+use crate::health::{check_sheet_with, HealthReport, Issue};
 use crate::model::{CellAddress, CellChange, CellChangeBatch, WorkbookModel};
 use crate::settings::{SettingsStore, WorkbookSettings, DEFAULT_FROZEN_COLS, DEFAULT_FROZEN_ROWS};
 use std::path::PathBuf;
@@ -39,34 +40,55 @@ pub enum Mode {
     Address,
     OpenPicker,
     OpenConfirm,
+    Health,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
-    Move { row_delta: isize, col_delta: isize },
+    Move {
+        row_delta: isize,
+        col_delta: isize,
+    },
     JumpTo(CellAddress),
     JumpToAddress(String),
-    Page { row_delta: isize },
-    HalfPage { row_delta: isize },
-    FullPage { row_delta: isize },
+    Page {
+        row_delta: isize,
+    },
+    HalfPage {
+        row_delta: isize,
+    },
+    FullPage {
+        row_delta: isize,
+    },
     FirstRow,
     LastRow,
     FirstCell,
     LastCell,
     RowStart,
     RowEnd,
-    JumpNonEmpty { forward: bool },
-    AdjustColumnWidth { delta: isize },
+    JumpNonEmpty {
+        forward: bool,
+    },
+    AdjustColumnWidth {
+        delta: isize,
+    },
     ResetColumnWidth,
-    BeginColumnDrag { col: usize, x: u16 },
-    ColumnDragTo { x: u16 },
+    BeginColumnDrag {
+        col: usize,
+        x: u16,
+    },
+    ColumnDragTo {
+        x: u16,
+    },
     EndColumnDrag,
     DetectHeader,
     ApplyHeaderFreeze,
     GroupCurrentColumn,
     HideColumn,
     ShowColumns,
-    MoveColumn { delta: isize },
+    MoveColumn {
+        delta: isize,
+    },
     BeginSheetPicker,
     SheetPickerMove(isize),
     SheetPickerSubmit,
@@ -103,11 +125,19 @@ pub enum AppAction {
     Quit,
     ConfirmQuit(bool),
     ConfirmQuitSave,
+    /// T3.6 表体检
+    RunHealthCheck,
+    HealthMove(isize),
+    HealthJump,
+    HealthCopy,
+    HealthClose,
     ToggleHelp,
     ToggleSpotlight,
     ToggleFreeze,
     ClearFreeze,
-    SortColumn { ascending: bool },
+    SortColumn {
+        ascending: bool,
+    },
     ClearSort,
     ClearView,
     FilterBegin,
@@ -132,7 +162,9 @@ pub enum AppAction {
     Redo,
     CopyCell,
     PasteCell,
-    Paste { text: String },
+    Paste {
+        text: String,
+    },
     ExportView,
     EditInsertText(String),
 }
@@ -243,6 +275,10 @@ pub struct App {
     pub display_overrides: std::collections::HashMap<(usize, usize), String>,
     /// `display_overrides` 属于哪张表
     pub display_sheet: Option<usize>,
+    /// 最近一次表体检报告（T3.6）
+    pub health_report: Option<HealthReport>,
+    /// 体检面板里选中的问题序号
+    pub health_selected: usize,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -326,6 +362,8 @@ impl App {
             formula_sheet: None,
             display_overrides: std::collections::HashMap::new(),
             display_sheet: None,
+            health_report: None,
+            health_selected: 0,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -1040,6 +1078,90 @@ impl App {
         } else {
             0
         }
+    }
+
+    /// 体检当前工作表（T3.6）：表头行数取冻结行数；没有冻结时用 F9 同一套启发式检测，
+    /// 检测不到明确表头就只跑表头无关的规则（不刷一堆误报）。
+    pub fn run_health_check(&mut self) -> HealthReport {
+        let (header_rows, confident) = if self.frozen_rows > 0 {
+            (self.frozen_rows, true)
+        } else {
+            let detection = self.detect_header();
+            let rows = detection.rows;
+            self.header_detection = Some(detection);
+            if rows > 0 {
+                (rows, true)
+            } else {
+                (1, false)
+            }
+        };
+        let report = self
+            .workbook
+            .sheet(self.sheet_index)
+            .map(|sheet| check_sheet_with(sheet, header_rows, confident))
+            .unwrap_or_default();
+        self.health_selected = 0;
+        self.status = report.summary();
+        if report.is_clean() {
+            self.health_report = Some(report.clone());
+            self.mode = Mode::Normal;
+        } else {
+            self.health_report = Some(report.clone());
+            self.mode = Mode::Health;
+        }
+        report
+    }
+
+    /// 体检面板的展示行。
+    pub fn health_lines(&self) -> Vec<String> {
+        let Some(report) = &self.health_report else {
+            return Vec::new();
+        };
+        if report.issues.is_empty() {
+            return vec![String::from("未发现问题")];
+        }
+        report
+            .issues
+            .iter()
+            .map(|issue| {
+                format!(
+                    "[{}] {} {}：{}",
+                    issue.kind.severity().label(),
+                    issue.kind.label(),
+                    issue.location(),
+                    issue.message
+                )
+            })
+            .collect()
+    }
+
+    pub fn health_move(&mut self, delta: isize) {
+        let Some(report) = &self.health_report else {
+            return;
+        };
+        let len = report.issues.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let next = (self.health_selected as isize + delta).clamp(0, len - 1);
+        self.health_selected = next as usize;
+    }
+
+    /// 选中问题对应的单元格（用于 Enter 跳转）。
+    pub fn health_target(&self) -> Option<Issue> {
+        self.health_report
+            .as_ref()
+            .and_then(|report| report.issues.get(self.health_selected))
+            .cloned()
+    }
+
+    /// 体检报告文本（`y` 复制到剪贴板）。
+    pub fn health_copy_text(&self) -> Option<String> {
+        self.health_report.as_ref().map(HealthReport::to_text)
+    }
+
+    pub fn close_health(&mut self) {
+        self.mode = Mode::Normal;
     }
 
     /// 记录某张表的公式单元格（懒加载回填）。

@@ -165,6 +165,46 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             Err(message) => app.status = message,
         },
         AppAction::ShowColumns if app.mode == Mode::Normal => app.status = app.show_all_columns(),
+        // T3.6 表体检
+        AppAction::RunHealthCheck if app.mode == Mode::Normal => {
+            app.run_health_check();
+        }
+        AppAction::HealthMove(delta) if app.mode == Mode::Health => app.health_move(delta),
+        AppAction::HealthJump if app.mode == Mode::Health => {
+            if let Some(issue) = app.health_target() {
+                let (rows, cols) = app.current_sheet_rows_cols().unwrap_or((1, 1));
+                let row = issue
+                    .row
+                    .unwrap_or(app.cursor.row)
+                    .min(rows.saturating_sub(1));
+                let col = issue
+                    .col
+                    .unwrap_or(app.cursor.col)
+                    .min(cols.saturating_sub(1));
+                app.cursor = CellAddress { row, col };
+                app.close_health();
+                if app.view_active() && app.row_hidden(row) {
+                    app.status = format!("第 {} 行当前被筛选隐藏，已清除筛选以定位", row + 1);
+                    app.clear_view();
+                } else {
+                    app.status = format!("已定位到 {}", app.cursor);
+                }
+                app.ensure_cursor_visible();
+            } else {
+                app.close_health();
+            }
+        }
+        AppAction::HealthCopy if app.mode == Mode::Health => {
+            if let Some(text) = app.health_copy_text() {
+                let bytes = text.len();
+                match clipboard.set_text(&text) {
+                    Ok(()) => app.status = format!("体检报告已复制到剪贴板（{bytes} 字节）"),
+                    Err(err) => app.status = format!("复制失败：{err}"),
+                }
+            }
+            app.close_health();
+        }
+        AppAction::HealthClose if app.mode == Mode::Health => app.close_health(),
         AppAction::MoveColumn { delta } if app.mode == Mode::Normal => {
             match app.move_current_column(delta) {
                 Ok(message) => app.status = message,
@@ -764,6 +804,9 @@ fn execute_command(
                     app.cursor.col = previous;
                 }
             }
+        }
+        "check" => {
+            app.run_health_check();
         }
         "header" => {
             let detection = app.detect_header();

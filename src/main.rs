@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use lazyxlsx::app::App;
 use lazyxlsx::dump::{render_dump, DumpOptions};
 use lazyxlsx::file_picker::scan_xlsx_files;
+use lazyxlsx::health::HealthReport;
 use lazyxlsx::io::stream::{stream_sheet_rows, StreamOptions};
 use lazyxlsx::io::{load_workbook, probe_workbook};
 use lazyxlsx::loader::{LoadUpdate, SheetLoader};
@@ -14,7 +15,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 enum MainError {
     #[error(
-        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx"
+        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx --check <path-to-xlsx>\n       lazyxlsx"
     )]
     Usage,
     #[error("--dump requires exactly one path argument")]
@@ -23,6 +24,8 @@ enum MainError {
     DumpSkipRowsUsage,
     #[error("--export-view requires a workbook path (optional output path)")]
     ExportViewUsage,
+    #[error("--check requires a workbook path")]
+    CheckUsage,
     #[error("cwd lookup failed: {0}")]
     Cwd(#[from] std::io::Error),
     #[error("io layer failed: {0}")]
@@ -141,6 +144,11 @@ fn main() -> Result<(), MainError> {
                 summary.path.display()
             );
         }
+        [flag, path] if flag == "--check" => {
+            let workbook_path = PathBuf::from(path);
+            check_workbook(&workbook_path)?;
+        }
+        [flag] if flag == "--check" => return Err(MainError::CheckUsage),
         [flag] if flag == "--export-view" => return Err(MainError::ExportViewUsage),
         [single_path] => {
             let workbook_path = PathBuf::from(single_path);
@@ -161,6 +169,76 @@ fn main() -> Result<(), MainError> {
         }
         _ => return Err(MainError::Usage),
     }
+    Ok(())
+}
+
+/// `--check`：逐表流式加载后跑表体检，打印报告（只读，不写回文件）。
+fn check_workbook(workbook_path: &std::path::Path) -> Result<(), MainError> {
+    let probe = probe_workbook(workbook_path)?;
+    let sheet_total = probe.sheets.len();
+    let mut problem_sheets = 0usize;
+    println!("# 表体检 {sheet_total} 张工作表");
+    for (index, info) in probe.sheets.iter().enumerate() {
+        let mut app = App::new(probe.to_lazy_model())?;
+        app.set_workbook_path(workbook_path);
+        app.sheet_index = index;
+        let mut loader =
+            SheetLoader::spawn(workbook_path.to_path_buf(), index, info.name.clone(), None);
+        while !loader.is_done() {
+            let updates = loader.poll();
+            if updates.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            for update in updates {
+                match update {
+                    LoadUpdate::Rows {
+                        sheet_index, rows, ..
+                    } => {
+                        if !rows.is_empty() {
+                            app.apply_loaded_rows(sheet_index, rows);
+                        }
+                    }
+                    LoadUpdate::Formulas { sheet_index, cells } => {
+                        app.apply_formula_cells(sheet_index, cells)
+                    }
+                    LoadUpdate::Displays {
+                        sheet_index,
+                        entries,
+                    } => app.apply_display_overrides(sheet_index, entries),
+                    LoadUpdate::Failed { message, .. } => {
+                        println!("{}: 读取失败（{message}）", info.name);
+                        continue;
+                    }
+                }
+            }
+        }
+        // 表头行数用 F9 同一套启发式；检测不到明确表头就跳过表头类规则（避免误报）
+        let detection = app.detect_header();
+        let confident = detection.rows > 0;
+        let header_rows = detection.rows.max(1);
+        let report = match app.workbook.sheet(app.sheet_index) {
+            Some(sheet) => {
+                let mut sheet = sheet.clone();
+                sheet.name = info.name.clone();
+                lazyxlsx::health::check_sheet_with(&sheet, header_rows, confident)
+            }
+            None => HealthReport::default(),
+        };
+        if !report.is_clean() {
+            problem_sheets += 1;
+        }
+        println!("{}: {}", info.name, report.summary());
+        for issue in &report.issues {
+            println!(
+                "  [{}] {} {}：{}",
+                issue.kind.severity().label(),
+                issue.kind.label(),
+                issue.location(),
+                issue.message
+            );
+        }
+    }
+    println!("# 完成：{problem_sheets}/{sheet_total} 张工作表有问题");
     Ok(())
 }
 
