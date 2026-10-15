@@ -205,6 +205,9 @@ fn export_view(
                             app = App::new_with_settings(workbook, None)?;
                             app.set_workbook_path(workbook_path);
                         }
+                        LoadUpdate::Formulas { sheet_index, cells } => {
+                            app.apply_formula_cells(sheet_index, cells)
+                        }
                     }
                 }
             }

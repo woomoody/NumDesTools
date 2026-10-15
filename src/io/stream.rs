@@ -36,6 +36,21 @@ pub fn stream_sheet_rows<F>(
     path: &Path,
     sheet_name: &str,
     options: &StreamOptions,
+    on_row: F,
+) -> Result<StreamStats, XlsxError>
+where
+    F: FnMut(usize, Vec<String>) -> bool,
+{
+    let mut scratch = Vec::new();
+    stream_sheet_rows_with_formulas(path, sheet_name, options, &mut scratch, on_row)
+}
+
+/// 同 `stream_sheet_rows`，但额外把公式单元格（行, 列）收集到 `formula_cells`。
+pub fn stream_sheet_rows_with_formulas<F>(
+    path: &Path,
+    sheet_name: &str,
+    options: &StreamOptions,
+    formula_cells: &mut Vec<(usize, usize)>,
     mut on_row: F,
 ) -> Result<StreamStats, XlsxError>
 where
@@ -75,6 +90,7 @@ where
                     b"c" => {
                         state.begin_cell(attr_value(e, b"r"), attr_value(e, b"t"));
                     }
+                    b"f" => state.has_formula = true,
                     b"v" => state.in_value = true,
                     b"t" => state.in_value = true,
                     _ => {}
@@ -108,6 +124,10 @@ where
                             next_row_to_emit += 1;
                         }
                         let cells = state.take_cells();
+                        let formula_cols = state.take_formula_cols();
+                        for col in formula_cols {
+                            formula_cells.push((row_index, col));
+                        }
                         if !emit_row(row_index, cells, options, &mut on_row, &mut stats) {
                             return Ok(stats);
                         }
@@ -267,6 +287,10 @@ struct RowState {
     cell_type: Option<String>,
     in_value: bool,
     text: String,
+    /// 当前单元格是否含 <f> 公式
+    has_formula: bool,
+    /// 本行公式所在列
+    formula_cols: Vec<usize>,
 }
 
 impl RowState {
@@ -277,6 +301,8 @@ impl RowState {
         self.cell_type = None;
         self.in_value = false;
         self.text.clear();
+        self.has_formula = false;
+        self.formula_cols.clear();
     }
 
     fn begin_cell(&mut self, reference: Option<String>, cell_type: Option<String>) {
@@ -284,6 +310,7 @@ impl RowState {
         self.cell_type = cell_type;
         self.text.clear();
         self.in_value = false;
+        self.has_formula = false;
     }
 
     fn end_cell(&mut self, shared_strings: &[String], max_cols: Option<usize>) {
@@ -295,6 +322,9 @@ impl RowState {
                 self.text.clear();
                 return;
             }
+        }
+        if self.has_formula {
+            self.formula_cols.push(col);
         }
         let raw = std::mem::take(&mut self.text);
         let value = match self.cell_type.as_deref() {
@@ -320,6 +350,10 @@ impl RowState {
 
     fn take_cells(&mut self) -> Vec<String> {
         std::mem::take(&mut self.cells)
+    }
+
+    fn take_formula_cols(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.formula_cols)
     }
 }
 

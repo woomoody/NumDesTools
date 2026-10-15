@@ -235,6 +235,10 @@ pub struct App {
     pub header_detection: Option<crate::header::HeaderDetection>,
     /// 分组结果临时表在工作簿中的下标（只读，不写回文件）
     pub temp_sheet_index: Option<usize>,
+    /// 当前表里含公式的单元格（懒加载时由后台线程回填）
+    pub formula_cells: std::collections::HashSet<(usize, usize)>,
+    /// `formula_cells` 属于哪张表
+    pub formula_sheet: Option<usize>,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -314,6 +318,8 @@ impl App {
             frozen_cols: DEFAULT_FROZEN_COLS,
             header_detection: None,
             temp_sheet_index: None,
+            formula_cells: std::collections::HashSet::new(),
+            formula_sheet: None,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -997,13 +1003,29 @@ impl App {
         }
     }
 
+    /// 记录某张表的公式单元格（懒加载回填）。
+    pub fn apply_formula_cells(&mut self, sheet_index: usize, cells: Vec<(usize, usize)>) {
+        if self.formula_sheet != Some(sheet_index) {
+            self.formula_cells.clear();
+            self.formula_sheet = Some(sheet_index);
+        }
+        self.formula_cells.extend(cells);
+    }
+
+    /// 当前单元格是否是公式单元格。
+    pub fn is_formula_cell(&self, row: usize, col: usize) -> bool {
+        self.formula_sheet == Some(self.sheet_index) && self.formula_cells.contains(&(row, col))
+    }
+
+    /// 当前光标所在单元格是否是公式。
+    pub fn cursor_is_formula(&self) -> bool {
+        self.is_formula_cell(self.cursor.row, self.cursor.col)
+    }
+
     /// 该列的类型提示：读前几行里的类型 token（int/string/...）。
     pub fn column_type_hint(&self, col: usize) -> Option<ValueType> {
         let sheet = self.workbook.sheet(self.sheet_index)?;
-        let scan = sheet
-            .loaded_rows()
-            .min(crate::header::MAX_HEADER_ROWS)
-            .max(1);
+        let scan = sheet.loaded_rows().clamp(1, crate::header::MAX_HEADER_ROWS);
         for row in 0..scan {
             let Some(text) = sheet.get(CellAddress { row, col }) else {
                 continue;

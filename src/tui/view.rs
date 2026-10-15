@@ -226,6 +226,12 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
             } else {
                 style
             };
+            // 公式单元格：斜体 + 青色前景，不改文本也不改宽度
+            let style = if app.is_formula_cell(actual_row, actual_col) {
+                style.fg(Color::LightCyan).add_modifier(Modifier::ITALIC)
+            } else {
+                style
+            };
             cells.push(Cell::from(clipped).style(style));
         }
         rows.push(Row::new(cells));

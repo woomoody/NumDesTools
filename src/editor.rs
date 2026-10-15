@@ -8,6 +8,8 @@ pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
             String::from("分组结果是只读临时表（Ctrl+E 导出，:group close 关闭后回到数据表）");
         return Ok(());
     }
+    // 公式单元格：允许编辑但明确提示会覆盖公式
+    let formula_note = app.cursor_is_formula();
     // 视图态排序与编辑语义冲突（编辑按下标定位），进入编辑前先复位排序。
     let had_sort = app.sort_active();
     if had_sort {
@@ -23,10 +25,17 @@ pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
     app.edit_caret = app.edit_buffer.chars().count();
     app.caret_visible = true;
     app.mode = crate::app::Mode::Insert;
-    app.status = if had_sort {
-        format!("Editing {}（已复位排序）", app.cursor)
-    } else {
-        format!("Editing {}", app.cursor)
+    app.status = match (had_sort, formula_note) {
+        (true, true) => format!(
+            "Editing {}（已复位排序；该单元格是公式，保存会覆盖公式）",
+            app.cursor
+        ),
+        (true, false) => format!("Editing {}（已复位排序）", app.cursor),
+        (false, true) => format!(
+            "Editing {}（公式单元格：保存后公式会被替换为当前值）",
+            app.cursor
+        ),
+        (false, false) => format!("Editing {}", app.cursor),
     };
     Ok(())
 }

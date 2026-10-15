@@ -225,6 +225,9 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
                 failed = Some(message);
                 finished = true;
             }
+            LoadUpdate::Formulas { sheet_index, cells } => {
+                app.apply_formula_cells(sheet_index, cells);
+            }
         }
     }
 
