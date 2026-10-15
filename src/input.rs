@@ -74,6 +74,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char('z') if mode == Mode::Normal => Some(AppAction::Undo),
             KeyCode::Char('y') if mode == Mode::Normal => Some(AppAction::Redo),
             KeyCode::Char('c') if mode == Mode::Normal => Some(AppAction::CopyCell),
+            KeyCode::Char('e') if mode == Mode::Normal => Some(AppAction::ExportView),
             KeyCode::Char('v') if mode == Mode::Normal => Some(AppAction::PasteCell),
             _ => None,
         };

@@ -2,6 +2,7 @@ pub mod app;
 pub mod clipboard;
 pub mod dump;
 pub mod editor;
+pub mod export;
 pub mod file_picker;
 pub mod input;
 pub mod io;

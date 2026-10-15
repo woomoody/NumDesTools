@@ -111,6 +111,7 @@ pub enum AppAction {
     CopyCell,
     PasteCell,
     Paste { text: String },
+    ExportView,
     EditInsertText(String),
 }
 
@@ -857,6 +858,11 @@ impl App {
         self.col_offset = top_left.map_or(0, |cell| cell.col);
         self.clamp_cursor_to_current_sheet();
         self.ensure_cursor_visible();
+    }
+
+    /// 当前工作簿的来源路径（保存、导出默认目录都用它）。
+    pub fn workbook_path(&self) -> Option<&std::path::Path> {
+        self.workbook_path.as_deref()
     }
 
     pub fn set_workbook_path(&mut self, path: &std::path::Path) {

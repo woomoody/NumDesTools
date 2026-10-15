@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use lazyxlsx::app::App;
 use lazyxlsx::dump::{render_dump, DumpOptions};
 use lazyxlsx::file_picker::scan_xlsx_files;
 use lazyxlsx::io::{load_workbook, probe_workbook};
+use lazyxlsx::loader::{LoadUpdate, SheetLoader};
 use lazyxlsx::model::{SheetModel, WorkbookModel};
 use lazyxlsx::tui;
 use thiserror::Error;
@@ -11,13 +13,15 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 enum MainError {
     #[error(
-        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx"
+        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx"
     )]
     Usage,
     #[error("--dump requires exactly one path argument")]
     DumpUsage,
     #[error("--skip-rows requires a non-negative integer value")]
     DumpSkipRowsUsage,
+    #[error("--export-view requires a workbook path (optional output path)")]
+    ExportViewUsage,
     #[error("cwd lookup failed: {0}")]
     Cwd(#[from] std::io::Error),
     #[error("io layer failed: {0}")]
@@ -84,6 +88,28 @@ fn main() -> Result<(), MainError> {
             );
         }
         [flag] if flag == "--dump" => return Err(MainError::DumpUsage),
+        [flag, path] if flag == "--export-view" => {
+            let workbook_path = PathBuf::from(path);
+            let target = lazyxlsx::export::default_export_path(&workbook_path);
+            let summary = export_view(&workbook_path, &target)?;
+            println!(
+                "exported {} rows x {} cols -> {}",
+                summary.rows,
+                summary.cols,
+                summary.path.display()
+            );
+        }
+        [flag, path, out] if flag == "--export-view" => {
+            let workbook_path = PathBuf::from(path);
+            let summary = export_view(&workbook_path, &PathBuf::from(out))?;
+            println!(
+                "exported {} rows x {} cols -> {}",
+                summary.rows,
+                summary.cols,
+                summary.path.display()
+            );
+        }
+        [flag] if flag == "--export-view" => return Err(MainError::ExportViewUsage),
         [single_path] => {
             let workbook_path = PathBuf::from(single_path);
             // 优先「探针 + 懒加载」：大表也能立即出首屏，行数据由后台流式填充。
@@ -104,6 +130,67 @@ fn main() -> Result<(), MainError> {
         _ => return Err(MainError::Usage),
     }
     Ok(())
+}
+
+/// 无头导出：优先「探针 + 流式懒加载」（大表不整体解析 DOM），失败回落全量加载。
+fn export_view(
+    workbook_path: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<lazyxlsx::export::ExportSummary, MainError> {
+    let started = Instant::now();
+    match probe_workbook(workbook_path) {
+        Ok(probe) => {
+            let mut app = App::new(probe.to_lazy_model())?;
+            app.set_workbook_path(workbook_path);
+            let sheet_index = app.sheet_index;
+            let Some(name) = app
+                .workbook
+                .sheets
+                .get(sheet_index)
+                .map(|sheet| sheet.name.clone())
+            else {
+                return Err(MainError::Usage);
+            };
+            let mut loader =
+                SheetLoader::spawn(workbook_path.to_path_buf(), sheet_index, name, None);
+            while !loader.is_done() {
+                let updates = loader.poll();
+                if updates.is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                for update in updates {
+                    match update {
+                        LoadUpdate::Rows {
+                            sheet_index, rows, ..
+                        } => {
+                            if !rows.is_empty() {
+                                app.apply_loaded_rows(sheet_index, rows);
+                            }
+                        }
+                        LoadUpdate::Failed { message, .. } => {
+                            eprintln!("stream failed: {message}; falling back to full load");
+                            let workbook = load_workbook(workbook_path)?;
+                            app = App::new_with_settings(workbook, None)?;
+                            app.set_workbook_path(workbook_path);
+                        }
+                    }
+                }
+            }
+            let summary = lazyxlsx::export::export_view_tsv(&app, target)?;
+            eprintln!(
+                "exported via streaming in {:?} ({} rows loaded)",
+                started.elapsed(),
+                app.sheet_loaded_rows(sheet_index).unwrap_or(0)
+            );
+            Ok(summary)
+        }
+        Err(_) => {
+            let workbook = load_workbook(workbook_path)?;
+            let mut app = App::new(workbook)?;
+            app.set_workbook_path(workbook_path);
+            Ok(lazyxlsx::export::export_view_tsv(&app, target)?)
+        }
+    }
 }
 
 fn placeholder_workbook() -> WorkbookModel {

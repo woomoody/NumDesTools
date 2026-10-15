@@ -370,6 +370,34 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.status = String::from("Search canceled");
         }
         AppAction::Undo if app.mode == Mode::Normal => app.undo()?,
+        AppAction::ExportView if app.mode == Mode::Normal => {
+            // 导出「当前视图」：含排序/筛选，懒加载表只导已物化行
+            let Some(source) = app.workbook_path().map(|path| path.to_path_buf()) else {
+                app.status =
+                    String::from("导出失败：当前工作簿没有已知路径（请先 Ctrl+O 打开文件）");
+                return Ok(());
+            };
+            let path = crate::export::default_export_path(&source);
+            let (content, rows, cols) = crate::export::view_to_tsv(app);
+            match crate::export::write_tsv_file(&content, &path) {
+                Ok(bytes) => {
+                    let scope = if app.view_active() {
+                        "（含排序/筛选）"
+                    } else {
+                        ""
+                    };
+                    let clipboard_note = match clipboard.set_text(&content) {
+                        Ok(()) => "，内容已复制到剪贴板",
+                        Err(_) => "",
+                    };
+                    app.status = format!(
+                        "已导出{scope} {rows} 行 x {cols} 列（{bytes} 字节）-> {}{clipboard_note}",
+                        path.display()
+                    );
+                }
+                Err(err) => app.status = format!("导出失败: {err}"),
+            }
+        }
         AppAction::Redo if app.mode == Mode::Normal => app.redo()?,
         AppAction::CopyCell if app.mode == Mode::Normal => {
             let addr = app.cursor;
