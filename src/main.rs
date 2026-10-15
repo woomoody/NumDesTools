@@ -30,6 +30,8 @@ enum MainError {
     CheckUsage,
     #[error("git 版本读取失败：{0}")]
     Git(#[from] lazyxlsx::git_version::GitError),
+    #[error("{0}")]
+    Json(#[from] lazyxlsx::json_cli::JsonCliError),
     #[error("cwd lookup failed: {0}")]
     Cwd(#[from] std::io::Error),
     #[error("io layer failed: {0}")]
@@ -41,10 +43,19 @@ enum MainError {
 }
 
 fn main() {
-    if let Err(err) = run() {
-        eprintln!("{err}");
-        // 退出码语义（对齐 excel-cli）：2 = 参数/用法错误，1 = 其它失败
-        let code = if err.is_usage_error() { 2 } else { 1 };
+    let code = match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("{err}");
+            // 退出码语义（对齐 excel-cli）：2 = 参数/用法错误，1 = 其它失败
+            if err.is_usage_error() {
+                2
+            } else {
+                1
+            }
+        }
+    };
+    if code != 0 {
         std::process::exit(code);
     }
 }
@@ -60,12 +71,17 @@ impl MainError {
                 | MainError::DumpWidthUsage
                 | MainError::ExportViewUsage
                 | MainError::CheckUsage
+                | MainError::Json(_)
         )
     }
 }
 
-fn run() -> Result<(), MainError> {
+fn run() -> Result<i32, MainError> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // 无头 JSON 接口（T4.5）：信封 + 退出码语义见 docs/json-schema.md
+    if args.iter().any(|arg| arg == "--json") {
+        return run_json(&args);
+    }
     // --dump 自己解析参数（--skip-rows / --width 顺序任意），并**用流式读前若干行**，
     // 保证 Yazi 预览大表（7 万行）也是秒开。
     if args.iter().any(|arg| arg == "--dump") {
@@ -79,7 +95,7 @@ fn run() -> Result<(), MainError> {
             Err(_) => load_workbook(&workbook_path)?,
         };
         print!("{}", render_dump(&workbook_path, &workbook, options));
-        return Ok(());
+        return Ok(0);
     }
     match args.as_slice() {
         [] => {
@@ -183,7 +199,50 @@ fn run() -> Result<(), MainError> {
         }
         _ => return Err(MainError::Usage),
     }
-    Ok(())
+    Ok(0)
+}
+
+/// 解析 `--json <cmd> <file> [@版本] [--sheet S] [--range R] [--skip N] [--limit N]`，
+/// 跑命令并按信封契约输出（成功 → stdout，失败 → stderr）。
+fn run_json(args: &[String]) -> Result<i32, MainError> {
+    let (command, path, options, spec) = match lazyxlsx::json_cli::parse_args(args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            // 参数错误也按信封输出（command/file 为空），保证机器消费者只需解析 JSON
+            let envelope = lazyxlsx::json_cli::envelope(
+                "",
+                std::path::Path::new(""),
+                None,
+                Some((err.code.as_str(), &err.message)),
+            );
+            eprintln!("{}", to_pretty_json(&envelope));
+            return Ok(2);
+        }
+    };
+    let path = match spec.as_deref() {
+        Some(spec) => resolve_git_version(&path, spec)?,
+        None => path,
+    };
+    let outcome = match lazyxlsx::json_cli::run(&command, &path, &options) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let envelope = lazyxlsx::json_cli::envelope(
+                &command,
+                &path,
+                None,
+                Some((err.code.as_str(), &err.message)),
+            );
+            eprintln!("{}", to_pretty_json(&envelope));
+            return Ok(2);
+        }
+    };
+    let envelope = lazyxlsx::json_cli::envelope(&command, &path, Some(outcome.data), None);
+    println!("{}", to_pretty_json(&envelope));
+    Ok(if outcome.findings { 1 } else { 0 })
+}
+
+fn to_pretty_json(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| String::from("{}"))
 }
 
 /// 解析 `--dump [--skip-rows N] [--width N] <path> [@版本]`（参数顺序任意）。

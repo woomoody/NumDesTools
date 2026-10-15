@@ -80,6 +80,12 @@ $env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
   - **日期 / 百分比显示（numFmt）**：解析 `xl/styles.xml` 的 `numFmts` 与 `cellXfs`，按单元格 `s=` 索引把日期序列号与百分比显示成 `2023-01-01` / `12.50%`（支持内建 14–22/45–47/9–10 与自定义格式；1900/1904 日期系统都处理）
     - **只影响显示与导出**（导出为所见即所得）；单元格数据本体、编辑种子、写回仍是原始值，不会把 `44927` 写成日期串
     - 列宽按显示文本重算；无样式或非数字的单元格一律不改写
+- **无头 JSON CLI**（`lazyxlsx --json inspect|read|check <file> [选项]`；契约见 `docs/json-schema.md`）
+  - 顶层信封 `schema_version`/`command`/`file`/`data`/`error`；**stdout 只放结果、stderr 只放错误**；退出码 `0` 成功 / `1` 有 findings / `2` 参数或文件错误
+  - `inspect`：表清单 + 活动表的表头检测（带置信度），只读表头区，大表亚秒级
+  - `read`：`--range A1:D20`（优先）或 `--skip/--limit`（默认 50 行）、`--sheet <名或1基序号>`；给**原始值** + 真实行号 + 稀疏 `display_overrides`（numFmt 显示差异）+ `truncated`
+  - `check`：与 TUI `Shift+C` 同一套规则；有 findings → 退出码 1；`notices` 放提示（如未检测到明确表头，不影响退出码）
+  - 支持 `@版本`：`lazyxlsx --json read Item.xlsx@HEAD~1 --limit 5`
 - **Git 历史版本查看**（`lazyxlsx <book.xlsx> @HEAD` / `@HEAD~2` / `@<提交号>`；TUI 内 `:git <版本>`）
   - 不 checkout、不动工作区：把该提交里的 xlsx 取到 `%LOCALAPPDATA%\lazyxlsx\git\<原名>@<短提交号>.xlsx` 再照常打开（排序/筛选/搜索/表体检等只读能力全可用）
   - 打开时状态栏标明版本；**保存只写到临时副本，不影响原文件**；`:git` 可连续往前翻历史
