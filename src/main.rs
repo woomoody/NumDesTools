@@ -15,13 +15,15 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 enum MainError {
     #[error(
-        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump <path-to-xlsx>\n       lazyxlsx --dump --skip-rows <n> <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx --check <path-to-xlsx>\n       lazyxlsx"
+        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump [--skip-rows N] [--width N] <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx --check <path-to-xlsx>\n       lazyxlsx"
     )]
     Usage,
     #[error("--dump requires exactly one path argument")]
     DumpUsage,
     #[error("--skip-rows requires a non-negative integer value")]
     DumpSkipRowsUsage,
+    #[error("--width requires a positive integer value")]
+    DumpWidthUsage,
     #[error("--export-view requires a workbook path (optional output path)")]
     ExportViewUsage,
     #[error("--check requires a workbook path")]
@@ -38,6 +40,17 @@ enum MainError {
 
 fn main() -> Result<(), MainError> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // --dump 自己解析参数（--skip-rows / --width 顺序任意），并**用流式读前若干行**，
+    // 保证 Yazi 预览大表（7 万行）也是秒开。
+    if args.iter().any(|arg| arg == "--dump") {
+        let (workbook_path, options) = parse_dump_args(&args)?;
+        let workbook = match build_preview_workbook(&workbook_path, &options) {
+            Ok(workbook) => workbook,
+            Err(_) => load_workbook(&workbook_path)?,
+        };
+        print!("{}", render_dump(&workbook_path, &workbook, options));
+        return Ok(());
+    }
     match args.as_slice() {
         [] => {
             let cwd = std::env::current_dir()?;
@@ -58,37 +71,12 @@ fn main() -> Result<(), MainError> {
             tui::run(&fallback_path, &mut app)?;
         }
         [flag, path] if flag == "--dump" => {
+            // 兜底：参数里没有 --dump 时不会走到这里（上面已处理），保留以防单一路径用法
             let workbook_path = PathBuf::from(path);
             let workbook = load_workbook(&workbook_path)?;
             print!(
                 "{}",
                 render_dump(&workbook_path, &workbook, DumpOptions::default())
-            );
-        }
-        [dump_flag, skip_flag, skip, path]
-            if dump_flag == "--dump" && skip_flag == "--skip-rows" =>
-        {
-            let row_skip = skip
-                .parse::<usize>()
-                .map_err(|_| MainError::DumpSkipRowsUsage)?;
-            let workbook_path = PathBuf::from(path);
-            let workbook = load_workbook(&workbook_path)?;
-            print!(
-                "{}",
-                render_dump(&workbook_path, &workbook, DumpOptions { row_skip })
-            );
-        }
-        [skip_flag, skip, dump_flag, path]
-            if skip_flag == "--skip-rows" && dump_flag == "--dump" =>
-        {
-            let row_skip = skip
-                .parse::<usize>()
-                .map_err(|_| MainError::DumpSkipRowsUsage)?;
-            let workbook_path = PathBuf::from(path);
-            let workbook = load_workbook(&workbook_path)?;
-            print!(
-                "{}",
-                render_dump(&workbook_path, &workbook, DumpOptions { row_skip })
             );
         }
         [flag] if flag == "--dump" => return Err(MainError::DumpUsage),
@@ -170,6 +158,81 @@ fn main() -> Result<(), MainError> {
         _ => return Err(MainError::Usage),
     }
     Ok(())
+}
+
+/// 解析 `--dump [--skip-rows N] [--width N] <path>`（参数顺序任意）。
+fn parse_dump_args(args: &[String]) -> Result<(PathBuf, DumpOptions), MainError> {
+    let mut options = DumpOptions::default();
+    let mut path: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dump" => {}
+            "--skip-rows" => {
+                index += 1;
+                options.row_skip = args
+                    .get(index)
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .ok_or(MainError::DumpSkipRowsUsage)?;
+            }
+            "--width" => {
+                index += 1;
+                let width = args
+                    .get(index)
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+                    .ok_or(MainError::DumpWidthUsage)?;
+                options.max_width = Some(width);
+            }
+            other if other.starts_with("--") => return Err(MainError::Usage),
+            other => {
+                if path.is_some() {
+                    return Err(MainError::DumpUsage);
+                }
+                path = Some(PathBuf::from(other));
+            }
+        }
+        index += 1;
+    }
+    path.map(|path| (path, options)).ok_or(MainError::DumpUsage)
+}
+
+/// 只流式读预览需要的前若干行（大表预览秒开），其余用探针里的真实行列数。
+fn build_preview_workbook(
+    path: &std::path::Path,
+    options: &DumpOptions,
+) -> Result<WorkbookModel, MainError> {
+    let probe = probe_workbook(path)?;
+    // 空行会被跳过，留一点余量
+    let want = options.row_skip + options.max_rows + 8;
+    let mut sheets = Vec::new();
+    for info in &probe.sheets {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        stream_sheet_rows(
+            path,
+            &info.name,
+            &StreamOptions {
+                max_rows: Some(want),
+                max_cols: Some(64),
+            },
+            |_, cells| {
+                rows.push(cells);
+                true
+            },
+        )?;
+        sheets.push(SheetModel {
+            name: info.name.clone(),
+            rows: info.rows.max(rows.len()),
+            cols: info.cols,
+            cells: rows,
+            active_cell: None,
+            top_left_cell: None,
+        });
+    }
+    Ok(WorkbookModel {
+        sheets,
+        active_sheet_index: probe.active_sheet_index,
+    })
 }
 
 /// `--check`：逐表流式加载后跑表体检，打印报告（只读，不写回文件）。

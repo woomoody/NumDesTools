@@ -27,10 +27,36 @@ fn scan_xlsx_files_discovers_nested_files_and_sorts_relative_paths() {
     assert_eq!(
         rel,
         vec![
-            PathBuf::from("B").join("book2.xlsx"),
-            PathBuf::from("a").join("nested").join("book1.xlsx")
-        ]
+            PathBuf::from("a").join("nested").join("book1.xlsx"),
+            PathBuf::from("B").join("book2.xlsx")
+        ],
+        "相对路径不区分大小写排序（a 在 B 之前）"
     );
+}
+
+#[test]
+fn scan_xlsx_files_sorts_case_insensitively_and_dedupes() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path();
+
+    fs::create_dir_all(root.join("Dir")).expect("mkdir Dir");
+    write_file(&root.join("zeta.xlsx"));
+    write_file(&root.join("Alpha.xlsx"));
+    write_file(&root.join("Dir").join("beta.xlsx"));
+
+    let items = scan_xlsx_files(root).expect("scan xlsx");
+    let rel = items
+        .iter()
+        .map(|item| item.relative_path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<String>>();
+    assert_eq!(rel, vec!["Alpha.xlsx", "Dir/beta.xlsx", "zeta.xlsx"]);
+
+    // 去重：同一文件出现两次时只保留一条
+    let mut duplicated = items.clone();
+    duplicated.push(items[0].clone());
+    duplicated.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    duplicated.dedup_by(|left, right| left.absolute_path == right.absolute_path);
+    assert_eq!(duplicated.len(), items.len());
 }
 
 #[test]

@@ -33,7 +33,15 @@ pub fn scan_xlsx_files(root: &Path) -> Result<Vec<CandidateFile>, PickerError> {
 
     let mut out = Vec::new();
     scan_dir_recursive(&canonical_root, &canonical_root, &mut out);
-    out.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    // 相对路径不区分大小写排序（同级按原样兜底），并按绝对路径去重（软链接/重复扫描）
+    out.sort_by(|left, right| {
+        let left_key = left.relative_path.to_string_lossy().to_lowercase();
+        let right_key = right.relative_path.to_string_lossy().to_lowercase();
+        left_key
+            .cmp(&right_key)
+            .then_with(|| left.relative_path.cmp(&right.relative_path))
+    });
+    out.dedup_by(|left, right| left.absolute_path == right.absolute_path);
     Ok(out)
 }
 

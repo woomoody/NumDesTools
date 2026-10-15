@@ -27,13 +27,41 @@ fn dump_mode_prints_sheet_preview_and_exits() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Workbook:"));
     assert!(stdout.contains("Sheet1"));
-    assert!(stdout.contains("| Row"));
+    assert!(stdout.contains("| A"), "表头应有列字母: {stdout}");
     assert!(stdout.contains("hello"));
-    assert!(stdout.contains("+--------+"));
+    assert!(
+        stdout.lines().any(|line| line.starts_with("-----+")),
+        "应有分隔线: {stdout}"
+    );
     assert!(
         !stdout.contains("\u{1b}["),
         "dump output contains ANSI escape"
     );
+}
+
+#[test]
+fn dump_mode_accepts_width_argument_and_fits_preview() {
+    let dir = TempDir::new().expect("tmp dir");
+    let workbook = dir.path().join("dump_width_fixture.xlsx");
+    create_fixture_xlsx(&workbook);
+
+    let exe = std::env::var("CARGO_BIN_EXE_lazyxlsx").expect("lazyxlsx bin path");
+    let output = std::process::Command::new(exe)
+        .arg("--dump")
+        .arg("--width")
+        .arg("30")
+        .arg(&workbook)
+        .output()
+        .expect("run lazyxlsx --dump --width");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines().filter(|line| line.contains('|')) {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(line) <= 30,
+            "行宽超出 --width 预算: {line}"
+        );
+    }
 }
 
 #[test]
@@ -53,7 +81,7 @@ fn dump_mode_supports_skip_rows_argument() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("(skipped first 1 row(s))"));
+    assert!(stdout.contains("(skipped first 1 data row(s))"), "{stdout}");
     assert!(stdout.contains("world"));
     assert!(!stdout.contains("hello"));
 }
