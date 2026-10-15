@@ -20,10 +20,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$manifest = Join-Path $repoRoot 'Cargo.toml'
-$exe = Join-Path $repoRoot 'target\release\lazyxlsx.exe'
-$benchExe = Join-Path $repoRoot 'target\release\examples\bench_stream.exe'
+# 仓库根：tools\lazyxlsx\scripts -> 上三级
+$crateRoot = Split-Path -Parent $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $crateRoot)
+$manifest = Join-Path $crateRoot 'Cargo.toml'
+$exe = Join-Path $crateRoot 'target\release\lazyxlsx.exe'
+$benchExe = Join-Path $crateRoot 'target\release\examples\bench_stream.exe'
 $outDir = Join-Path $repoRoot 'docs\bench'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
