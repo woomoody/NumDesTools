@@ -432,7 +432,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode_tip = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | / or Ctrl+F search | n/N next/prev match | [ ] sort | | filter | \\ clear view | F6 spotlight | F7/F8 freeze | q quit | ? help"
+            "Enter edit | Ctrl+C/V copy/paste TSV | Ctrl+Z/Y undo/redo | Ctrl+S save | Ctrl+O open | / search | n/N match | [ ] sort | | filter | \\ clear view | Home/End 行首尾 | Ctrl+Home/End 表首尾 | Ctrl+←/→ 非空边界 | F6/F7/F8 | q quit | ? help"
         }
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
@@ -467,6 +467,9 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("F8: clear frozen rows and columns"),
         Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
         Line::from("g/G: first/last row | Ctrl+G: address jump"),
+        Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),
+        Line::from("Ctrl+Home/Ctrl+End: A1 / 表尾最后一个非空单元格"),
+        Line::from("Ctrl+Left/Ctrl+Right: 跳到本行上一个/下一个非空单元格"),
         Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
         Line::from("Movement leaves a brief weak trail that fades on ticks"),
     ];

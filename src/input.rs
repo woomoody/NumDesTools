@@ -63,6 +63,14 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             }
             KeyCode::Char('f') if mode == Mode::Normal => Some(AppAction::SearchBegin),
             KeyCode::Char('g') if mode == Mode::Normal => Some(AppAction::BeginAddress),
+            KeyCode::Home if mode == Mode::Normal => Some(AppAction::FirstCell),
+            KeyCode::End if mode == Mode::Normal => Some(AppAction::LastCell),
+            KeyCode::Left if mode == Mode::Normal => {
+                Some(AppAction::JumpNonEmpty { forward: false })
+            }
+            KeyCode::Right if mode == Mode::Normal => {
+                Some(AppAction::JumpNonEmpty { forward: true })
+            }
             KeyCode::Char('z') if mode == Mode::Normal => Some(AppAction::Undo),
             KeyCode::Char('y') if mode == Mode::Normal => Some(AppAction::Redo),
             KeyCode::Char('c') if mode == Mode::Normal => Some(AppAction::CopyCell),
@@ -90,6 +98,8 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             }),
             KeyCode::PageUp => Some(AppAction::Page { row_delta: -1 }),
             KeyCode::PageDown => Some(AppAction::Page { row_delta: 1 }),
+            KeyCode::Home => Some(AppAction::RowStart),
+            KeyCode::End => Some(AppAction::RowEnd),
             KeyCode::Tab => Some(AppAction::SheetNext),
             KeyCode::BackTab => Some(AppAction::SheetPrevious),
             KeyCode::Enter => Some(AppAction::BeginEdit),

@@ -49,6 +49,11 @@ pub enum AppAction {
     FullPage { row_delta: isize },
     FirstRow,
     LastRow,
+    FirstCell,
+    LastCell,
+    RowStart,
+    RowEnd,
+    JumpNonEmpty { forward: bool },
     BeginAddress,
     AddressChar(char),
     AddressBackspace,
@@ -621,6 +626,43 @@ impl App {
         viewport_cols
             .saturating_sub(self.effective_frozen_cols_for(viewport_cols))
             .max(1)
+    }
+
+    /// 表尾最后一个非空单元格（只扫描已加载的行）。
+    pub fn last_non_empty_cell(&self) -> Option<CellAddress> {
+        let sheet = self.workbook.sheet(self.sheet_index)?;
+        for row in (0..sheet.loaded_rows()).rev() {
+            let Some(cells) = sheet.cells.get(row) else {
+                continue;
+            };
+            if let Some(col) = cells.iter().rposition(|cell| !cell.is_empty()) {
+                return Some(CellAddress { row, col });
+            }
+        }
+        None
+    }
+
+    /// 当前行内最后一个非空列（整行为空则返回 0）。
+    pub fn row_last_non_empty_col(&self, row: usize) -> usize {
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return 0;
+        };
+        sheet
+            .cells
+            .get(row)
+            .and_then(|cells| cells.iter().rposition(|cell| !cell.is_empty()))
+            .unwrap_or(0)
+    }
+
+    /// 同一行内向前/向后找下一个非空单元格的列（跳过连续空单元格）。
+    pub fn next_non_empty_col(&self, row: usize, from: usize, forward: bool) -> Option<usize> {
+        let sheet = self.workbook.sheet(self.sheet_index)?;
+        let cells = sheet.cells.get(row)?;
+        if forward {
+            ((from + 1)..cells.len()).find(|&col| !cells[col].is_empty())
+        } else {
+            (0..from).rev().find(|&col| !cells[col].is_empty())
+        }
     }
 
     /// 在指定 sheet 上按小写关键字查找命中（不区分大小写子串匹配）。
