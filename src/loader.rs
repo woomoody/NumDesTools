@@ -4,7 +4,7 @@
 //! 用 calamine 全量物化要 ~80s，流式读取虽然首行 55ms，但整表仍要数秒到数十秒；
 //! 放到后台线程后 TUI 可以先渲染首屏并逐批填充。
 
-use crate::io::stream::{stream_sheet_rows_with_formulas, StreamOptions};
+use crate::io::stream::{stream_sheet_rows_ex, StreamCaptures, StreamOptions};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -34,6 +34,11 @@ pub enum LoadUpdate {
         sheet_index: usize,
         cells: Vec<(usize, usize)>,
     },
+    /// 该表里需要按 numFmt 改写显示的单元格：((行, 列), 显示文本)。
+    Displays {
+        sheet_index: usize,
+        entries: Vec<((usize, usize), String)>,
+    },
 }
 
 pub struct SheetLoader {
@@ -61,15 +66,17 @@ impl SheetLoader {
             let mut batch: Vec<Vec<String>> = Vec::with_capacity(CHUNK_ROWS);
             let mut start_row = 0usize;
             let mut sent_any = false;
-            let mut formula_cells: Vec<(usize, usize)> = Vec::new();
-            let result = stream_sheet_rows_with_formulas(
+            let mut captures = StreamCaptures::default();
+            let formats = crate::numfmt::NumberFormats::load(&path);
+            let result = stream_sheet_rows_ex(
                 &path,
                 &sheet_name,
                 &StreamOptions {
                     max_rows: Some(MAX_ROWS),
                     max_cols,
                 },
-                &mut formula_cells,
+                Some(&formats),
+                &mut captures,
                 |row, cells| {
                     if cancel_worker.load(Ordering::Relaxed) {
                         return false;
@@ -111,7 +118,11 @@ impl SheetLoader {
                     }
                     let _ = tx.send(LoadUpdate::Formulas {
                         sheet_index,
-                        cells: std::mem::take(&mut formula_cells),
+                        cells: std::mem::take(&mut captures.formulas),
+                    });
+                    let _ = tx.send(LoadUpdate::Displays {
+                        sheet_index,
+                        entries: std::mem::take(&mut captures.displays),
                     });
                     let _ = tx.send(LoadUpdate::Rows {
                         sheet_index,
@@ -157,6 +168,7 @@ impl SheetLoader {
                     self.done = true;
                 }
                 LoadUpdate::Formulas { .. } => {}
+                LoadUpdate::Displays { .. } => {}
             }
             updates.push(update);
         }

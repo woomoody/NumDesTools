@@ -228,6 +228,12 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
             LoadUpdate::Formulas { sheet_index, cells } => {
                 app.apply_formula_cells(sheet_index, cells);
             }
+            LoadUpdate::Displays {
+                sheet_index,
+                entries,
+            } => {
+                app.apply_display_overrides(sheet_index, entries);
+            }
         }
     }
 

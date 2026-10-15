@@ -196,12 +196,14 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         let mut cells = vec![row_header];
         for col_idx in 0..visible_cols {
             let actual_col = data_col_for(col_idx);
-            let text = sheet
+            let raw = sheet
                 .cells
                 .get(actual_row)
                 .and_then(|row| row.get(actual_col))
-                .cloned()
-                .unwrap_or_default();
+                .map(String::as_str)
+                .unwrap_or("");
+            // 显示文本：日期/百分比按 numFmt 呈现（只影响显示，数据不变）
+            let text = app.display_text(actual_row, actual_col, raw);
             let width = widths.get(actual_col).copied().unwrap_or(MIN_COL_WIDTH);
             let clipped = clip_display(&text, width.saturating_sub(1) as usize);
             let is_cursor = app.cursor.row == actual_row && app.cursor.col == actual_col;
@@ -714,6 +716,10 @@ fn clip_display(value: &str, max_width: usize) -> String {
 pub fn effective_widths(app: &App) -> Vec<u16> {
     let sheet = &app.workbook.sheets[app.sheet_index];
     let mut widths = column_widths(sheet);
+    // 显示覆盖（日期/百分比）可能比原始值宽，列宽按显示文本重算
+    if app.display_override_count() > 0 {
+        widths = column_widths_with_display(app);
+    }
     for ((sheet_index, col), width) in &app.col_width_overrides {
         if *sheet_index != app.sheet_index {
             continue;
@@ -723,6 +729,28 @@ pub fn effective_widths(app: &App) -> Vec<u16> {
         }
     }
     widths
+}
+
+/// 与 `column_widths` 相同，但单元格内容按 numFmt 显示文本计算宽度。
+pub fn column_widths_with_display(app: &App) -> Vec<u16> {
+    let sheet = &app.workbook.sheets[app.sheet_index];
+    (0..sheet.cols.max(1))
+        .map(|col| {
+            let header_width = UnicodeWidthStr::width(col_name(col).as_str());
+            let content_width = sheet
+                .cells
+                .iter()
+                .enumerate()
+                .filter_map(|(row, line)| line.get(col).map(|raw| (row, raw)))
+                .map(|(row, raw)| UnicodeWidthStr::width(app.display_text(row, col, raw).as_str()))
+                .max()
+                .unwrap_or(0);
+            header_width
+                .max(content_width)
+                .saturating_add(1)
+                .clamp(MIN_COL_WIDTH as usize, MAX_COL_WIDTH as usize) as u16
+        })
+        .collect()
 }
 
 pub fn column_widths(sheet: &crate::model::SheetModel) -> Vec<u16> {

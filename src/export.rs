@@ -43,13 +43,15 @@ pub fn view_to_tsv(app: &App) -> (String, usize, usize) {
             if position > 0 {
                 out.push('\t');
             }
-            let value = sheet
+            let raw = sheet
                 .get(CellAddress {
                     row: data_row,
                     col: *col,
                 })
                 .unwrap_or("");
-            out.push_str(&sanitize(value));
+            // 导出「所见即所得」：日期/百分比用显示文本（数据本体不变）
+            let value = app.display_text(data_row, *col, raw);
+            out.push_str(&sanitize(&value));
         }
         out.push('\n');
     }

@@ -239,6 +239,10 @@ pub struct App {
     pub formula_cells: std::collections::HashSet<(usize, usize)>,
     /// `formula_cells` 属于哪张表
     pub formula_sheet: Option<usize>,
+    /// 按 numFmt 改写显示的单元格：((行, 列), 显示文本)，只影响渲染与导出
+    pub display_overrides: std::collections::HashMap<(usize, usize), String>,
+    /// `display_overrides` 属于哪张表
+    pub display_sheet: Option<usize>,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -320,6 +324,8 @@ impl App {
             temp_sheet_index: None,
             formula_cells: std::collections::HashSet::new(),
             formula_sheet: None,
+            display_overrides: std::collections::HashMap::new(),
+            display_sheet: None,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -1000,6 +1006,39 @@ impl App {
             self.view.col_order.clear();
         } else {
             self.view.col_order = order;
+        }
+    }
+
+    /// 记录某张表的 numFmt 显示覆盖（懒加载回填）。
+    pub fn apply_display_overrides(
+        &mut self,
+        sheet_index: usize,
+        entries: Vec<((usize, usize), String)>,
+    ) {
+        if self.display_sheet != Some(sheet_index) {
+            self.display_overrides.clear();
+            self.display_sheet = Some(sheet_index);
+        }
+        self.display_overrides.extend(entries);
+    }
+
+    /// 单元格显示文本：有 numFmt 覆盖时用覆盖值（日期/百分比），否则用原始值。
+    /// 只用于渲染与导出；编辑种子与写回始终走原始值。
+    pub fn display_text(&self, row: usize, col: usize, raw: &str) -> String {
+        if self.display_sheet == Some(self.sheet_index) {
+            if let Some(text) = self.display_overrides.get(&(row, col)) {
+                return text.clone();
+            }
+        }
+        raw.to_string()
+    }
+
+    /// 当前表的显示覆盖数量（状态栏提示用）。
+    pub fn display_override_count(&self) -> usize {
+        if self.display_sheet == Some(self.sheet_index) {
+            self.display_overrides.len()
+        } else {
+            0
         }
     }
 

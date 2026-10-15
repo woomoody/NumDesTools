@@ -31,6 +31,15 @@ pub struct StreamStats {
     pub truncated: bool,
 }
 
+/// 流式读取过程中顺带收集的旁路信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamCaptures {
+    /// 含公式的单元格（行, 列）
+    pub formulas: Vec<(usize, usize)>,
+    /// 需要按 numFmt 改写显示的单元格：((行, 列), 显示文本)
+    pub displays: Vec<((usize, usize), String)>,
+}
+
 /// 顺序扫描单个 sheet，对每一行调用 `on_row(row_index, cells)`；返回 false 立即停止。
 pub fn stream_sheet_rows<F>(
     path: &Path,
@@ -41,16 +50,35 @@ pub fn stream_sheet_rows<F>(
 where
     F: FnMut(usize, Vec<String>) -> bool,
 {
-    let mut scratch = Vec::new();
-    stream_sheet_rows_with_formulas(path, sheet_name, options, &mut scratch, on_row)
+    let mut captures = StreamCaptures::default();
+    stream_sheet_rows_ex(path, sheet_name, options, None, &mut captures, on_row)
 }
 
-/// 同 `stream_sheet_rows`，但额外把公式单元格（行, 列）收集到 `formula_cells`。
+/// 同 `stream_sheet_rows`，但把公式单元格（行, 列）收集到 `formula_cells`。
 pub fn stream_sheet_rows_with_formulas<F>(
     path: &Path,
     sheet_name: &str,
     options: &StreamOptions,
     formula_cells: &mut Vec<(usize, usize)>,
+    on_row: F,
+) -> Result<StreamStats, XlsxError>
+where
+    F: FnMut(usize, Vec<String>) -> bool,
+{
+    let mut captures = StreamCaptures::default();
+    let stats = stream_sheet_rows_ex(path, sheet_name, options, None, &mut captures, on_row)?;
+    formula_cells.extend(captures.formulas);
+    Ok(stats)
+}
+
+/// 同 `stream_sheet_rows`，但把公式与 numFmt 显示覆盖收集到 `captures`；
+/// 传 `Some(formats)` 时按 `xl/styles.xml` 的格式改写日期/百分比的显示值。
+pub fn stream_sheet_rows_ex<F>(
+    path: &Path,
+    sheet_name: &str,
+    options: &StreamOptions,
+    formats: Option<&crate::numfmt::NumberFormats>,
+    captures: &mut StreamCaptures,
     mut on_row: F,
 ) -> Result<StreamStats, XlsxError>
 where
@@ -88,7 +116,11 @@ where
                         state.begin_row(attr_value(e, b"r").and_then(|v| parse_index(&v)));
                     }
                     b"c" => {
-                        state.begin_cell(attr_value(e, b"r"), attr_value(e, b"t"));
+                        state.begin_cell(
+                            attr_value(e, b"r"),
+                            attr_value(e, b"t"),
+                            attr_value(e, b"s").and_then(|v| v.trim().parse().ok()),
+                        );
                     }
                     b"f" => state.has_formula = true,
                     b"v" => state.in_value = true,
@@ -105,7 +137,7 @@ where
                 let name = e.name();
                 match name.as_ref() {
                     b"v" | b"t" => state.in_value = false,
-                    b"c" => state.end_cell(&shared_strings, options.max_cols),
+                    b"c" => state.end_cell(&shared_strings, options.max_cols, formats),
                     b"row" => {
                         let Some(row_index) = state.row_index else {
                             continue;
@@ -124,9 +156,11 @@ where
                             next_row_to_emit += 1;
                         }
                         let cells = state.take_cells();
-                        let formula_cols = state.take_formula_cols();
-                        for col in formula_cols {
-                            formula_cells.push((row_index, col));
+                        for col in state.take_formula_cols() {
+                            captures.formulas.push((row_index, col));
+                        }
+                        for (col, text) in state.take_displays() {
+                            captures.displays.push(((row_index, col), text));
                         }
                         if !emit_row(row_index, cells, options, &mut on_row, &mut stats) {
                             return Ok(stats);
@@ -287,6 +321,10 @@ struct RowState {
     cell_type: Option<String>,
     in_value: bool,
     text: String,
+    /// 当前单元格的样式索引（`s=`），用于 numFmt 显示
+    cell_style: Option<usize>,
+    /// 本行需要按 numFmt 改写显示的单元格：(列, 显示文本)
+    displays: Vec<(usize, String)>,
     /// 当前单元格是否含 <f> 公式
     has_formula: bool,
     /// 本行公式所在列
@@ -303,17 +341,29 @@ impl RowState {
         self.text.clear();
         self.has_formula = false;
         self.formula_cols.clear();
+        self.displays.clear();
     }
 
-    fn begin_cell(&mut self, reference: Option<String>, cell_type: Option<String>) {
+    fn begin_cell(
+        &mut self,
+        reference: Option<String>,
+        cell_type: Option<String>,
+        cell_style: Option<usize>,
+    ) {
         self.cell_col = reference.as_deref().and_then(column_from_ref);
         self.cell_type = cell_type;
+        self.cell_style = cell_style;
         self.text.clear();
         self.in_value = false;
         self.has_formula = false;
     }
 
-    fn end_cell(&mut self, shared_strings: &[String], max_cols: Option<usize>) {
+    fn end_cell(
+        &mut self,
+        shared_strings: &[String],
+        max_cols: Option<usize>,
+        formats: Option<&crate::numfmt::NumberFormats>,
+    ) {
         let Some(col) = self.cell_col else {
             return;
         };
@@ -327,6 +377,12 @@ impl RowState {
             self.formula_cols.push(col);
         }
         let raw = std::mem::take(&mut self.text);
+        let is_numeric = matches!(self.cell_type.as_deref(), None | Some("n"));
+        if let (Some(formats), true) = (formats, is_numeric) {
+            if let Some(text) = formats.display(self.cell_style, raw.trim()) {
+                self.displays.push((col, text));
+            }
+        }
         let value = match self.cell_type.as_deref() {
             Some("s") => raw
                 .trim()
@@ -354,6 +410,10 @@ impl RowState {
 
     fn take_formula_cols(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.formula_cols)
+    }
+
+    fn take_displays(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.displays)
     }
 }
 

@@ -208,6 +208,10 @@ fn export_view(
                         LoadUpdate::Formulas { sheet_index, cells } => {
                             app.apply_formula_cells(sheet_index, cells)
                         }
+                        LoadUpdate::Displays {
+                            sheet_index,
+                            entries,
+                        } => app.apply_display_overrides(sheet_index, entries),
                     }
                 }
             }
