@@ -1076,6 +1076,86 @@ fn switch_sheet_previous(app: &mut App) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 把「A1」或「表名!A1」定位成光标位置（Scanner / AI / 脚本用，T4.2）。
+///
+/// 支持：`C5`、`Sheet1!C5`、`'我的 表'!C5`；表名也可用 1 基序号。越界地址会被夹到表内。
+pub fn goto_target(app: &mut App, target: &str) -> Result<String, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("--goto 需要 A1 或 表名!A1"));
+    }
+    let (sheet_ref, cell_ref) = match trimmed.rsplit_once('!') {
+        Some((sheet, cell)) => (Some(sheet.trim()), cell.trim()),
+        None => (None, trimmed),
+    };
+
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(sheet_ref) = sheet_ref {
+        let sheet_ref = sheet_ref.trim_matches(|c| c == '\'' || c == '"');
+        if !sheet_ref.is_empty() {
+            notes.push(app.switch_sheet_by_token(sheet_ref)?);
+        }
+    }
+
+    let address = CellAddress::from_a1(cell_ref)
+        .ok_or_else(|| format!("单元格地址不合法：{cell_ref}（要 A1 形式）"))?;
+    app.cursor = address;
+    clamp_cursor_to_sheet(app).map_err(|err| err.to_string())?;
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    app.ensure_cursor_visible();
+
+    let sheet_name = app
+        .workbook
+        .sheet(app.sheet_index)
+        .map(|sheet| sheet.name.clone())
+        .unwrap_or_default();
+    let message = match notes.last() {
+        Some(note) if !note.is_empty() => {
+            format!("{note}，并定位到 {sheet_name}!{}", app.cursor)
+        }
+        _ => format!("已定位到 {sheet_name}!{}", app.cursor),
+    };
+    app.status = message.clone();
+    Ok(message)
+}
+
+/// 用字面文本搜索并跳到第一处命中（Scanner / AI / 脚本用，T4.2）。
+pub fn find_literal(app: &mut App, text: &str) -> Result<usize, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("--find 的文本不能为空"));
+    }
+    app.commit_search(trimmed);
+    // CLI / 脚本场景下命中可能在任何一张表：默认跨表找（TUI 里 Tab 可切回单表）
+    app.search_all_sheets = true;
+    let hits = app.committed_matches();
+    if hits.is_empty() {
+        app.status = format!("未找到「{trimmed}」");
+        return Ok(0);
+    }
+    let (target_sheet, address) = hits[0];
+    let switched = target_sheet != app.sheet_index;
+    if switched {
+        app.goto_sheet(target_sheet)?;
+    }
+    app.cursor = address;
+    if clamp_cursor_to_sheet(app).is_err() {
+        return Err(String::from("搜索跳转失败"));
+    }
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    app.ensure_cursor_visible();
+    let sheet_note = if switched {
+        format!("（切到第 {} 个工作表）", target_sheet + 1)
+    } else {
+        String::new()
+    };
+    app.status = format!(
+        "找到 {} 处「{trimmed}」，已跳到第 1 处{sheet_note}（n/N 循环）",
+        hits.len()
+    );
+    Ok(hits.len())
+}
+
 fn clamp_cursor_to_sheet(app: &mut App) -> Result<(), AppError> {
     let (rows, cols) = app.current_sheet_rows_cols()?;
     app.cursor.row = app.cursor.row.min(rows - 1);

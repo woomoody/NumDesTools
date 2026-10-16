@@ -12,11 +12,22 @@ use lazyxlsx::model::{SheetModel, WorkbookModel};
 use lazyxlsx::tui;
 use thiserror::Error;
 
+const USAGE: &str = "\
+usage: lazyxlsx <path-to-xlsx> [@版本] [--goto \"表名!A1\"] [--find 文本]
+       lazyxlsx --dump [--skip-rows N] [--width N] <path-to-xlsx> [@版本]
+       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]
+       lazyxlsx --header <path-to-xlsx>
+       lazyxlsx --check <path-to-xlsx>
+       lazyxlsx --json inspect|read|check <path-to-xlsx> [--sheet S] [--range A1:C9] [--skip N] [--limit N] [@版本]
+       lazyxlsx --help
+
+@版本：@HEAD / @HEAD~2 / @<commit>（读 git 历史里的那一版，不动工作区）
+--goto：打开后把光标定位到 A1 或 \"表名!A1\"（供 Scanner / 脚本联动）
+--find：打开后按字面文本搜索并跳到第一处命中（行加载完成后执行）";
+
 #[derive(Debug, Error)]
 enum MainError {
-    #[error(
-        "usage: lazyxlsx <path-to-xlsx>\n       lazyxlsx --dump [--skip-rows N] [--width N] <path-to-xlsx>\n       lazyxlsx --export-view <path-to-xlsx> [<out.tsv>]\n       lazyxlsx --header <path-to-xlsx>\n       lazyxlsx --check <path-to-xlsx>\n       lazyxlsx"
-    )]
+    #[error("{}", USAGE)]
     Usage,
     #[error("--dump requires exactly one path argument")]
     DumpUsage,
@@ -32,6 +43,8 @@ enum MainError {
     Git(#[from] lazyxlsx::git_version::GitError),
     #[error("{0}")]
     Json(#[from] lazyxlsx::json_cli::JsonCliError),
+    #[error("{0}")]
+    Locate(String),
     #[error("cwd lookup failed: {0}")]
     Cwd(#[from] std::io::Error),
     #[error("io layer failed: {0}")]
@@ -72,6 +85,7 @@ impl MainError {
                 | MainError::ExportViewUsage
                 | MainError::CheckUsage
                 | MainError::Json(_)
+                | MainError::Locate(_)
         )
     }
 }
@@ -190,12 +204,38 @@ fn run() -> Result<i32, MainError> {
                 lazyxlsx::git_version::parse_spec(spec).unwrap_or("HEAD"),
             )?;
             println!("{}", version.describe());
-            open_in_tui(&version.temp_path, Some(&version))?;
+            open_in_tui(&version.temp_path, Some(&version), None, None)?;
         }
+        _ if args.iter().any(|arg| arg == "--goto" || arg == "--find") => {
+            let OpenArgs {
+                path,
+                spec,
+                goto,
+                find,
+            } = parse_open_args(&args)?;
+            match spec.as_deref() {
+                Some(spec) => {
+                    let version = lazyxlsx::git_version::resolve(&path, spec)?;
+                    println!("{}", version.describe());
+                    open_in_tui(
+                        &version.temp_path,
+                        Some(&version),
+                        goto.as_deref(),
+                        find.as_deref(),
+                    )?;
+                }
+                None => open_in_tui(&path, None, goto.as_deref(), find.as_deref())?,
+            }
+        }
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}");
+            return Ok(0);
+        }
+        [single_path] if single_path.starts_with('-') => return Err(MainError::Usage),
         [single_path] => {
             let workbook_path = PathBuf::from(single_path);
             // 优先「探针 + 懒加载」：大表也能立即出首屏，行数据由后台流式填充。
-            open_in_tui(&workbook_path, None)?;
+            open_in_tui(&workbook_path, None, None, None)?;
         }
         _ => return Err(MainError::Usage),
     }
@@ -294,10 +334,13 @@ fn resolve_git_version(path: &std::path::Path, spec: &str) -> Result<PathBuf, Ma
     Ok(version.temp_path)
 }
 
-/// 打开工作簿进 TUI（探针优先，失败回落整表加载）；带 git 版本时记录原文件。
+/// 打开工作簿进 TUI（探针优先，失败回落整表加载）；带 git 版本时记录原文件；
+/// 可带 `--goto` / `--find` 定位（Scanner / AI / 脚本联动，T4.2）。
 fn open_in_tui(
     workbook_path: &std::path::Path,
     version: Option<&lazyxlsx::git_version::GitVersion>,
+    goto: Option<&str>,
+    find: Option<&str>,
 ) -> Result<(), MainError> {
     let mut app = match probe_workbook(workbook_path) {
         Ok(probe) => App::new(probe.to_lazy_model())?,
@@ -308,7 +351,83 @@ fn open_in_tui(
         app.set_git_origin(&version.repo_root.join(&version.relative_path));
         app.status = version.describe();
     }
+    if let Some(target) = goto {
+        lazyxlsx::app::goto_target(&mut app, target).map_err(MainError::Locate)?;
+    }
+    if let Some(text) = find {
+        // 懒加载表这时还没有行数据：登记为延迟搜索，等后台加载完成后在 TUI 里执行
+        app.pending_find = Some(text.to_string());
+    }
     tui::run(workbook_path, &mut app)?;
+    Ok(())
+}
+
+/// 打开参数：路径、git 版本、`--goto` 目标、`--find` 文本（T4.2）。
+struct OpenArgs {
+    path: PathBuf,
+    spec: Option<String>,
+    goto: Option<String>,
+    find: Option<String>,
+}
+
+/// 解析 `<path> [@版本] [--goto 目标] [--find 文本]`（顺序任意）。
+fn parse_open_args(args: &[String]) -> Result<OpenArgs, MainError> {
+    let mut path: Option<PathBuf> = None;
+    let mut spec: Option<String> = None;
+    let mut goto: Option<String> = None;
+    let mut find: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--goto" | "--find" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    MainError::Locate(String::from("需要取值，例如 --goto \"Sheet1!C5\""))
+                })?;
+                if arg == "--goto" {
+                    goto = Some(value.clone());
+                } else {
+                    find = Some(value.clone());
+                }
+            }
+            other if other.starts_with("--") => return Err(MainError::Usage),
+            other if lazyxlsx::git_version::parse_spec(other).is_some() => {
+                spec = lazyxlsx::git_version::parse_spec(other).map(String::from);
+            }
+            other => {
+                if path.is_some() {
+                    return Err(MainError::Usage);
+                }
+                path = Some(PathBuf::from(other));
+            }
+        }
+        index += 1;
+    }
+    // 地址/文本先在进 TUI 之前校验，坏参数直接退出（可被脚本判断）
+    if let Some(target) = goto.as_deref() {
+        validate_goto(target)?;
+    }
+    path.map(|path| OpenArgs {
+        path,
+        spec,
+        goto,
+        find,
+    })
+    .ok_or(MainError::Usage)
+}
+
+/// 早期校验 `--goto` 取值，避免进了 TUI 才发现地址写错。
+fn validate_goto(target: &str) -> Result<(), MainError> {
+    let cell_ref = match target.rsplit_once('!') {
+        Some((_, cell)) => cell.trim(),
+        None => target.trim(),
+    };
+    if lazyxlsx::model::CellAddress::from_a1(cell_ref).is_none() {
+        return Err(MainError::Locate(format!(
+            "单元格地址不合法：{cell_ref}（要 A1 形式，可带表名如 \"Sheet1!C5\"）"
+        )));
+    }
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use thiserror::Error;
 
 mod actions;
 
-pub use actions::{apply_action, apply_action_with_clipboard};
+pub use actions::{apply_action, apply_action_with_clipboard, find_literal, goto_target};
 
 pub const MOVEMENT_TRAIL_TICKS: u8 = 3;
 pub const JUMP_ANIMATION_TICKS: u8 = 2;
@@ -283,6 +283,8 @@ pub struct App {
     pub health_report: Option<HealthReport>,
     /// 体检面板里选中的问题序号
     pub health_selected: usize,
+    /// 延迟执行的 `--find`（懒加载表要等行加载完才能搜，T4.2）
+    pub pending_find: Option<String>,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -371,6 +373,7 @@ impl App {
             display_sheet: None,
             health_report: None,
             health_selected: 0,
+            pending_find: None,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -1180,6 +1183,27 @@ impl App {
 
     pub fn close_health(&mut self) {
         self.mode = Mode::Normal;
+    }
+
+    /// 延迟的 `--find`：懒加载表要等行加载完再搜（TUI 主循环在加载完成后调用）。
+    /// 返回 true 表示这次已经执行过（pending 已清空）。
+    pub fn run_pending_find(&mut self, rows_loaded: bool) -> bool {
+        if !rows_loaded {
+            return false;
+        }
+        let Some(text) = self.pending_find.take() else {
+            return false;
+        };
+        match crate::app::find_literal(self, &text) {
+            Ok(0) => {
+                self.status = format!(
+                    "未找到「{text}」（只搜索了已加载的工作表；可等加载完再按 n 或 / 重新搜索）"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => self.status = err,
+        }
+        true
     }
 
     /// 记录某张表的公式单元格（懒加载回填）。

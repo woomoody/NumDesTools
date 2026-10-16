@@ -149,6 +149,13 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
         if loader.is_none() && autostart_suppressed != Some(app.sheet_index) {
             start_sheet_load(&workbook_path, app, &mut loader);
         }
+
+        // 延迟的 --find（T4.2）：等当前表的后台加载结束后再搜，避免懒加载表搜到 0 条
+        let rows_ready = loader
+            .as_ref()
+            .map(|loader| loader.is_done())
+            .unwrap_or(true);
+        app.run_pending_find(rows_ready);
     }
     Ok(())
 }

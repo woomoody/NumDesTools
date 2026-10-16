@@ -172,6 +172,17 @@ cargo install --path tools/lazyxlsx --force --locked
 - `lazyxlsx --dump --skip-rows <n> <path>`：从数据行偏移 `n` 后打印预览
 - 不进入终端 raw mode，不切换 alternate screen
 
+## 定位 / 搜索联动（T4.2，供 Scanner、脚本、AI 调用）
+
+- `lazyxlsx <path> --goto "表名!A1"`：打开后把光标定位到该格（省略表名 = 当前表；支持 `'带空格 表名'!A1` 与 1 基序号 `2!A1`）
+  - 地址越界会夹到表内；表名不存在 / 地址非法 → **退出码 2** + 人话错误（不会进 TUI）
+  - 表名支持中文；可配 `@版本`（`lazyxlsx <path> @HEAD --goto "表名!A1"`）
+- `lazyxlsx <path> --find "文本"`：**字面**匹配（非正则，大小写不敏感），跳到第一处命中并保留高亮
+  - 懒加载表在打开瞬间还没有行数据 → 登记为**延迟搜索**，等后台行加载完成后自动定位；找不到时状态栏说明「只搜索了已加载的工作表」
+- 实测：`Item.xlsx --goto 2!C5` 切表+定位 <2ms；11 个测试覆盖参数解析、表名/序号/引号、越界夹取、错误退出码、字面匹配与延迟搜索
+- `lazyxlsx --help` 打印完整用法（退出码 0）；未知参数退出码 2
+- Scanner 侧的接入方式见 `docs/scanner-integration.md`
+
 ## 递归打开选择器规则
 
 - 仅扫描当前工作簿父目录
