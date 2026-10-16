@@ -55,6 +55,21 @@ enum MainError {
     Tui(#[from] lazyxlsx::tui::TuiError),
 }
 
+/// 去掉参数上多出来的双引号（可多层）。
+///
+/// 调用方（yazi 的 opener、cmd、其它脚本）可能把路径整体再包一层引号：`lazyxlsx ""C:\a b.xlsx""`
+/// 会让含空格的路径被拆错参数（表现为退出码 2 的用法错误）。Windows 上文件名不允许含 `"`，
+/// 所以这里剥离是安全的——两种调用形态都能打开文件。
+fn strip_wrapping_quotes(mut arg: String) -> String {
+    while arg.len() > 1 && arg.starts_with('"') {
+        arg.remove(0);
+    }
+    while arg.len() > 1 && arg.ends_with('"') {
+        arg.pop();
+    }
+    arg
+}
+
 fn main() {
     let code = match run() {
         Ok(code) => code,
@@ -91,7 +106,10 @@ impl MainError {
 }
 
 fn run() -> Result<i32, MainError> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = std::env::args()
+        .skip(1)
+        .map(strip_wrapping_quotes)
+        .collect::<Vec<_>>();
     // 无头 JSON 接口（T4.5）：信封 + 退出码语义见 docs/json-schema.md
     if args.iter().any(|arg| arg == "--json") {
         return run_json(&args);
@@ -618,5 +636,40 @@ fn placeholder_workbook() -> WorkbookModel {
             top_left_cell: None,
         }],
         active_sheet_index: 0,
+    }
+}
+
+#[cfg(test)]
+mod quote_arg_tests {
+    use super::strip_wrapping_quotes;
+
+    #[test]
+    fn strips_one_or_two_layers_of_wrapping_quotes() {
+        assert_eq!(
+            strip_wrapping_quotes(r#""C:\dir with space\a.xlsx""#.to_string()),
+            r"C:\dir with space\a.xlsx"
+        );
+        assert_eq!(
+            strip_wrapping_quotes(r#"""C:\a b.xlsx"""#.to_string()),
+            r"C:\a b.xlsx"
+        );
+        // 只剥掉左引号（cmd 有时只留一侧）
+        assert_eq!(
+            strip_wrapping_quotes(r#""C:\a b.xlsx"#.to_string()),
+            r"C:\a b.xlsx"
+        );
+    }
+
+    #[test]
+    fn leaves_clean_args_untouched() {
+        assert_eq!(strip_wrapping_quotes("a.xlsx".to_string()), "a.xlsx");
+        assert_eq!(strip_wrapping_quotes("--width".to_string()), "--width");
+        // 前导 # 与中文不能被误伤
+        assert_eq!(
+            strip_wrapping_quotes("# Type表枚举查询.xlsx".to_string()),
+            "# Type表枚举查询.xlsx"
+        );
+        // 单独的引号参数不应被清成空串
+        assert_eq!(strip_wrapping_quotes("\"".to_string()), "\"");
     }
 }
