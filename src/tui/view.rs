@@ -513,11 +513,11 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
         Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
         Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
-        Mode::Command => "命令：:w :wq :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :check | :git <版本> | :help",
+        Mode::Command => "命令：:w 另存 :w! 覆盖 :wq :wq! :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :check | :git <版本> | :help",
         Mode::Sheets => "↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消",
         Mode::Health => "j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭",
         Mode::Help => "Esc or ? to close help",
-        Mode::QuitConfirm => "s save+quit | y discard | n cancel",
+        Mode::QuitConfirm => "s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消",
         Mode::OpenPath => "Type path | Enter open | Esc cancel",
         Mode::Address => "Type A1 address | Enter jump | Esc cancel",
         Mode::OpenPicker => "Type filter | Up/Down select | Enter open | Esc cancel",
@@ -567,15 +567,16 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
-    let popup = centered_rect(64, 24, area);
+    let popup = centered_rect(72, 40, area);
     let text = vec![
         Line::from(Span::styled(
             "Unsaved changes",
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("s: save and quit"),
-        Line::from("y: discard and quit"),
-        Line::from("n: back"),
+        Line::from("s: 时间戳另存并退出（原文件不动）"),
+        Line::from("S: 原地覆盖并退出"),
+        Line::from("y: 放弃并退出"),
+        Line::from("n: 返回"),
     ];
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("Quit?"))
@@ -654,9 +655,9 @@ fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
             "Unsaved changes",
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("s: save and open"),
-        Line::from("y: discard and open"),
-        Line::from("n: back"),
+        Line::from("s: 时间戳另存并打开（原文件不动）"),
+        Line::from("y: 放弃改动并打开"),
+        Line::from("n: 返回"),
     ];
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("Open?"))

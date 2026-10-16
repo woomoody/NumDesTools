@@ -300,6 +300,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         }
         AppAction::Save if app.mode == Mode::Normal || app.mode == Mode::QuitConfirm => {
             app.save_requested = true;
+            app.save_in_place = false;
         }
         AppAction::BeginOpenPicker if app.mode == Mode::Normal => begin_open_picker(app),
         AppAction::PickerChar(c) if app.mode == Mode::OpenPicker => {
@@ -335,6 +336,12 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         }
         AppAction::ConfirmQuitSave if app.mode == Mode::QuitConfirm => {
             app.save_requested = true;
+            app.save_in_place = false;
+            app.quit_after_save = true;
+        }
+        AppAction::ConfirmQuitSaveInPlace if app.mode == Mode::QuitConfirm => {
+            app.save_requested = true;
+            app.save_in_place = true;
             app.quit_after_save = true;
         }
         AppAction::ToggleHelp if app.mode == Mode::Help => {
@@ -703,12 +710,25 @@ fn execute_command(
     match name {
         "w" => {
             app.save_requested = true;
-            app.status = String::from(":w 保存");
+            app.save_in_place = false;
+            app.status = String::from(":w 时间戳另存（原文件不动；要原地覆盖用 :w!）");
+        }
+        "w!" => {
+            app.save_requested = true;
+            app.save_in_place = true;
+            app.status = String::from(":w! 原地覆盖保存");
         }
         "wq" => {
             app.save_requested = true;
+            app.save_in_place = false;
             app.quit_after_save = true;
-            app.status = String::from(":wq 保存并退出");
+            app.status = String::from(":wq 时间戳另存并退出（要原地覆盖用 :wq!）");
+        }
+        "wq!" => {
+            app.save_requested = true;
+            app.save_in_place = true;
+            app.quit_after_save = true;
+            app.status = String::from(":wq! 原地覆盖并退出");
         }
         "q" => request_quit(app),
         "q!" => {
@@ -1158,6 +1178,7 @@ fn confirm_open_discard(app: &mut App) {
 fn confirm_open_save(app: &mut App) {
     app.mode = Mode::Normal;
     app.save_requested = true;
+    app.save_in_place = false;
     app.open_after_save = app.open_confirm_path.take();
 }
 

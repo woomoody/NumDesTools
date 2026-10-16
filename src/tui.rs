@@ -14,7 +14,7 @@ pub fn handle_event<C: Clipboard>(
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::file_picker::scan_xlsx_files;
 use crate::input::{map_event, GridGeometry};
-use crate::io::{load_workbook, probe_workbook, save_workbook, XlsxError};
+use crate::io::{load_workbook, probe_workbook, XlsxError};
 use crate::loader::{LoadUpdate, SheetLoader};
 use crossterm::cursor;
 use crossterm::event::{
@@ -311,11 +311,25 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
 }
 
 fn try_save(path: &Path, app: &mut App) -> Result<(), TuiError> {
-    match save_workbook(path, &app.workbook, &app.changes) {
-        Ok(()) => {
+    let mode = app.requested_save_mode();
+    match crate::save::save_with_mode(path, &app.workbook, &app.changes, mode) {
+        Ok(outcome) => {
             app.clear_save_request();
             app.clear_dirty_and_changes();
-            app.status = String::from("Saved");
+            if outcome.no_changes {
+                app.status = String::from("没有改动，未写盘");
+            } else if outcome.in_place {
+                app.status = format!("已原地覆盖保存 {}", outcome.file_name());
+            } else {
+                // 安全另存：原文件不动，切到新副本继续看（要覆盖源文件得用 :w!）
+                app.status = format!(
+                    "已另存为 {}（原文件未改动）· 原地覆盖用 :w!",
+                    outcome.file_name()
+                );
+                if !app.quit_after_save {
+                    app.open_requested = Some(outcome.path.clone());
+                }
+            }
             if app.quit_after_save {
                 app.quit_requested = true;
             }

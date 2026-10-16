@@ -125,6 +125,8 @@ pub enum AppAction {
     Quit,
     ConfirmQuit(bool),
     ConfirmQuitSave,
+    /// 确认框里选择「原地覆盖并退出」（T4.6）
+    ConfirmQuitSaveInPlace,
     /// T3.6 表体检
     RunHealthCheck,
     HealthMove(isize),
@@ -246,6 +248,8 @@ pub struct App {
     pub redo_stack: Vec<CellChangeBatch>,
     baseline: WorkbookModel,
     pub save_requested: bool,
+    /// 本次保存是否原地覆盖（默认 false = 时间戳另存，T4.6）
+    pub save_in_place: bool,
     pub quit_requested: bool,
     pub quit_after_save: bool,
     pub viewport_rows: usize,
@@ -341,6 +345,7 @@ impl App {
             redo_stack: Vec::new(),
             baseline,
             save_requested: false,
+            save_in_place: false,
             quit_requested: false,
             quit_after_save: false,
             viewport_rows: 20,
@@ -883,6 +888,16 @@ impl App {
 
     pub fn clear_save_request(&mut self) {
         self.save_requested = false;
+        self.save_in_place = false;
+    }
+
+    /// 本次保存要用的模式（`:w!` / 确认框覆盖键 → 原地覆盖；其余一律安全另存）。
+    pub fn requested_save_mode(&self) -> crate::save::SaveMode {
+        if self.save_in_place {
+            crate::save::SaveMode::InPlace
+        } else {
+            crate::save::SaveMode::Timestamped
+        }
     }
 
     pub fn clear_dirty_and_changes(&mut self) {

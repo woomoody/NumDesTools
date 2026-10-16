@@ -14,6 +14,7 @@ pub mod json_cli;
 pub mod loader;
 pub mod model;
 pub mod numfmt;
+pub mod save;
 pub mod settings;
 pub mod tui;
 

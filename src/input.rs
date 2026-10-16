@@ -184,6 +184,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char('y') => Some(AppAction::ConfirmQuit(true)),
             KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmQuit(false)),
             KeyCode::Char('s') => Some(AppAction::ConfirmQuitSave),
+            KeyCode::Char('S') => Some(AppAction::ConfirmQuitSaveInPlace),
             _ => None,
         },
         Mode::OpenPath => match key.code {

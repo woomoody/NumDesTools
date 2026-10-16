@@ -180,13 +180,15 @@ fn save_commands_set_existing_save_flags() {
         ":w 应触发现有保存链（与 Ctrl+S 同一标志）"
     );
     assert!(!app.quit_after_save, ":w 不应退出");
-    assert!(app.status.contains("保存"), "状态: {}", app.status);
+    assert!(!app.save_in_place, ":w 默认是安全另存");
+    assert!(app.status.contains("另存"), "状态: {}", app.status);
 
     run_command(&mut app, &mut clipboard, "wq");
     assert!(
         app.save_requested && app.quit_after_save,
         ":wq 应保存并退出"
     );
+    assert!(!app.save_in_place, ":wq 默认也是安全另存");
 }
 
 #[test]
