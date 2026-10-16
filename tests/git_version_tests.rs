@@ -138,6 +138,27 @@ fn temp_bytes(version: &lazyxlsx::git_version::GitVersion) -> String {
 }
 
 #[test]
+fn verbatim_windows_prefix_path_still_resolves() {
+    // 有些调用方（如 git-history 的 canonicalize 结果）会传 Windows verbatim 路径
+    // `\\?\C:\...`：lazyxlsx 必须能剥掉前缀照常解析，否则「文件不在仓库工作区内」。
+    let Some((dir, file, cache)) = repo_with_versions() else {
+        return;
+    };
+    let verbatim = PathBuf::from(format!(r"\\?\{}", file.display()));
+
+    let version = resolve_cached(&verbatim, "HEAD", &cache).expect("verbatim 路径也应能解析");
+
+    let bytes = temp_bytes(&version);
+    assert!(bytes.contains("v2"), "取到的应是 HEAD(v2) 的内容");
+    assert!(
+        !version.relative_path.contains("?"),
+        "相对路径里不该残留 verbatim 前缀：{}",
+        version.relative_path
+    );
+    drop(dir);
+}
+
+#[test]
 fn parse_spec_only_accepts_at_prefixed_arguments() {
     assert_eq!(parse_spec("@HEAD"), Some("HEAD"));
     assert_eq!(parse_spec("@HEAD~2"), Some("HEAD~2"));

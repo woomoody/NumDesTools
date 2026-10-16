@@ -8,7 +8,10 @@
 | 侧 | 状态 | 说明 |
 |---|---|---|
 | **lazyxlsx 侧（本仓）** | ✅ 已完成 | `--goto` / `--find` 两个参数（见下） |
-| **Scanner 侧（NumDesTools 仓）** | ⏳ 待接入 | 只改一处，见「Scanner 侧补丁」 |
+| **Scanner 侧（NumDesTools 仓）** | ✅ 已接入 | `SearchTui.OpenFile` 默认走 lazyxlsx（本文件第二节），`NDT_XLSX_VIEWER=excel` 可回退 |
+
+> 2026-10-16 更新：Scanner 侧已按第二节实施（默认 `wt new-tab` 起 lazyxlsx + `--goto "表名!单元格"`，
+> 保留 Excel COM 作为 `NDT_XLSX_VIEWER=excel` 的回退路径），并加了 4 个单测覆盖命令构造。
 
 ---
 
