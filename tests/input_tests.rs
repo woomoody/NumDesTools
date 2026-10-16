@@ -410,7 +410,7 @@ fn paste_event_2x2_tsv_in_normal_mode_pastes_through_atomic_path() {
     assert_eq!(app.undo_stack.len(), 1);
     assert_eq!(
         app.status,
-        "Event::Paste | clipboard 7 bytes | grid 2x2 | Pasted at A1"
+        "Event::Paste：剪贴板 7 字节 · 区域 2x2 · 已写入 A1"
     );
 }
 

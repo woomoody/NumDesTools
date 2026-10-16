@@ -26,11 +26,11 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 
 #[derive(Debug, Error)]
 pub enum ClipboardError {
-    #[error("clipboard process failed to start: {0}")]
+    #[error("剪贴板进程启动失败：{0}")]
     Io(#[from] io::Error),
-    #[error("clipboard command failed: {0}")]
+    #[error("剪贴板命令执行失败：{0}")]
     Command(String),
-    #[error("clipboard output was not valid UTF-8")]
+    #[error("剪贴板输出不是合法 UTF-8")]
     Utf8(#[from] std::string::FromUtf8Error),
 }
 
@@ -49,9 +49,10 @@ impl Clipboard for SystemClipboard {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            ClipboardError::Command(String::from("failed to open PowerShell stdin"))
-        })?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ClipboardError::Command(String::from("无法打开 PowerShell 标准输入")))?;
         stdin.write_all(text.as_bytes())?;
         drop(stdin);
         let output = child.wait_with_output()?;

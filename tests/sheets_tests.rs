@@ -254,7 +254,10 @@ fn sheet_picker_overlay_renders_names() {
         .map(|cell| cell.symbol())
         .collect();
     let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(squeezed.contains("SHEETS"), "标题应显示 SHEETS: {squeezed}");
+    assert!(
+        squeezed.contains("工作表"),
+        "标题应显示「工作表」: {squeezed}"
+    );
     assert!(
         squeezed.contains("工作表3/3"),
         "浮层标题应显示进度: {squeezed}"

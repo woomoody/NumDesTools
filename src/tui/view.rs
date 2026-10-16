@@ -3,7 +3,7 @@ use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs, Wrap};
 use ratatui::Frame;
 
 use unicode_width::UnicodeWidthStr;
@@ -122,23 +122,28 @@ fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(block, popup);
 }
 
+/// 模式标签（中文，标题栏显示）
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Normal => "普通",
+        Mode::Insert => "编辑",
+        Mode::Search => "搜索",
+        Mode::Filter => "筛选",
+        Mode::Command => "命令",
+        Mode::Sheets => "工作表",
+        Mode::Help => "帮助",
+        Mode::QuitConfirm => "退出确认",
+        Mode::OpenPath => "打开文件",
+        Mode::Address => "跳转",
+        Mode::OpenPicker => "选择工作簿",
+        Mode::OpenConfirm => "打开确认",
+        Mode::Health => "表体检",
+    }
+}
+
 fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let mode = match app.mode {
-        Mode::Normal => "NORMAL",
-        Mode::Insert => "INSERT",
-        Mode::Search => "SEARCH",
-        Mode::Filter => "FILTER",
-        Mode::Command => "COMMAND",
-        Mode::Sheets => "SHEETS",
-        Mode::Help => "HELP",
-        Mode::QuitConfirm => "QUIT",
-        Mode::OpenPath => "OPEN",
-        Mode::Address => "ADDRESS",
-        Mode::OpenPicker => "OPEN-PICKER",
-        Mode::OpenConfirm => "OPEN-CONFIRM",
-        Mode::Health => "HEALTH",
-    };
-    let dirty = if app.dirty { " *dirty" } else { "" };
+    let mode = mode_label(app.mode);
+    let dirty = if app.dirty { " · 未保存" } else { "" };
     let title = Paragraph::new(format!("lazyxlsx · {mode}{dirty}"));
     frame.render_widget(title, area);
 }
@@ -401,7 +406,7 @@ fn cell_style_with_flags(
     Style::default()
 }
 
-/// Render the "Current:" edit line spans with exactly one caret marker at `edit_caret`.
+/// 渲染「现值」行（带唯一光标） with exactly one caret marker at `edit_caret`.
 /// The caret (`▏`) is inserted before the character at the edit position, or at the end
 /// if `edit_caret` is past the last character. Hidden when `caret_visible` is false (blink off).
 fn render_current_edit_spans(
@@ -446,7 +451,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
             .map(|(before, current)| diff_segments(before, current));
         if let Some(ref segments) = diff {
             let before_spans: Vec<Span> = std::iter::once(Span::styled(
-                "Before: ",
+                "原值：",
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -468,7 +473,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
             lines.push(Line::from(before_spans));
 
             let mut current_spans: Vec<Span> = vec![Span::styled(
-                "Current: ",
+                "现值：",
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -484,17 +489,17 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
         return;
     }
     let edit = if app.mode == Mode::OpenPath {
-        format!(" | path: {}", app.open_path_buffer)
+        format!(" ｜ 路径：{}", app.open_path_buffer)
     } else if app.mode == Mode::Address {
-        format!(" | address: {}", app.address_buffer)
+        format!(" ｜ 地址：{}", app.address_buffer)
     } else if app.mode == Mode::OpenPicker {
-        format!(" | query: {}", app.open_picker_query)
+        format!(" ｜ 关键词：{}", app.open_picker_query)
     } else if app.mode == Mode::Search {
         let caret = if app.caret_visible { "▏" } else { "" };
-        format!(" | query: {}{}", app.search_buffer, caret)
+        format!(" ｜ 关键词：{}{}", app.search_buffer, caret)
     } else if app.mode == Mode::Filter {
         let caret = if app.caret_visible { "▏" } else { "" };
-        format!(" | filter: {}{}", app.filter_buffer, caret)
+        format!(" ｜ 筛选：{}{}", app.filter_buffer, caret)
     } else if app.mode == Mode::Command {
         let caret = if app.caret_visible { "▏" } else { "" };
         format!(" | :{}{}", app.command_buffer, caret)
@@ -506,22 +511,26 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let mode_tip = match app.mode {
+    let mode_tip: String = match app.mode {
         Mode::Normal => {
-            "Enter edit | Ctrl+C/V | Ctrl+Z/Y | Ctrl+S save | Ctrl+O open | Ctrl+E export | / search | n/N match | [ ] sort | | filter | h/U 列隐藏 | < > 移列 | F10 工作表 | Shift+F 分组 | + - 0 列宽 | F6/F7/F8/F9 | q quit | ? help"
+            // 底部只放「状态 + 高频键」，完整键位在 `?` 面板（keymap.rs 单一真源）
+            let hints = crate::keymap::hot_hints(6).join("  ·  ");
+            format!("{hints}  ·  ? 全部快捷键")
         }
-        Mode::Insert => "Left/Right move caret | Backspace/Delete edit | Enter commit | Esc cancel",
-        Mode::Search => "Type query | Enter cycle | Tab 范围(本表/全部) | n/N 循环 | Esc 退出输入",
-        Mode::Filter => "Type regex (case-insensitive) | Enter apply | Backspace | Esc cancel",
-        Mode::Command => "命令：:w 另存 :w! 覆盖 :wq :wq! :q :q! | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :check | :git <版本> | :help",
-        Mode::Sheets => "↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消",
-        Mode::Health => "j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭",
-        Mode::Help => "Esc or ? to close help",
-        Mode::QuitConfirm => "s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消",
-        Mode::OpenPath => "Type path | Enter open | Esc cancel",
-        Mode::Address => "Type A1 address | Enter jump | Esc cancel",
-        Mode::OpenPicker => "Type filter | Up/Down select | Enter open | Esc cancel",
-        Mode::OpenConfirm => "s save+open | y discard+open | n cancel",
+        Mode::Insert => String::from("←/→ 移光标 | Backspace/Delete 删字 | Enter 提交 | Esc 取消"),
+        Mode::Search => String::from("输入关键词 | Enter 循环命中 | Tab 范围(本表/全部) | n/N 循环 | Esc 退出"),
+        Mode::Filter => String::from("输入正则（不区分大小写）| Enter 应用 | Backspace 删除 | Esc 取消"),
+        Mode::Command => String::from(
+            "命令：:w 另存 :w! 覆盖 :wq :q | :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :filldown N | :hide/:show/:colmove | :sheets | :header | :check | :git <版本> | :help",
+        ),
+        Mode::Sheets => String::from("↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消"),
+        Mode::Health => String::from("j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭"),
+        Mode::Help => String::from("Esc 或 ? 关闭帮助"),
+        Mode::QuitConfirm => String::from("s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消"),
+        Mode::OpenPath => String::from("输入路径 | Enter 打开 | Esc 取消"),
+        Mode::Address => String::from("输入 A1 地址 | Enter 跳转 | Esc 取消"),
+        Mode::OpenPicker => String::from("输入关键词过滤 | ↑/↓ 选择 | Enter 打开 | Esc 取消"),
+        Mode::OpenConfirm => String::from("s 另存并打开 | y 放弃改动并打开 | n 取消"),
     };
     let help = Paragraph::new(mode_tip).style(Style::default().fg(Color::DarkGray));
     frame.render_widget(help, area);
@@ -540,42 +549,111 @@ fn mask_backdrop(frame: &mut Frame<'_>, area: Rect) {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     mask_backdrop(frame, area);
-    let popup = centered_rect(72, 48, area);
-    let text = vec![
-        Line::from("lazyxlsx help"),
-        Line::from("Arrows: move cell"),
-        Line::from("PageUp/PageDown or wheel: scroll rows"),
-        Line::from("Tab/Shift+Tab: switch sheet"),
-        Line::from("Mouse left click: select cell"),
-        Line::from("Enter: edit / commit"),
-        Line::from("Left/Right: move caret | Backspace/Delete: edit | Esc: cancel edit"),
-        Line::from("Ctrl+S: save (atomic overwrite)"),
-        Line::from("Ctrl+C: copy current cell | Ctrl+V: paste rectangular TSV batch in Normal"),
-        Line::from("Ctrl+Z/Y: undo/redo committed edit"),
-        Line::from("Ctrl+O: recursive workbook picker"),
-        Line::from("F6: toggle row/column spotlight"),
-        Line::from("F7: freeze rows/columns through the selected cell"),
-        Line::from("F8: clear frozen rows and columns"),
-        Line::from("F9: 自动检测表头行并冻结（本项目 # / 类型 / 中文名 四行表头约定）"),
-        Line::from("Shift+F: 按当前列分组计数（结果作为只读临时表）| :group count|sum|min|max [值列] | :group close"),
-        Line::from("h/U/</>: 隐藏当前列 / 取消全部隐藏 / 左右移动列（视图态）| :colmove B -1"),
-        Line::from("F10 或 :sheets: 工作表列表浮层（Enter 切换）| :sheet <序号|表名> 直接切表 | :sheet close 关闭临时表"),
-        Line::from("Ctrl+D/U: full data page | / or Ctrl+F: search (Enter cycle, n/N 循环, Tab 范围, Esc 退出)"),
-        Line::from("g/G: first/last row | Ctrl+G: address jump"),
-        Line::from("Home/End: 行首/行尾（本行最后一个非空列）"),
-        Line::from("Ctrl+Home/Ctrl+End: A1 / 表尾最后一个非空单元格"),
-        Line::from("Ctrl+Left/Ctrl+Right: 跳到本行上一个/下一个非空单元格"),
-        Line::from("+ / -: 加宽 / 收窄当前列（0 恢复内容自适应；也可拖拽列标题右边界）"),
-        Line::from("列宽按文件记忆（写入 settings.json 的 col_widths）"),
-        Line::from("`:` 命令：:w 保存 | :wq 保存并退出 | :q 退出 | :q! 放弃退出"),
-        Line::from("        :sort [列] [asc|desc] | :filter <正则> | :clear | :freeze <n> | :goto A1 | :export | :help"),
-        Line::from("Large jumps use a short high-contrast cell overlay; ratatui cells do not support parallelograms"),
-        Line::from("Movement leaves a brief weak trail that fades on ticks"),
-    ];
-    let block = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("Help"))
+    let popup = centered_rect(96, 96, area);
+    let frame_block = Block::default()
+        .borders(Borders::ALL)
+        .title("快捷键与功能总览")
         .style(Style::default().fg(Color::White).bg(Color::Black));
-    frame.render_widget(block, popup);
+    let inner_area = frame_block.inner(popup);
+    frame.render_widget(frame_block, popup);
+
+    let entries = crate::keymap::help_lines();
+    let hint = Line::from(Span::styled(
+        "? 或 Esc 关闭　·　键位真源：src/keymap.rs",
+        Style::default().fg(Color::DarkGray),
+    ));
+    let single_width = inner_area.width as usize;
+    let available = inner_area.height as usize;
+
+    if entries.len() <= available {
+        // 一屏放得下：单栏
+        let mut lines = to_help_lines(&entries, single_width);
+        lines.push(hint);
+        render_help_column(frame, lines, inner_area);
+        return;
+    }
+
+    // 放不下：分两栏。每栏的条目数就是可用行数（每条都被截断成一行，
+    // 保证「一条一行」→ 分栏数可精确计算，不会因为换行把尾巴挤掉）。
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(inner_area);
+    let column_width = columns[0].width.saturating_sub(1) as usize;
+
+    let per_column = available.min(entries.len());
+    let (left_entries, right_entries) = entries.split_at(per_column);
+    let left = to_help_lines(left_entries, column_width);
+
+    let right_shown = right_entries.len().min(available.saturating_sub(1));
+    let mut right = to_help_lines(&right_entries[..right_shown], column_width);
+    if right_shown < right_entries.len() {
+        right.push(Line::from(Span::styled(
+            format!(
+                "…（还有 {} 项，拉高终端可看全）",
+                right_entries.len() - right_shown
+            ),
+            Style::default().fg(Color::Yellow),
+        )));
+    } else {
+        right.push(hint);
+    }
+
+    render_help_column(frame, left, columns[0]);
+    render_help_column(frame, right, columns[1]);
+}
+
+/// 把 `keymap::help_lines()` 的条目转成带样式的行；每条按 `width` 截断成一行。
+fn to_help_lines(entries: &[(bool, String)], width: usize) -> Vec<Line<'static>> {
+    entries
+        .iter()
+        .map(|(is_title, text)| {
+            if *is_title {
+                Line::from(Span::styled(
+                    fit_to_width(text, width),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else {
+                Line::from(fit_to_width(text, width))
+            }
+        })
+        .collect()
+}
+
+/// 按显示宽度截断（CJK 算两格），超出加 `…`。
+fn fit_to_width(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    let mut used = 0usize;
+    let mut out = String::new();
+    for character in text.chars() {
+        let character_width = UnicodeWidthStr::width(character.to_string().as_str());
+        if used + character_width > width.saturating_sub(1) {
+            break;
+        }
+        used += character_width;
+        out.push(character);
+    }
+    out.push('…');
+    out
+}
+
+fn render_help_column(frame: &mut Frame<'_>, lines: Vec<Line<'static>>, rect: Rect) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(Color::White).bg(Color::Black))
+            .wrap(Wrap { trim: false }),
+        rect,
+    );
 }
 
 fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
@@ -583,7 +661,7 @@ fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered_rect(72, 40, area);
     let text = vec![
         Line::from(Span::styled(
-            "Unsaved changes",
+            "有未保存的改动",
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from("s: 时间戳另存并退出（原文件不动）"),
@@ -592,7 +670,7 @@ fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("n: 返回"),
     ];
     let block = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("Quit?"))
+        .block(Block::default().borders(Borders::ALL).title("退出确认"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }
@@ -601,12 +679,12 @@ fn draw_open_path_overlay(frame: &mut Frame<'_>, area: Rect, current_path: &str)
     mask_backdrop(frame, area);
     let popup = centered_rect(76, 22, area);
     let text = vec![
-        Line::from("Input workbook path"),
+        Line::from("输入工作簿路径"),
         Line::from(current_path.to_string()),
-        Line::from("Enter: open | Esc: cancel"),
+        Line::from("Enter 打开 | Esc 取消"),
     ];
     let block = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("Open File"))
+        .block(Block::default().borders(Borders::ALL).title("打开文件"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }
@@ -653,12 +731,12 @@ fn draw_address_overlay(frame: &mut Frame<'_>, area: Rect, address: &str) {
     mask_backdrop(frame, area);
     let popup = centered_rect(54, 18, area);
     let text = vec![
-        Line::from("Jump to cell address"),
+        Line::from("输入单元格地址（如 C5）"),
         Line::from(address.to_string()),
-        Line::from("Enter: jump | Esc: cancel"),
+        Line::from("Enter 跳转 | Esc 取消"),
     ];
     let block = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("Address"))
+        .block(Block::default().borders(Borders::ALL).title("跳转地址"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }
@@ -668,7 +746,7 @@ fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered_rect(64, 24, area);
     let text = vec![
         Line::from(Span::styled(
-            "Unsaved changes",
+            "有未保存的改动",
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from("s: 时间戳另存并打开（原文件不动）"),
@@ -676,7 +754,7 @@ fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("n: 返回"),
     ];
     let block = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("Open?"))
+        .block(Block::default().borders(Borders::ALL).title("打开确认"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }
@@ -710,11 +788,11 @@ fn draw_open_picker_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) -> Pic
     let window_end = (window_start + visible_rows).min(items_len);
 
     let mut lines = Vec::with_capacity(3 + visible_rows);
-    lines.push(Line::from("Find workbook"));
-    lines.push(Line::from(format!("Query: {}", app.open_picker_query)));
-    lines.push(Line::from("Enter open | Esc cancel | Wheel scroll"));
+    lines.push(Line::from("查找工作簿"));
+    lines.push(Line::from(format!("关键词：{}", app.open_picker_query)));
+    lines.push(Line::from("Enter 打开 | Esc 取消 | 滚轮滚动"));
     if items_len == 0 {
-        lines.push(Line::from("(no matched .xlsx files)"));
+        lines.push(Line::from("（没有匹配的 .xlsx 文件）"));
     } else {
         for (idx, item) in filtered[window_start..window_end].iter().enumerate() {
             let absolute_index = window_start + idx;
@@ -726,11 +804,7 @@ fn draw_open_picker_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) -> Pic
     }
 
     let block = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title("Open File Picker"),
-        )
+        .block(Block::default().borders(Borders::ALL).title("选择工作簿"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 

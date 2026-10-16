@@ -84,7 +84,11 @@ fn quit_dialog_covers_the_grid_behind_it() {
     app.mode = Mode::QuitConfirm;
     let quit = render(&app);
 
-    assert!(quit.contains("Quit?"), "退出确认框应显示\n{quit}");
+    let compact: String = quit.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("退出确认"),
+        "退出确认框应显示（中文标题）\n{quit}"
+    );
     assert!(
         !quit.contains(MARKER),
         "退出确认框应遮挡后面的表格内容（现在还能看见）\n{quit}"
@@ -102,6 +106,10 @@ fn open_confirm_dialog_covers_the_grid_behind_it() {
     app.mode = Mode::OpenConfirm;
     let screen = render(&app);
 
-    assert!(screen.contains("Open?"), "打开确认框应显示\n{screen}");
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("打开确认"),
+        "打开确认框应显示（中文标题）\n{screen}"
+    );
     assert!(!screen.contains(MARKER), "打开确认框也应遮挡表格\n{screen}");
 }

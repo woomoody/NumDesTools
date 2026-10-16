@@ -327,8 +327,11 @@ fn health_panel_is_rendered_with_issue_lines() {
         screen.push('\n');
     }
     // 宽字符在测试缓冲里每字后带一个空格，比较前先去掉空格
-    let compact: String = screen.chars().filter(|c| *c != ' ').collect();
-    assert!(screen.contains("HEALTH"), "标题栏应显示 HEALTH:\n{screen}");
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("表体检"),
+        "标题栏应显示「表体检」:\n{screen}"
+    );
     assert!(
         compact.contains("表体检"),
         "面板标题应显示表体检:\n{screen}"

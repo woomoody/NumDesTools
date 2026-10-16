@@ -219,13 +219,13 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::SheetPickerCancel if app.mode == Mode::Sheets => app.cancel_sheet_picker(),
         AppAction::GroupCurrentColumn if app.mode == Mode::Normal => {
             if let Err(err) = app.open_group_view(crate::group::AggKind::Count, None) {
-                app.status = format!("分组失败: {err}");
+                app.status = format!("分组失败：{err}");
             }
         }
         AppAction::BeginAddress if app.mode == Mode::Normal => {
             app.mode = Mode::Address;
             app.address_buffer.clear();
-            app.status = String::from("Address (A1):");
+            app.status = String::from("跳转地址（A1）：");
         }
         AppAction::AddressChar(c) if app.mode == Mode::Address => app.address_buffer.push(c),
         AppAction::AddressBackspace if app.mode == Mode::Address => {
@@ -238,7 +238,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             if let Some(address) = address {
                 jump_to(app, address)?;
             } else {
-                app.status = String::from("Invalid address (use A1)");
+                app.status = String::from("地址不合法（请用 A1 形式）");
             }
         }
         AppAction::AddressCancel if app.mode == Mode::Address => {
@@ -332,7 +332,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         }
         AppAction::ConfirmQuit(false) if app.mode == Mode::QuitConfirm => {
             app.mode = Mode::Normal;
-            app.status = String::from("Quit canceled");
+            app.status = String::from("已取消退出");
         }
         AppAction::ConfirmQuitSave if app.mode == Mode::QuitConfirm => {
             app.save_requested = true;
@@ -353,9 +353,9 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::ToggleSpotlight if app.mode == Mode::Normal => {
             app.spotlight_enabled = !app.spotlight_enabled;
             app.status = if app.spotlight_enabled {
-                String::from("Spotlight on")
+                String::from("聚光灯：开")
             } else {
-                String::from("Spotlight off")
+                String::from("聚光灯：关")
             };
             app.save_settings();
         }
@@ -369,7 +369,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.frozen_cols = app.cursor.col + 1;
             }
             app.set_viewport(app.viewport_rows, app.viewport_cols);
-            app.status = format!("Frozen rows {} cols {}", app.frozen_rows, app.frozen_cols);
+            app.status = format!("已冻结 {} 行 / {} 列", app.frozen_rows, app.frozen_cols);
             app.save_settings();
         }
         AppAction::ClearFreeze if app.mode == Mode::Normal => {
@@ -377,7 +377,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.frozen_rows = 0;
             app.frozen_cols = 0;
             app.set_viewport(app.viewport_rows, app.viewport_cols);
-            app.status = String::from("Freeze cleared");
+            app.status = String::from("已清除冻结");
             app.save_settings();
         }
         AppAction::SortColumn { ascending } if app.mode == Mode::Normal => {
@@ -466,10 +466,10 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             let matches = app.search_matches();
             if matches.is_empty() {
                 app.search_match_index = None;
-                app.status = String::from("Search: no match");
+                app.status = String::from("搜索：无命中");
             } else {
                 app.search_match_index = Some(0);
-                app.status = format!("Search: {} match(es)", matches.len());
+                app.status = format!("搜索：{} 处命中", matches.len());
             }
         }
         AppAction::SearchBackspace if app.mode == Mode::Search => {
@@ -478,13 +478,13 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             let matches = app.search_matches();
             if app.search_buffer.is_empty() {
                 app.search_match_index = None;
-                app.status = String::from("Search (Enter cycles, Esc cancel):");
+                app.status = String::from("搜索（Enter 循环命中，Esc 取消）：");
             } else if matches.is_empty() {
                 app.search_match_index = None;
-                app.status = String::from("Search: no match");
+                app.status = String::from("搜索：无命中");
             } else {
                 app.search_match_index = Some(0);
-                app.status = format!("Search: {} match(es)", matches.len());
+                app.status = format!("搜索：{} 处命中", matches.len());
             }
         }
         AppAction::SearchSubmit if app.mode == Mode::Search => {
@@ -506,7 +506,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.search_match_index = None;
             app.mode = Mode::Normal;
             app.caret_visible = false;
-            app.status = String::from("Search canceled");
+            app.status = String::from("已取消搜索");
         }
         AppAction::Undo if app.mode == Mode::Normal => app.undo()?,
         AppAction::ExportView if app.mode == Mode::Normal => export_current_view(app, clipboard),
@@ -547,23 +547,22 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 .get(addr)
                 .map_or("", str::as_ref);
             if let Err(e) = clipboard.set_text(value) {
-                app.status = format!("Copy failed: {e}");
+                app.status = format!("复制失败：{e}");
             } else {
-                app.status = format!("Copied {} ({} chars)", addr.to_a1(), value.len());
+                app.status = format!("已复制 {}（{} 字符）", addr.to_a1(), value.len());
             }
         }
         AppAction::PasteCell if app.mode == Mode::Normal => {
             let value = match clipboard.get_text() {
                 Ok(value) => value,
                 Err(error) => {
-                    app.status =
-                        format!("Key Ctrl+V | Paste failed: clipboard read error: {error}");
+                    app.status = format!("Key Ctrl+V：粘贴失败：读取剪贴板出错：{error}");
                     return Ok(());
                 }
             };
             if let Err(error) = paste_tsv(app, &value, "Key Ctrl+V") {
                 app.status = format!(
-                    "Key Ctrl+V | clipboard {} bytes | Paste failed: {error}",
+                    "Key Ctrl+V：剪贴板 {} 字节 · 粘贴失败：{error}",
                     value.len()
                 );
             }
@@ -571,7 +570,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::Paste { text } if app.mode == Mode::Normal => {
             if let Err(error) = paste_tsv(app, &text, "Event::Paste") {
                 app.status = format!(
-                    "Event::Paste | clipboard {} bytes | Paste failed: {error}",
+                    "Event::Paste：剪贴板 {} 字节 · 粘贴失败：{error}",
                     text.len()
                 );
             }
@@ -611,7 +610,7 @@ fn paste_tsv(app: &mut App, text: &str, source: &str) -> Result<(), AppError> {
     }
     if changes.is_empty() {
         app.status = format!(
-            "{source} | clipboard {} bytes | grid {height}x{width} | No changes",
+            "{source}：剪贴板 {} 字节 · 区域 {height}x{width} · 无改动",
             text.len()
         );
         return Ok(());
@@ -626,7 +625,7 @@ fn paste_tsv(app: &mut App, text: &str, source: &str) -> Result<(), AppError> {
     app.undo_stack.push(CellChangeBatch { changes });
     app.redo_stack.clear();
     app.status = format!(
-        "{source} | clipboard {} bytes | grid {height}x{width} | Pasted at {}",
+        "{source}：剪贴板 {} 字节 · 区域 {height}x{width} · 已写入 {}",
         text.len(),
         app.cursor.to_a1()
     );
@@ -897,7 +896,7 @@ fn execute_command(
                             None => None,
                         };
                         if let Err(err) = app.open_group_view(agg, value_col) {
-                            app.status = format!("分组失败: {err}");
+                            app.status = format!("分组失败：{err}");
                         }
                     }
                 },
@@ -1174,14 +1173,14 @@ fn begin_open_path(app: &mut App) {
 
 fn begin_open_picker(app: &mut App) {
     app.open_picker_requested = true;
-    app.status = String::from("Scanning workbooks...");
+    app.status = String::from("正在扫描工作簿…");
 }
 
 fn cancel_open_picker(app: &mut App) {
     app.mode = Mode::Normal;
     app.open_picker_query.clear();
     app.open_picker_selected = 0;
-    app.status = String::from("Open canceled");
+    app.status = String::from("已取消打开");
 }
 
 fn submit_open_picker(app: &mut App) {
@@ -1200,12 +1199,12 @@ fn request_open_path(app: &mut App, open_path: PathBuf) {
     if app.dirty {
         app.mode = Mode::OpenConfirm;
         app.open_confirm_path = Some(open_path);
-        app.status = String::from("Dirty: s save+open, y discard+open, n cancel");
+        app.status = String::from("有未保存改动：s 另存并打开 / y 放弃并打开 / n 取消");
         return;
     }
     app.mode = Mode::Normal;
     app.open_requested = Some(open_path);
-    app.status = String::from("Opening workbook...");
+    app.status = String::from("正在打开工作簿…");
 }
 
 fn move_picker_selection(app: &mut App, delta: isize) {
@@ -1228,7 +1227,7 @@ fn reset_picker_selection(app: &mut App) {
 fn cancel_open_path(app: &mut App) {
     app.mode = Mode::Normal;
     app.open_path_buffer.clear();
-    app.status = String::from("Open canceled");
+    app.status = String::from("已取消打开");
 }
 
 fn submit_open_path(app: &mut App) {
@@ -1236,7 +1235,7 @@ fn submit_open_path(app: &mut App) {
     app.open_path_buffer.clear();
     if open_path.as_os_str().is_empty() {
         app.mode = Mode::Normal;
-        app.status = String::from("Open canceled");
+        app.status = String::from("已取消打开");
         return;
     }
     request_open_path(app, open_path);
@@ -1245,14 +1244,14 @@ fn submit_open_path(app: &mut App) {
 fn cancel_open_confirm(app: &mut App) {
     app.mode = Mode::Normal;
     app.open_confirm_path = None;
-    app.status = String::from("Open canceled");
+    app.status = String::from("已取消打开");
 }
 
 fn confirm_open_discard(app: &mut App) {
     app.mode = Mode::Normal;
     app.clear_dirty_and_changes();
     app.open_requested = app.open_confirm_path.take();
-    app.status = String::from("Opening workbook...");
+    app.status = String::from("正在打开工作簿…");
 }
 
 fn confirm_open_save(app: &mut App) {
@@ -1265,7 +1264,7 @@ fn confirm_open_save(app: &mut App) {
 fn request_quit(app: &mut App) {
     if app.dirty {
         app.mode = Mode::QuitConfirm;
-        app.status = String::from("Dirty: s save+quit, y discard, n cancel");
+        app.status = String::from("有未保存改动：s 另存并退出 / y 放弃 / n 取消");
         return;
     }
     app.quit_requested = true;

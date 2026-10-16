@@ -173,15 +173,15 @@ pub enum AppAction {
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("no sheets loaded")]
+    #[error("没有已加载的工作表")]
     NoSheets,
-    #[error("sheet index out of range: {0}")]
+    #[error("工作表下标越界：{0}")]
     InvalidSheet(usize),
-    #[error("clipboard error: {0}")]
+    #[error("剪贴板错误：{0}")]
     Clipboard(#[from] crate::clipboard::ClipboardError),
-    #[error("paste range is out of bounds")]
+    #[error("粘贴区域超出范围")]
     PasteOutOfBounds,
-    #[error("sheet switch failed: {0}")]
+    #[error("切换工作表失败：{0}")]
     SheetSwitch(String),
 }
 
@@ -341,7 +341,7 @@ impl App {
             edit_buffer: String::new(),
             edit_caret: 0,
             dirty: false,
-            status: String::from("Ready"),
+            status: String::from("就绪"),
             changes: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -957,7 +957,7 @@ impl App {
         self.open_picker_candidates = candidates;
         self.open_picker_query.clear();
         self.open_picker_selected = 0;
-        self.status = String::from("Select workbook (Enter open, Esc cancel)");
+        self.status = String::from("选择工作簿（Enter 打开，Esc 取消）");
     }
 
     pub fn filtered_candidates(&self) -> Vec<&CandidateFile> {
@@ -1920,7 +1920,7 @@ impl App {
     pub fn edit_status_line(&self) -> String {
         self.edit_comparison()
             .map_or_else(String::new, |(before, current)| {
-                format!("Before: {before} | Current: {current}")
+                format!("原值：{before} ｜ 现值：{current}")
             })
     }
 

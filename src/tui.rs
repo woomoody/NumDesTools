@@ -35,11 +35,11 @@ pub mod view;
 
 #[derive(Debug, Error)]
 pub enum TuiError {
-    #[error("io error: {0}")]
+    #[error("IO 错误：{0}")]
     Io(#[from] io::Error),
-    #[error("xlsx error: {0}")]
+    #[error("xlsx 错误：{0}")]
     Xlsx(#[from] XlsxError),
-    #[error("app error: {0}")]
+    #[error("应用错误：{0}")]
     App(#[from] crate::app::AppError),
 }
 
@@ -122,12 +122,12 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
                 }
                 autostart_suppressed = Some(app.sheet_index);
                 loader = None;
-                app.status = String::from("Loading cancelled (partial rows kept)");
+                app.status = String::from("已取消加载（保留已读到的行）");
                 continue;
             }
             let mut clipboard = SystemClipboard;
             if let Err(e) = handle_event(app, evt, geometry, &mut clipboard) {
-                app.status = format!("Error: {e}");
+                app.status = format!("错误：{e}");
             }
             if app.take_open_picker_request() {
                 begin_open_picker(&workbook_path, app);
@@ -245,7 +245,7 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
     }
 
     if let Some(message) = failed {
-        app.status = format!("Load failed: {message}");
+        app.status = format!("加载失败：{message}");
         *loader = None;
         return;
     }
@@ -253,7 +253,7 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
     if finished {
         let total = app.sheet_rows(sheet_index).unwrap_or(0);
         trace(&format!("loaded_done_rows={total}"));
-        app.status = format!("Loaded {total} rows");
+        app.status = format!("已加载 {total} 行");
         *loader = None;
         return;
     }
@@ -265,7 +265,7 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
         .sheet(sheet_index)
         .map(|sheet| sheet.name.clone())
         .unwrap_or_default();
-    app.status = format!("Loading {name}: {loaded}/{total} rows — Esc 取消");
+    app.status = format!("正在加载 {name}：{loaded}/{total} 行 — Esc 取消");
 }
 
 /// 当前 sheet 尚未加载完时启动后台流式加载。
@@ -295,12 +295,12 @@ fn start_sheet_load(path: &Path, app: &mut App, loader: &mut Option<SheetLoader>
 fn begin_open_picker(current_path: &Path, app: &mut App) {
     if !current_path.exists() {
         app.mode = Mode::OpenPath;
-        app.status = String::from("Open file path:");
+        app.status = String::from("打开文件路径：");
         return;
     }
 
     let Some(root) = current_path.parent() else {
-        app.status = String::from("Open failed: current workbook has no parent directory");
+        app.status = String::from("打开失败：当前工作簿没有父目录");
         return;
     };
 
@@ -308,7 +308,7 @@ fn begin_open_picker(current_path: &Path, app: &mut App) {
         Ok(candidates) => app.begin_open_picker(root, candidates),
         Err(err) => {
             app.mode = Mode::Normal;
-            app.status = format!("Open failed: {err}");
+            app.status = format!("打开失败：{err}");
         }
     }
 }
@@ -343,7 +343,7 @@ fn try_save(path: &Path, app: &mut App) -> Result<(), TuiError> {
         }
         Err(err) => {
             app.clear_save_request();
-            app.status = format!("Save failed: {err}");
+            app.status = format!("保存失败：{err}");
             app.mode = Mode::Normal;
             app.quit_after_save = false;
             app.clear_open_after_save();
@@ -363,18 +363,18 @@ fn try_open(open_path: &Path, current_path: &mut PathBuf, app: &mut App) -> Resu
             let workbook = probe.to_lazy_model();
             app.replace_workbook_at(workbook, open_path)?;
             *current_path = open_path.to_path_buf();
-            app.status = format!("Opened {} (loading…)", open_path.display());
+            app.status = format!("已打开 {}（加载中…）", open_path.display());
             return Ok(());
         }
         Err(probe_err) => match load_workbook(open_path) {
             Ok(workbook) => {
                 app.replace_workbook_at(workbook, open_path)?;
                 *current_path = open_path.to_path_buf();
-                app.status = format!("Opened {}", open_path.display());
+                app.status = format!("已打开 {}", open_path.display());
             }
             Err(err) => {
                 app.mode = Mode::Normal;
-                app.status = format!("Open failed: {err} (probe: {probe_err})");
+                app.status = format!("打开失败：{err}（探针：{probe_err}）");
             }
         },
     }

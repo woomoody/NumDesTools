@@ -69,7 +69,7 @@ fn normal_copy_shows_address_and_content_length_in_status() {
 
     apply_action_with_clipboard(&mut app, AppAction::CopyCell, &mut clipboard).expect("copy");
 
-    assert_eq!(app.status, "Copied A1 (6 chars)");
+    assert_eq!(app.status, "已复制 A1（6 字符）");
     assert_eq!(clipboard.value, "before");
 }
 
@@ -81,7 +81,7 @@ fn normal_copy_shows_status_for_empty_cell() {
 
     apply_action_with_clipboard(&mut app, AppAction::CopyCell, &mut clipboard).expect("copy");
 
-    assert_eq!(app.status, "Copied C3 (0 chars)");
+    assert_eq!(app.status, "已复制 C3（0 字符）");
     assert_eq!(clipboard.value, "");
 }
 
@@ -186,7 +186,7 @@ fn normal_copy_then_excel_crlf_paste_uses_one_atomic_undo_batch() {
     assert_eq!(app.undo_stack.len(), 1);
     assert_eq!(
         app.status,
-        "Key Ctrl+V | clipboard 10 bytes | grid 2x2 | Pasted at A1"
+        "Key Ctrl+V：剪贴板 10 字节 · 区域 2x2 · 已写入 A1"
     );
 }
 
@@ -200,9 +200,7 @@ fn normal_paste_rejects_out_of_bounds_without_partial_changes() {
     apply_action_with_clipboard(&mut app, AppAction::PasteCell, &mut clipboard)
         .expect("paste failure should become status");
 
-    assert!(app
-        .status
-        .contains("Paste failed: paste range is out of bounds"));
+    assert!(app.status.contains("粘贴失败：粘贴区域超出范围"));
     assert_eq!(app.workbook.sheets[0].cells[0][0], "before");
     assert!(app.undo_stack.is_empty());
 }
@@ -218,7 +216,7 @@ fn normal_paste_reports_clipboard_failure_without_leaving_normal_mode() {
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(
         app.status,
-        "Key Ctrl+V | Paste failed: clipboard read error: clipboard command failed: clipboard unavailable"
+        "Key Ctrl+V：粘贴失败：读取剪贴板出错：剪贴板命令执行失败：clipboard unavailable"
     );
     assert!(!app.dirty);
 }
@@ -234,7 +232,7 @@ fn normal_paste_shows_dimensions_and_target_address_in_status() {
 
     assert_eq!(
         app.status,
-        "Key Ctrl+V | clipboard 7 bytes | grid 2x2 | Pasted at A1"
+        "Key Ctrl+V：剪贴板 7 字节 · 区域 2x2 · 已写入 A1"
     );
     assert_eq!(app.workbook.sheets[0].cells[0][0], "A");
     assert_eq!(app.undo_stack.len(), 1);
@@ -249,10 +247,7 @@ fn normal_paste_reports_no_changes_when_data_is_identical() {
 
     apply_action_with_clipboard(&mut app, AppAction::PasteCell, &mut clipboard).expect("paste");
 
-    assert_eq!(
-        app.status,
-        "Key Ctrl+V | clipboard 6 bytes | grid 1x1 | No changes"
-    );
+    assert_eq!(app.status, "Key Ctrl+V：剪贴板 6 字节 · 区域 1x1 · 无改动");
     assert!(app.undo_stack.is_empty());
     assert!(!app.dirty);
 }

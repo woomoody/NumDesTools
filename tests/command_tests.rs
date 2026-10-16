@@ -273,10 +273,7 @@ fn status_and_title_show_command_mode() {
         .map(|cell| cell.symbol())
         .collect();
     let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(
-        squeezed.contains("COMMAND"),
-        "标题应显示 COMMAND: {squeezed}"
-    );
+    assert!(squeezed.contains("命令"), "标题应显示「命令」: {squeezed}");
     assert!(
         squeezed.contains(":sortdesc"),
         "状态栏应回显命令缓冲: {squeezed}"

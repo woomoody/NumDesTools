@@ -27,15 +27,12 @@ pub fn begin_edit(app: &mut App) -> Result<(), AppError> {
     app.mode = crate::app::Mode::Insert;
     app.status = match (had_sort, formula_note) {
         (true, true) => format!(
-            "Editing {}（已复位排序；该单元格是公式，保存会覆盖公式）",
+            "编辑 {}（已复位排序；该格是公式，保存会覆盖公式）",
             app.cursor
         ),
-        (true, false) => format!("Editing {}（已复位排序）", app.cursor),
-        (false, true) => format!(
-            "Editing {}（公式单元格：保存后公式会被替换为当前值）",
-            app.cursor
-        ),
-        (false, false) => format!("Editing {}", app.cursor),
+        (true, false) => format!("编辑 {}（已复位排序）", app.cursor),
+        (false, true) => format!("编辑 {}（公式格：保存后公式会被替换为当前值）", app.cursor),
+        (false, false) => format!("编辑 {}", app.cursor),
     };
     Ok(())
 }
@@ -68,9 +65,9 @@ pub fn commit_edit(app: &mut App) -> Result<bool, AppError> {
         });
         app.redo_stack.clear();
         app.refresh_change(app.cursor);
-        app.status = format!("Updated {}", app.cursor);
+        app.status = format!("已更新 {}", app.cursor);
     } else {
-        app.status = String::from("No changes");
+        app.status = String::from("没有改动");
     }
     app.edit_buffer.clear();
     app.edit_caret = 0;
@@ -80,5 +77,5 @@ pub fn commit_edit(app: &mut App) -> Result<bool, AppError> {
 pub fn cancel_edit(app: &mut App) {
     app.edit_buffer.clear();
     app.edit_caret = 0;
-    app.status = String::from("Edit canceled");
+    app.status = String::from("已取消编辑");
 }

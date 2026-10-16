@@ -11,7 +11,7 @@ fn tui_event_boundary_dispatches_ctrl_v_and_bracketed_paste_in_normal_mode() {
     assert_eq!(app.workbook.sheets[0].cells[0][0], "lazyxlsx-cell");
     assert!(app
         .status
-        .starts_with("Key Ctrl+V | clipboard 13 bytes | grid 1x1 | Pasted"));
+        .starts_with("Key Ctrl+V：剪贴板 13 字节 · 区域 1x1 · 已写入"));
 
     app.cursor = CellAddress { row: 1, col: 0 };
     tui::handle_event(
@@ -27,7 +27,7 @@ fn tui_event_boundary_dispatches_ctrl_v_and_bracketed_paste_in_normal_mode() {
     assert_eq!(app.workbook.sheets[0].cells[2][1], "d");
     assert!(app
         .status
-        .starts_with("Event::Paste | clipboard 8 bytes | grid 2x2 | Pasted"));
+        .starts_with("Event::Paste：剪贴板 8 字节 · 区域 2x2 · 已写入"));
 }
 use lazyxlsx::app::{apply_action, apply_action_with_clipboard, App, AppAction, Mode};
 use lazyxlsx::clipboard::{Clipboard, ClipboardError};
@@ -420,7 +420,7 @@ fn edit_status_comparison_is_the_only_edit_line_and_tracks_live_current() {
     app.edit_buffer = String::from("A2");
 
     assert_eq!(app.edit_comparison(), Some(("A1", "A2")));
-    assert_eq!(app.edit_status_line(), "Before: A1 | Current: A2");
+    assert_eq!(app.edit_status_line(), "原值：A1 ｜ 现值：A2");
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn edit_comparison_uses_baseline_not_workbook_for_previously_changed_cell() {
         Some(("A1", "AX")),
         "before should be baseline A1, not workbook AX"
     );
-    assert_eq!(app.edit_status_line(), "Before: A1 | Current: AX");
+    assert_eq!(app.edit_status_line(), "原值：A1 ｜ 现值：AX");
 
     // Typing more updates the Current side, before stays baseline
     app.edit_buffer = String::from("AX!");
@@ -489,23 +489,25 @@ fn current_line_styles_unchanged_and_added_characters_as_a_pair() {
         })
         .expect("draw");
     let buffer = terminal.backend().buffer();
-    let current_y = (0..buffer.area().height)
-        .find(|&y| {
+    let screen = (0..buffer.area().height)
+        .map(|y| {
             (0..buffer.area().width)
                 .map(|x| buffer.get(x, y).symbol())
                 .collect::<String>()
-                .contains("Current:")
         })
-        .expect("current line");
+        .collect::<Vec<_>>();
+    let current_y = (0..buffer.area().height)
+        .find(|&y| screen[y as usize].contains('现'))
+        .unwrap_or_else(|| panic!("没找到「现值」行，实际画面:\n{}", screen.join("\n")));
     let current_x = (0..buffer.area().width)
-        .find(|&x| buffer.get(x, current_y).symbol() == "C")
-        .expect("current label");
+        .find(|&x| buffer.get(x, current_y).symbol() == "现")
+        .expect("现值 标签起点");
     assert_eq!(
-        buffer.get(current_x + 9, current_y).fg,
+        buffer.get(current_x + 6, current_y).fg,
         ratatui::style::Color::Gray
     );
     assert_eq!(
-        buffer.get(current_x + 10, current_y).fg,
+        buffer.get(current_x + 7, current_y).fg,
         ratatui::style::Color::Green
     );
 }
@@ -663,7 +665,7 @@ fn no_arg_init_scans_cwd_and_opens_picker() {
     assert_eq!(app.mode, Mode::OpenPicker);
     assert_eq!(app.open_picker_candidates.len(), 2);
     assert_eq!(app.open_picker_root.as_deref(), Some(root));
-    assert!(app.status.contains("Select workbook"));
+    assert!(app.status.contains("选择工作簿"));
 }
 
 #[test]
@@ -780,7 +782,7 @@ fn search_with_no_match_shows_status() {
     }
     assert!(app.search_matches().is_empty());
     assert_eq!(app.search_match_index, None);
-    assert!(app.status.contains("no match"), "status: {}", app.status);
+    assert!(app.status.contains("无命中"), "status: {}", app.status);
     // Enter with no match does nothing, stays in search mode
     apply_action(&mut app, AppAction::SearchSubmit).expect("submit with no match");
     assert_eq!(app.mode, Mode::Search);
@@ -846,7 +848,7 @@ fn search_caret_renders_after_query_and_disappears_when_hidden() {
         })
         .expect("draw");
     let rendered = format!("{:?}", terminal.backend().buffer());
-    assert!(rendered.contains("query: hello▏"));
+    assert!(rendered.contains("关键词：hello▏"));
 
     app.caret_visible = false;
     terminal
@@ -855,7 +857,7 @@ fn search_caret_renders_after_query_and_disappears_when_hidden() {
         })
         .expect("draw hidden");
     let rendered = format!("{:?}", terminal.backend().buffer());
-    assert!(!rendered.contains("query: hello▏"));
+    assert!(!rendered.contains("关键词：hello▏"));
 }
 
 fn search_app() -> App {
@@ -916,21 +918,21 @@ fn insert_mode_renders_before_and_current_lines_in_status_area() {
     let buffer = terminal.backend().buffer();
     let rendered = format!("{buffer:?}");
     assert!(
-        rendered.contains("Before:"),
-        "Insert mode must render Before: line in status area, got:\n{rendered}"
+        rendered.contains("原值："),
+        "编辑态必须在状态区渲染「原值」行，实际:\n{rendered}"
     );
     assert!(
-        rendered.contains("Current:"),
-        "Insert mode must render Current: line in status area, got:\n{rendered}"
+        rendered.contains("现值："),
+        "编辑态必须在状态区渲染「现值」行，实际:\n{rendered}"
     );
     // Verify the actual values from baseline (A1) and edit_buffer (A2)
     assert!(
-        rendered.contains("Before: A1"),
-        "Before: should show baseline value 'A1', got:\n{rendered}"
+        rendered.contains("原值：A1"),
+        "原值行应显示 baseline 的 'A1'，实际:\n{rendered}"
     );
     assert!(
-        rendered.contains("Current: A2"),
-        "Current: should show edit_buffer value 'A2' without caret char, got:\n{rendered}"
+        rendered.contains("现值：A2"),
+        "现值行应显示 edit_buffer 的 'A2'（不含光标），实际:\n{rendered}"
     );
 }
 
@@ -1003,13 +1005,13 @@ fn caret_does_not_inject_character_into_rendered_cell_text() {
 
     let buffer = terminal.backend().buffer();
     let rendered = format!("{buffer:?}");
-    // Current: line must show edit_buffer verbatim, no injected caret character
+    // 「现值」行必须原样显示 edit_buffer，不得注入光标字符
     assert!(
-        rendered.contains("Current: A▏2"),
-        "Current: should show the software caret between A and 2, got:\n{}",
+        rendered.contains("现值：A▏2"),
+        "现值行应在 A 与 2 之间显示软件光标，实际:\n{}",
         rendered
     );
-    assert!(rendered.contains("Current: A▏2"));
+    assert!(rendered.contains("现值：A▏2"));
 }
 
 #[test]
@@ -1030,8 +1032,8 @@ fn caret_does_not_render_in_current_line_when_hidden() {
     let buffer = terminal.backend().buffer();
     let rendered = format!("{buffer:?}");
     assert!(
-        rendered.contains("Current: A2"),
-        "Insert mode must show 'Current: A2', got:\n{rendered}"
+        rendered.contains("现值：A2"),
+        "编辑态应显示「现值：A2」，实际:\n{rendered}"
     );
     assert!(
         !rendered.contains('▏'),
@@ -1130,7 +1132,7 @@ fn dispatch_copy_then_paste_through_event_path_with_fake_clipboard() {
     assert_eq!(action, Some(AppAction::CopyCell));
     apply_action_with_clipboard(&mut app, action.unwrap(), &mut clipboard).expect("copy");
     assert_eq!(clipboard.value, "A1");
-    assert_eq!(app.status, "Copied A1 (2 chars)");
+    assert_eq!(app.status, "已复制 A1（2 字符）");
     assert_eq!(app.mode, Mode::Normal);
 
     // Move to B2
@@ -1151,7 +1153,7 @@ fn dispatch_copy_then_paste_through_event_path_with_fake_clipboard() {
     assert_eq!(app.workbook.sheets[0].cells[1][1], "A1");
     assert_eq!(
         app.status,
-        "Key Ctrl+V | clipboard 2 bytes | grid 1x1 | Pasted at B2"
+        "Key Ctrl+V：剪贴板 2 字节 · 区域 1x1 · 已写入 B2"
     );
     assert_eq!(app.undo_stack.len(), 1);
 }
@@ -1166,7 +1168,7 @@ fn dispatch_copy_cell_error_shows_status_and_does_not_escape_loop() {
     let result = apply_action_with_clipboard(&mut app, AppAction::CopyCell, &mut clipboard);
     assert!(result.is_ok(), "CopyCell must not escape loop: {result:?}");
     assert_eq!(app.mode, Mode::Normal);
-    assert!(app.status.contains("Copy failed"), "status: {}", app.status);
+    assert!(app.status.contains("复制失败"), "status: {}", app.status);
 }
 
 #[test]
@@ -1178,11 +1180,7 @@ fn dispatch_paste_cell_error_shows_status_and_does_not_escape_loop() {
     let result = apply_action_with_clipboard(&mut app, AppAction::PasteCell, &mut clipboard);
     assert!(result.is_ok(), "PasteCell must not escape loop: {result:?}");
     assert_eq!(app.mode, Mode::Normal);
-    assert!(
-        app.status.contains("Paste failed"),
-        "status: {}",
-        app.status
-    );
+    assert!(app.status.contains("粘贴失败"), "status: {}", app.status);
 }
 
 fn test_grid() -> GridGeometry {
@@ -1291,7 +1289,7 @@ fn apply_action_dispatches_copycell_through_clipboard_aware_path() {
         "CopyCell must not escape the loop: {result:?}"
     );
     assert!(
-        app.status.contains("Copied") || app.status.contains("Copy failed"),
+        app.status.contains("已复制") || app.status.contains("复制失败"),
         "CopyCell must set status: {}",
         app.status
     );

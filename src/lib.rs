@@ -11,6 +11,7 @@ pub mod health;
 pub mod input;
 pub mod io;
 pub mod json_cli;
+pub mod keymap;
 pub mod loader;
 pub mod model;
 pub mod numfmt;
