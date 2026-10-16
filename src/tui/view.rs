@@ -175,17 +175,24 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         let data_col = app.data_col_at(seq).unwrap_or(seq);
         widths.get(data_col).copied().unwrap_or(MIN_COL_WIDTH)
     };
-    let mut visible_cols = 0usize;
-    let mut used_width = 0u16;
-    for seq in app.col_offset..visible_col_count {
+    // 宽度预算：冻结列**一定**显示，滚动区从 col_scroll 起按列宽往后吃。
+    // （旧写法只从 col_offset 数到序列末尾，滚到最后一列时反而只画得出冻结列。）
+    let pinned_cols = app.frozen_cols.min(visible_col_count);
+    let col_scroll_probe = app
+        .col_offset
+        .max(pinned_cols)
+        .min(visible_col_count.saturating_sub(1).max(pinned_cols));
+    let mut used_width: u16 = (0..pinned_cols).map(&visible_width_at).sum();
+    let mut scrolling_cols = 0usize;
+    for seq in col_scroll_probe..visible_col_count {
         let width = visible_width_at(seq);
-        if visible_cols > 0 && used_width + width > available_width {
+        if pinned_cols + scrolling_cols > 0 && used_width.saturating_add(width) > available_width {
             break;
         }
-        used_width += width;
-        visible_cols += 1;
+        used_width = used_width.saturating_add(width);
+        scrolling_cols += 1;
     }
-    let visible_cols = visible_cols.max(1);
+    let visible_cols = (pinned_cols + scrolling_cols).max(1);
     let visible_rows = area.height.saturating_sub(3).max(1) as usize;
     let frozen_rows = app.effective_frozen_rows_for(visible_rows);
     let frozen_cols = app.effective_frozen_cols_for(visible_cols);
@@ -513,7 +520,21 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         String::new()
     };
-    let mut spans = vec![Span::styled(app.view_badge(), Style::default())];
+    // 当前单元格地址（列号 + 行号）：Excel 用户靠它确认「我在第几列」
+    let address = format!(
+        "{}{}",
+        crate::app::column_label(app.cursor.col),
+        app.cursor.row + 1
+    );
+    let mut spans = vec![
+        Span::styled(
+            format!("{address} "),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(app.view_badge(), Style::default()),
+    ];
     if let Some(note) = app.col_scroll_note() {
         // 横向滚动同样没有别的视觉线索：不提示就像「少列」
         spans.push(Span::styled(

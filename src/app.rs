@@ -290,6 +290,14 @@ pub struct ViewState {
     pub col_order: Vec<usize>,
 }
 
+/// 与 `tui/view.rs` 排版一致的表格外框开销（行号列宽 6 + 左右边框）。
+/// 横向滚动判断必须和渲染用同一份预算，否则光标列到了也露不出来。
+const GRID_CHROME_WIDTH: usize = 8;
+
+/// 右滚上限：最多滚到「最后一个有数据的列」再往右 10 列。
+/// 不然 Excel 那种 dimension 到 16384 列的空区会一路滚进虚空。
+const COL_SCROLL_EXTRA: usize = 10;
+
 #[derive(Debug, Clone)]
 pub struct App {
     pub workbook: WorkbookModel,
@@ -297,6 +305,8 @@ pub struct App {
     pub cursor: CellAddress,
     pub row_offset: usize,
     pub col_offset: usize,
+    /// 最后一个有数据的列（懒加载时随行数据增量更新），用于限制右滚范围
+    pub max_data_col: Option<usize>,
     pub mode: Mode,
     pub edit_buffer: String,
     pub edit_caret: usize,
@@ -398,6 +408,7 @@ impl App {
             cursor: CellAddress { row: 0, col: 0 },
             row_offset: 0,
             col_offset: 0,
+            max_data_col: None,
             mode: Mode::Normal,
             edit_buffer: String::new(),
             edit_caret: 0,
@@ -460,6 +471,7 @@ impl App {
                 .unwrap_or_else(SettingsStore::disabled),
         };
         app.apply_sheet_view();
+        app.recompute_data_extent();
         Ok(app)
     }
 
@@ -473,9 +485,41 @@ impl App {
 
     /// 懒加载：把后台读到的行追加到指定 sheet。
     ///
+    /// 重新扫描当前表，算出「最后一个有数据的列」。
+    /// 行还没到（懒加载）或整表没有数据 → `None`：不知道边界就不限制右滚。
+    pub fn recompute_data_extent(&mut self) {
+        let sheet = &self.workbook.sheets[self.sheet_index];
+        if sheet.loaded_rows() == 0 {
+            self.max_data_col = None;
+            return;
+        }
+        let mut extent: Option<usize> = None;
+        for row in &sheet.cells {
+            for (col, value) in row.iter().enumerate() {
+                if !value.trim().is_empty() {
+                    extent = Some(extent.map_or(col, |max| max.max(col)));
+                }
+            }
+        }
+        self.max_data_col = extent;
+    }
+
+    /// 右滚上限（列下标）：最多到「最后一个有数据的列 + 10 列」；不知道边界则不限制。
+    pub fn col_scroll_limit(&self) -> usize {
+        let cols = self
+            .workbook
+            .sheet(self.sheet_index)
+            .map_or(1, |sheet| sheet.cols.max(1));
+        match self.max_data_col {
+            Some(max) => (max + COL_SCROLL_EXTRA).min(cols.saturating_sub(1)),
+            None => cols.saturating_sub(1),
+        }
+    }
+
     /// **baseline 必须同步补**：baseline 代表「文件里的原始内容」，编辑时的
     /// 「Before/Current」对比和改动判定都读它。只补 workbook 会导致懒加载表
     /// （大表）编辑时看不到改动前后——真机反馈的问题。
+    /// 把后台加载到的行追加进模型（并同步 baseline）。
     pub fn apply_loaded_rows(&mut self, sheet_index: usize, rows: Vec<Vec<String>>) {
         let loaded_before = self
             .workbook
@@ -483,6 +527,13 @@ impl App {
             .map_or(0, crate::model::SheetModel::loaded_rows);
         if let Some(sheet) = self.workbook.sheet_mut(sheet_index) {
             sheet.push_rows(rows.clone());
+        }
+        for row in &rows {
+            for (col, value) in row.iter().enumerate() {
+                if !value.trim().is_empty() {
+                    self.max_data_col = Some(self.max_data_col.map_or(col, |max| max.max(col)));
+                }
+            }
         }
         if let Some(sheet) = self.baseline.sheet_mut(sheet_index) {
             // 只补「baseline 落后于 workbook」的部分：另存/重载后 baseline 已经
@@ -806,15 +857,35 @@ impl App {
                 self.row_offset = cursor_visual + 1 - data_rows;
             }
         }
-        // 列方向：col_offset 与冻结列都在「可见列序列」空间里
+        // 列方向：col_offset 与冻结列都在「可见列序列」空间里。
+        // 必须按**列宽**（字符）判断一屏能放几列：真实表列宽 2~45 字符，按列数算
+        // （viewport_cols - frozen_cols ≈ 98 列）会让宽表永远不右滚 —— 光标移到 H 列时
+        // 画面仍停在 A..F，用户报「看不到最后两列」。
         let frozen_cols = self.effective_frozen_cols();
         let cursor_visual_col = self.visual_col_of(self.cursor.col).unwrap_or(0);
+        let limit = self.col_scroll_limit();
+        // 只夹上限（打开时可能带着文件存档的偏移），不强行抬高：
+        // col_offset < frozen_cols 由渲染/命中侧的 max(frozen) 兼容成「没滚动」
+        self.col_offset = self.col_offset.min(limit);
         if cursor_visual_col < self.col_offset {
             self.col_offset = cursor_visual_col.max(frozen_cols);
         }
-        let data_cols = self.data_viewport_cols_for(self.viewport_cols);
-        if cursor_visual_col >= frozen_cols && cursor_visual_col >= self.col_offset + data_cols {
-            self.col_offset = cursor_visual_col + 1 - data_cols;
+        if cursor_visual_col >= frozen_cols {
+            let widths = crate::tui::view::column_widths(&self.workbook.sheets[self.sheet_index]);
+            let width_at = |visual: usize| -> u16 {
+                let data_col = self.data_col_at(visual).unwrap_or(visual);
+                widths.get(data_col).copied().unwrap_or(4)
+            };
+            let available = self.viewport_cols.saturating_sub(GRID_CHROME_WIDTH) as u16;
+            // 冻结列先占位，再把光标列往左尽量多吃几列（必须保证光标列露出来）
+            let mut used: u16 = (0..frozen_cols).map(width_at).sum();
+            used = used.saturating_add(width_at(cursor_visual_col));
+            let mut offset = cursor_visual_col;
+            while offset > frozen_cols && used.saturating_add(width_at(offset - 1)) <= available {
+                used = used.saturating_add(width_at(offset - 1));
+                offset -= 1;
+            }
+            self.col_offset = offset.max(frozen_cols).min(limit);
         }
     }
 
@@ -1128,11 +1199,13 @@ impl App {
     fn clamp_cursor_to_current_sheet(&mut self) {
         if let Some(sheet) = self.workbook.sheet(self.sheet_index) {
             self.cursor.row = self.cursor.row.min(sheet.rows.max(1) - 1);
-            self.cursor.col = self.cursor.col.min(sheet.cols.max(1) - 1);
+            // 列方向夹到「数据右边界 + 10 列」：Excel 那种 16384 列空区不该能走进去
+            self.cursor.col = self.cursor.col.min(self.col_scroll_limit());
         }
     }
 
     fn apply_sheet_view(&mut self) {
+        self.recompute_data_extent();
         let sheet = &self.workbook.sheets[self.sheet_index];
         self.cursor = sheet.active_cell.unwrap_or(CellAddress { row: 0, col: 0 });
         let top_left = sheet.top_left_cell;

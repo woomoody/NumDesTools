@@ -1020,7 +1020,9 @@ fn move_cursor(app: &mut App, row_delta: isize, col_delta: isize) -> Result<(), 
         .cursor
         .col
         .saturating_add_signed(col_delta)
-        .min(cols - 1);
+        .min(cols - 1)
+        // 右移也受「数据右边界 + 10 列」限制（Excel 的 16384 列空区不该能走进去）
+        .min(app.col_scroll_limit());
     app.cursor = CellAddress { row, col };
     app.set_viewport(app.viewport_rows, app.viewport_cols);
     Ok(())
