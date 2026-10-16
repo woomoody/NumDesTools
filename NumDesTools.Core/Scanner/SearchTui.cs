@@ -15,7 +15,7 @@ namespace NumDesTools.Scanner;
 /// 工作流：
 ///   1. 加载 excel_index_*.json（自动发现 Documents\NumDesTools 下的索引文件）
 ///   2. 用户实时输入关键词 → 动态过滤命中项
-///   3. 上下键选择结果，o 打开文件，Tab 切换前缀/包含模式，Esc 退出
+///   3. 上下键选择结果，o 打开文件（默认在 lazyxlsx 里定位到命中单元格；NDT_XLSX_VIEWER=excel 回退 Excel），Tab 切换前缀/包含模式，Esc 退出
 /// </summary>
 internal static class SearchTui
 {
@@ -262,6 +262,16 @@ internal static class SearchTui
 
     // ── 打开文件 ──────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// 构造 lazyxlsx 的打开命令（纯函数，便于单测）。
+    /// 用新 WT 标签：Scanner 自己占着当前控制台，原地起 TUI 会「画得出来但按键进不去」。
+    /// </summary>
+    internal static string BuildLazyxlsxArguments(string absPath, string sheet, string cellAddr)
+    {
+        var title = $"lazyxlsx - {Path.GetFileName(absPath)}";
+        return $"new-tab --title \"{title}\" cmd /c lazyxlsx \"{absPath}\" --goto \"{sheet}!{cellAddr}\"";
+    }
+
     private static string OpenFile(ExcelSearchIndex idx, SearchResult r)
     {
         var root = idx.ExcelsRoot;
@@ -274,6 +284,33 @@ internal static class SearchTui
             return $"[red]文件不存在：[/]{Markup.Escape(absPath)}";
 
         var cellAddr = $"{ColToLetter(r.Col)}{r.Row}";
+        var viewer = (Environment.GetEnvironmentVariable("NDT_XLSX_VIEWER") ?? string.Empty)
+            .Trim()
+            .ToLowerInvariant();
+
+        // 默认走 lazyxlsx：直接定位到命中的工作表+单元格（NDT_XLSX_VIEWER=excel 可回到 Excel）
+        if (viewer is "" or "lazyxlsx" or "default")
+        {
+            try
+            {
+                Process.Start(
+                    new ProcessStartInfo("wt.exe", BuildLazyxlsxArguments(absPath, r.Sheet, cellAddr))
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    }
+                );
+                return $"[green]已在 lazyxlsx 打开[/] {Markup.Escape(Path.GetFileName(absPath))}  "
+                    + $"Sheet:[cyan]{Markup.Escape(r.Sheet)}[/]  "
+                    + $"[yellow]{cellAddr}[/]  "
+                    + $"值:[yellow]{Markup.Escape(r.Value)}[/]";
+            }
+            catch (Exception ex)
+            {
+                return $"[red]lazyxlsx 启动失败：[/]{Markup.Escape(ex.Message)}"
+                    + "（可设 NDT_XLSX_VIEWER=excel 临时回退到 Excel）";
+            }
+        }
 
         try
         {

@@ -66,12 +66,16 @@ pub(super) fn draw(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
         let input = match app.stage {
             Stage::AuthorFilter => format!("作者筛选（实时 git log）: {}█", app.author_filter),
             Stage::Search => format!("搜索 message: {}█", app.search),
-            Stage::CommitList | Stage::Quit => app.error.clone().unwrap_or_else(|| {
-                app.first_compare_sha
-                    .as_ref()
-                    .map(|sha| format!("已选中 {sha}，请移动到另一个 commit 按 c 比对"))
-                    .unwrap_or_default()
-            }),
+            Stage::CommitList | Stage::Quit => app
+                .error
+                .clone()
+                .or_else(|| app.notice.clone())
+                .unwrap_or_else(|| {
+                    app.first_compare_sha
+                        .as_ref()
+                        .map(|sha| format!("已选中 {sha}，请移动到另一个 commit 按 c 比对"))
+                        .unwrap_or_default()
+                }),
         };
         frame.render_widget(
             Paragraph::new(input).style(match app.stage {
@@ -86,7 +90,7 @@ pub(super) fn draw(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
         );
         frame.render_widget(
             Paragraph::new(
-                "↑↓ 移动 · Enter 与工作区比对 · c 比对两个提交 · a 作者筛选 · / 搜索 · q 退出",
+                "↑↓ 移动 · Enter 与工作区比对 · o 用 lazyxlsx 打开该版本 · c 比对两个提交 · a 作者筛选 · / 搜索 · q 退出",
             )
             .style(Style::default().fg(Color::DarkGray)),
             areas[3],

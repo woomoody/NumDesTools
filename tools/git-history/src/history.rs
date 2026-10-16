@@ -7,6 +7,7 @@ mod view;
 use std::{
     io::{self, stdout},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 use crossterm::event::{
@@ -38,7 +39,12 @@ enum CompareAction {
 enum DiffAction {
     None,
     Workspace(String),
-    Commits { first: String, second: String },
+    Commits {
+        first: String,
+        second: String,
+    },
+    /// 用 lazyxlsx 打开选中提交里的这一版文件（T4.1 文件历史 → 版本感知）
+    ViewVersion(String),
 }
 
 struct App {
@@ -53,6 +59,7 @@ struct App {
     table_state: TableState,
     table_area: Rect,
     error: Option<String>,
+    notice: Option<String>,
     first_compare_sha: Option<String>,
     loading_more: bool,
 }
@@ -78,6 +85,7 @@ pub fn run(file: &Path) -> io::Result<()> {
         table_state: TableState::default().with_selected(Some(0)),
         table_area: Rect::default(),
         error: None,
+        notice: None,
         first_compare_sha: None,
         loading_more: false,
     };
@@ -121,6 +129,7 @@ fn run_loop(terminal: &mut Tui, guard: &mut TerminalGuard, app: &mut App) -> io:
 
 fn handle_key(app: &mut App, key: KeyEvent) -> io::Result<DiffAction> {
     app.error = None;
+    app.notice = None;
     match app.stage {
         Stage::CommitList => match key.code {
             KeyCode::Up => move_selection(app, false),
@@ -151,6 +160,12 @@ fn handle_key(app: &mut App, key: KeyEvent) -> io::Result<DiffAction> {
                             return Ok(DiffAction::Commits { first, second });
                         }
                     }
+                }
+            }
+            KeyCode::Char('o') => {
+                // 用 lazyxlsx 打开该提交里的这一版（表格才有意义）
+                if let Some(commit) = selected_commit(app) {
+                    return Ok(DiffAction::ViewVersion(commit.sha.clone()));
                 }
             }
             KeyCode::Char('a') => app.stage = Stage::AuthorFilter,
@@ -313,6 +328,22 @@ fn show_diff(
             clear_loading();
             r
         }
+        DiffAction::ViewVersion(sha) => {
+            // 不 suspend：只起一个独立 WT 标签，不进本 TUI 的控制台
+            return match open_version(app, &sha) {
+                Ok(()) => {
+                    app.notice = Some(format!(
+                        "已用 lazyxlsx 打开 {} @{sha}（新标签页）",
+                        app.display_file
+                    ));
+                    Ok(())
+                }
+                Err(error) => {
+                    app.error = Some(error.to_string());
+                    Ok(())
+                }
+            };
+        }
     };
     guard.resume(terminal)?;
     if let Err(error) = result {
@@ -339,9 +370,178 @@ fn is_ctrl_c(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
 }
 
+/// 表格扩展名（只有这些才值得用 lazyxlsx 开历史版本）
+fn is_table(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "xlsx" | "xlsm" | "xls"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// 去掉 Windows `canonicalize()` 产生的 verbatim 前缀（`\\?\C:\…` / `\\?\UNC\…`）。
+/// 交给 git / lazyxlsx / cmd 之前先转回普通路径：显示更干净，也少一层 cmd 转义风险。
+fn plain_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => rest.to_string(),
+        None => text,
+    }
+}
+
+/// 构造「用 lazyxlsx 打开该提交里的这一版」的命令（纯函数，便于单测）。
+///
+/// 走新 Windows Terminal 标签：本 TUI 占着当前控制台，原地起 lazyxlsx 会
+/// 「画得出来但按键进不去」（与 lazygit 侧同因）。
+fn version_view_argv(abs_path: &Path, sha: &str) -> Vec<String> {
+    let file_name = abs_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("workbook");
+    vec![
+        "wt.exe".to_string(),
+        "new-tab".to_string(),
+        "--title".to_string(),
+        format!("lazyxlsx - {file_name}@{sha}"),
+        "cmd".to_string(),
+        "/c".to_string(),
+        "lazyxlsx".to_string(),
+        plain_path(abs_path),
+        format!("@{sha}"),
+    ]
+}
+
+/// 测试用开关：设 GIT_HISTORY_DRYRUN=1 时不真的开标签页，只把命令追加进日志文件
+/// （自动化可验证「按键 → 选中提交 → 命令」整条链路，又不会弹窗抢前台）。
+fn dry_run_enabled() -> bool {
+    std::env::var("GIT_HISTORY_DRYRUN")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// 用 lazyxlsx 打开选中提交里的这一版文件（T4.1）。
+fn open_version(app: &App, sha: &str) -> io::Result<()> {
+    let abs_path = app.repo_root.join(&app.file);
+    if !is_table(&abs_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "「o」只对表格文件（.xlsx/.xlsm/.xls）生效：{}",
+                app.display_file
+            ),
+        ));
+    }
+    let argv = version_view_argv(&abs_path, sha);
+    if dry_run_enabled() {
+        use std::io::Write;
+        let log = std::env::temp_dir().join("git-history-open.log");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)?;
+        writeln!(file, "{}", argv.join(" "))?;
+        return Ok(());
+    }
+    Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{update_compare_selection, CompareAction};
+    use super::{is_table, plain_path, update_compare_selection, version_view_argv, CompareAction};
+    use std::path::Path;
+
+    #[test]
+    fn plain_path_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            plain_path(Path::new(r"\\?\C:\M1Work\Public\Excels\Tables\Item.xlsx")),
+            r"C:\M1Work\Public\Excels\Tables\Item.xlsx"
+        );
+        assert_eq!(
+            plain_path(Path::new(r"\\?\UNC\server\share\a.xlsx")),
+            r"\\server\share\a.xlsx"
+        );
+        assert_eq!(
+            plain_path(Path::new(r"C:\already\plain.xlsx")),
+            r"C:\already\plain.xlsx"
+        );
+    }
+
+    #[test]
+    fn version_view_argv_has_no_verbatim_prefix() {
+        let argv = version_view_argv(
+            Path::new(r"\\?\C:\M1Work\Public\Excels\Tables\Item.xlsx"),
+            "b70a4e2",
+        );
+
+        assert!(
+            !argv.iter().any(|a| a.contains(r"\\?\")),
+            "verbatim 前缀应被剥掉（cmd/lazyxlsx 都不喜欢它）: {argv:?}"
+        );
+        assert!(argv
+            .iter()
+            .any(|a| a == r"C:\M1Work\Public\Excels\Tables\Item.xlsx"));
+    }
+
+    #[test]
+    fn version_view_argv_opens_lazyxlsx_at_that_commit() {
+        let argv = version_view_argv(
+            Path::new(r"C:\M1Work\Public\Excels\Tables\Item.xlsx"),
+            "b70a4e2",
+        );
+
+        assert_eq!(argv[0], "wt.exe");
+        assert_eq!(argv[1], "new-tab");
+        assert!(argv.contains(&"lazyxlsx".to_string()), "{argv:?}");
+        assert!(
+            argv.iter().any(|a| a.ends_with("Item.xlsx")),
+            "应带上工作区里的文件路径（lazyxlsx 用它定位仓库）: {argv:?}"
+        );
+        assert_eq!(
+            argv.last().unwrap(),
+            "@b70a4e2",
+            "版本以 @<sha> 传给 lazyxlsx"
+        );
+        assert!(
+            argv.iter().any(|a| a.contains("Item.xlsx@b70a4e2")),
+            "标题带版本: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn version_view_argv_uses_new_tab_not_in_place() {
+        // 原地起 TUI 会跟本 TUI 抢控制台：必须新标签
+        let argv = version_view_argv(Path::new(r"C:\t\a.xlsx"), "abc1234");
+        assert!(argv.contains(&"new-tab".to_string()));
+        assert!(!argv.contains(&"--workdir".to_string()));
+    }
+
+    #[test]
+    fn is_table_accepts_excel_extensions_only() {
+        assert!(is_table(Path::new(r"C:\a\b.XLSX")));
+        assert!(is_table(Path::new(r"C:\a\b.xlsm")));
+        assert!(is_table(Path::new(r"C:\a\b.xls")));
+        assert!(!is_table(Path::new(r"C:\a\b.txt")));
+        assert!(!is_table(Path::new(r"C:\a\b.rs")));
+        assert!(!is_table(Path::new(r"C:\a\noext")));
+    }
 
     #[test]
     fn selects_first_commit_when_compare_is_empty() {
