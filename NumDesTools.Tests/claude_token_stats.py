@@ -315,14 +315,20 @@ def _collect_opencode(frozen_str):
 
 
 def _collect_workbuddy(frozen_str):
-    """WorkBuddy LiteLLM usage only; uses the same usage/cost tuple as other sources."""
+    """WorkBuddy LiteLLM usage only; uses the same usage/cost tuple as other sources.
+
+    2026-10-16：**不再用白名单丢弃模型**。以前这里读 tools/lazymodel 下那份不刷新的目录
+    （停在 2026-10-14、24 个模型）当白名单，不在表里的模型直接 `continue`，导致
+    step-5-preview / hy3 / hy4-preview / auto 等新模型被静默丢掉
+    （实测全历史丢 1,197,128,077 / 5,925,051,463 = 20.2%；最近 6 天丢 26%）。
+    现在：目录只用来「标注」哪些模型不在网关清单里，一律照常计入，价格走 _model_price 的
+    fallback，模型名原样进 model_daily（事后补价即可）。
+    """
     records = []
     base = os.path.expanduser('~/.workbuddy/projects')
     if not os.path.isdir(base): return records
-    catalog_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools', 'lazymodel', 'litellm_model_catalog.json'))
-    try:
-        with open(catalog_path, 'r', encoding='utf-8') as f: known = set(json.load(f).get('models', []))
-    except Exception: known = set()
+    known = {str(m).lower() for m in _LITELLM_MODELS} if _LITELLM_MODELS else set()
+    outside_catalog = {}
     for dp, _, files in os.walk(base):
         for name in files:
             if not name.endswith('.jsonl'): continue
@@ -334,7 +340,9 @@ def _collect_workbuddy(frozen_str):
                         except Exception: continue
                         pd = obj.get('providerData') or {}
                         model = pd.get('model') or obj.get('model') or ''
-                        if not model or (known and model not in known): continue
+                        if not model: continue
+                        if known and model.lower() not in known:
+                            outside_catalog[model] = outside_catalog.get(model, 0) + 1
                         msg = obj.get('message') if isinstance(obj.get('message'), dict) else {}
                         u = obj.get('usage') or msg.get('usage') or pd.get('rawUsage') or pd.get('usage')
                         if not isinstance(u, dict): continue
@@ -351,6 +359,9 @@ def _collect_workbuddy(frozen_str):
                         cwd = obj.get('cwd') or obj.get('sessionCwd') or os.path.basename(dp)
                         records.append((date_str, model, inp, out, cr, cw, f'[workbuddy]{cwd}'))
             except Exception as e: print(f'  [warn] workbuddy {fp}: {e}')
+    if outside_catalog:
+        top = ', '.join(f'{m}×{n}' for m, n in sorted(outside_catalog.items(), key=lambda kv: -kv[1])[:8])
+        print(f'  [workbuddy] 不在网关目录的模型（已按 fallback 价计入，可事后补价）: {top}')
     return records
 
 def _collect_dsh(frozen_str):
