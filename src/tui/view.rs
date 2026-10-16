@@ -212,7 +212,10 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         constraints.push(Constraint::Length(width));
     }
 
-    let mut header = vec![Cell::from("#")];
+    // 行号列左边角：横向滚出过列时给个左箭头线索（表头会从冻结列直接跳到中间列，
+    // 不提示就像「少列」）；这块格子只放 "#"，有富余宽度，不挤列标。
+    let row_header_label = if col_scroll > frozen_cols { "#<-" } else { "#" };
+    let mut header = vec![Cell::from(row_header_label)];
     for i in 0..visible_cols {
         let actual_col = data_col_for(i);
         let style = if app.spotlight_enabled && app.cursor.col == actual_col {
@@ -511,6 +514,15 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
         String::new()
     };
     let mut spans = vec![Span::styled(app.view_badge(), Style::default())];
+    if let Some(note) = app.col_scroll_note() {
+        // 横向滚动同样没有别的视觉线索：不提示就像「少列」
+        spans.push(Span::styled(
+            format!("{note} "),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if let Some(note) = app.hidden_cols_note() {
         // 列隐藏是「看不见的状态」：常驻黄色提示，否则用户会以为表少了列
         spans.push(Span::styled(

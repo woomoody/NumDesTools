@@ -519,6 +519,36 @@ impl App {
     }
 
     /// 状态栏常显的视图态标记（排序/筛选激活时非空）。
+    /// 横向滚动的常驻提示（冻结列右侧还有被滚出屏幕的列时给出）。
+    ///
+    /// 冻结列钉在左边、滚动区从 `col_offset` 开始：横滚之后表头会从冻结列直接跳到
+    /// 中间某一列（真实案例：文件存了活动单元格 E63437，打开即滚到 E → 表头看着是
+    /// `A B E F`，用户以为「少列」）。这里把被滚出去的列名列出来。
+    pub fn col_scroll_note(&self) -> Option<String> {
+        let frozen = self.effective_frozen_cols();
+        if self.col_offset <= frozen {
+            return None;
+        }
+        let scrolled: Vec<String> = (frozen..self.col_offset)
+            .filter_map(|visual| self.data_col_at(visual))
+            .map(column_label)
+            .collect();
+        if scrolled.is_empty() {
+            return None;
+        }
+        if scrolled.len() <= 4 {
+            Some(format!(
+                "⚠ 视图右移：{} 列在左侧（Home 回左端）",
+                scrolled.join(",")
+            ))
+        } else {
+            Some(format!(
+                "⚠ 视图右移：已滚过 {} 列（Home 回左端）",
+                scrolled.len()
+            ))
+        }
+    }
+
     /// 隐藏列的常驻提示（没有隐藏列时返回 None）。
     ///
     /// 列隐藏是纯视图态，按 `h` 之后如果不给常驻提示，用户会以为「表少了几列」——

@@ -174,3 +174,50 @@ fn reordered_columns_show_up_in_the_view_badge() {
     let screen = render_compact(&app);
     assert!(screen.contains("列序已调整"), "徽标要渲染出来\n{screen}");
 }
+
+#[test]
+fn horizontal_scroll_is_announced_so_columns_dont_look_missing() {
+    // 真实场景：文件存档活动单元格在 E（FindTargetTemplateData.xlsx 的 G/E63437），
+    // 打开即横滚到该列 → 表头看着是 A B E F，用户以为「少列」。
+    let mut app = app_of(8);
+    app.frozen_cols = 2;
+    app.col_offset = 4;
+    assert_eq!(
+        app.col_scroll_note().as_deref(),
+        Some("⚠ 视图右移：C,D 列在左侧（Home 回左端）")
+    );
+
+    let screen = render_compact(&app);
+    assert!(
+        screen.contains("视图右移") && screen.contains("C,D列在左侧"),
+        "横滚必须在状态行讲清楚哪几列被滚出去了\n{screen}"
+    );
+    assert!(screen.contains("Home回左端"), "要告诉怎么回左端\n{screen}");
+    assert!(
+        screen.contains("#<-"),
+        "表头左角要有左箭头线索（只有横滚时出现）\n{screen}"
+    );
+}
+
+#[test]
+fn no_scroll_note_or_marker_when_view_starts_at_the_frozen_columns() {
+    let mut app = app_of(8);
+    app.frozen_cols = 2;
+    app.col_offset = 2; // 正好从冻结列之后开始 = 没滚
+    assert_eq!(app.col_scroll_note(), None);
+    let screen = render_compact(&app);
+    assert!(!screen.contains("视图右移"), "没滚就不该提示\n{screen}");
+    assert!(!screen.contains("#<-"), "没滚就不该有左箭头\n{screen}");
+}
+
+#[test]
+fn scrolling_past_many_columns_falls_back_to_a_count() {
+    let mut app = app_of(12);
+    app.frozen_cols = 1;
+    app.col_offset = 9;
+    assert_eq!(
+        app.col_scroll_note().as_deref(),
+        Some("⚠ 视图右移：已滚过 8 列（Home 回左端）"),
+        "滚过的列太多时退回计数"
+    );
+}
