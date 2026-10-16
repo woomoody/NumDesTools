@@ -410,9 +410,28 @@ impl App {
     }
 
     /// 懒加载：把后台读到的行追加到指定 sheet。
+    ///
+    /// **baseline 必须同步补**：baseline 代表「文件里的原始内容」，编辑时的
+    /// 「Before/Current」对比和改动判定都读它。只补 workbook 会导致懒加载表
+    /// （大表）编辑时看不到改动前后——真机反馈的问题。
     pub fn apply_loaded_rows(&mut self, sheet_index: usize, rows: Vec<Vec<String>>) {
+        let loaded_before = self
+            .workbook
+            .sheet(sheet_index)
+            .map_or(0, crate::model::SheetModel::loaded_rows);
         if let Some(sheet) = self.workbook.sheet_mut(sheet_index) {
-            sheet.push_rows(rows);
+            sheet.push_rows(rows.clone());
+        }
+        if let Some(sheet) = self.baseline.sheet_mut(sheet_index) {
+            // 只补「baseline 落后于 workbook」的部分：另存/重载后 baseline 已经
+            // 包含部分新行时，避免重复追加造成行错位
+            let baseline_loaded = sheet.loaded_rows();
+            let skip = baseline_loaded
+                .saturating_sub(loaded_before)
+                .min(rows.len());
+            if skip < rows.len() {
+                sheet.push_rows(rows[skip..].to_vec());
+            }
         }
     }
 

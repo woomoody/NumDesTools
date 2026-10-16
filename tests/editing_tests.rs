@@ -74,6 +74,72 @@ fn type_into(app: &mut App, clipboard: &mut TestClipboard, cursor: CellAddress, 
 }
 
 #[test]
+fn lazy_loaded_rows_show_before_value_when_editing() {
+    // 真机反馈：大表（懒加载）里编辑单元格看不到「更改前后」。
+    // 根因：loader 只把行补进 workbook，没补进 baseline，edit_comparison 取不到原值。
+    let lazy = SheetModel {
+        name: String::from("#配置工具表"),
+        rows: 65_000, // dimension 报的总行数，实际一行都没加载
+        cols: 3,
+        cells: Vec::new(),
+        active_cell: None,
+        top_left_cell: None,
+    };
+    let mut app = app_of(lazy);
+    app.apply_loaded_rows(
+        0,
+        vec![
+            vec![String::from("#"), String::from("id"), String::from("备注")],
+            vec![String::new(), String::from("1001"), String::from("原备注")],
+        ],
+    );
+
+    let cell = CellAddress { row: 1, col: 2 };
+    app.cursor = cell;
+    let mut clipboard = TestClipboard::default();
+    apply_action_with_clipboard(&mut app, AppAction::BeginEdit, &mut clipboard).expect("begin");
+    app.edit_buffer = String::from("新备注");
+
+    assert_eq!(
+        app.edit_comparison(),
+        Some(("原备注", "新备注")),
+        "懒加载表也必须能显示改动前后（Before/Current）"
+    );
+    assert!(
+        app.edit_status_line().contains("原备注"),
+        "状态行应含原值: {}",
+        app.edit_status_line()
+    );
+}
+
+#[test]
+fn lazy_loaded_rows_do_not_count_as_changes() {
+    // 同一根因的另一面：baseline 缺行会让「编辑成原值」被误判成改动
+    let lazy = SheetModel {
+        name: String::from("Sheet1"),
+        rows: 1000,
+        cols: 2,
+        cells: Vec::new(),
+        active_cell: None,
+        top_left_cell: None,
+    };
+    let mut app = app_of(lazy);
+    app.apply_loaded_rows(0, vec![vec![String::from("a"), String::from("1001")]]);
+
+    let cell = CellAddress { row: 0, col: 1 };
+    app.cursor = cell;
+    let mut clipboard = TestClipboard::default();
+    // 编辑后写回同一个值：不应产生任何 change（CommitEdit 内部会刷新改动记录）
+    type_into(&mut app, &mut clipboard, cell, "1001");
+
+    assert!(
+        app.changes.is_empty(),
+        "值没变就不该记改动，实际: {:?}",
+        app.changes
+    );
+}
+
+#[test]
 fn type_hint_reads_type_row() {
     let app = app_of(typed_table());
     assert_eq!(app.column_type_hint(1), Some(ValueType::Int));

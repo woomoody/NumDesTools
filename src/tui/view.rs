@@ -3,7 +3,7 @@ use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs};
 use ratatui::Frame;
 
 use unicode_width::UnicodeWidthStr;
@@ -527,7 +527,19 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(help, area);
 }
 
+/// 模态弹窗的背景遮罩：先把整屏擦干净再刷暗，然后才叠弹窗。
+/// 否则表格会从弹窗四周「透出来」——用户反馈「退出确认框没遮挡后面的表格」。
+/// 注意：单个 `Block` 只改样式不清字符，必须先用 `Clear` 把字符擦掉。
+fn mask_backdrop(frame: &mut Frame<'_>, area: Rect) {
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(Color::Black)),
+        area,
+    );
+}
+
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
+    mask_backdrop(frame, area);
     let popup = centered_rect(72, 48, area);
     let text = vec![
         Line::from("lazyxlsx help"),
@@ -567,6 +579,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
+    mask_backdrop(frame, area);
     let popup = centered_rect(72, 40, area);
     let text = vec![
         Line::from(Span::styled(
@@ -585,6 +598,7 @@ fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_open_path_overlay(frame: &mut Frame<'_>, area: Rect, current_path: &str) {
+    mask_backdrop(frame, area);
     let popup = centered_rect(76, 22, area);
     let text = vec![
         Line::from("Input workbook path"),
@@ -636,6 +650,7 @@ fn draw_sheet_picker_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn draw_address_overlay(frame: &mut Frame<'_>, area: Rect, address: &str) {
+    mask_backdrop(frame, area);
     let popup = centered_rect(54, 18, area);
     let text = vec![
         Line::from("Jump to cell address"),
@@ -649,6 +664,7 @@ fn draw_address_overlay(frame: &mut Frame<'_>, area: Rect, address: &str) {
 }
 
 fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
+    mask_backdrop(frame, area);
     let popup = centered_rect(64, 24, area);
     let text = vec![
         Line::from(Span::styled(
