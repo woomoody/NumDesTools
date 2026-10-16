@@ -38,7 +38,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
         draw_help_overlay(frame, frame.size());
     }
     if app.mode == Mode::QuitConfirm {
-        draw_quit_overlay(frame, frame.size());
+        draw_quit_overlay(frame, frame.size(), app);
     }
     if app.mode == Mode::OpenPath {
         draw_open_path_overlay(frame, frame.size(), &app.open_path_buffer);
@@ -61,7 +61,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
         geometry.picker_selected = picker.selected;
     }
     if app.mode == Mode::OpenConfirm {
-        draw_open_confirm_overlay(frame, frame.size());
+        draw_open_confirm_overlay(frame, frame.size(), app);
     }
     if app.mode == Mode::Sheets {
         draw_sheet_picker_overlay(frame, frame.size(), app);
@@ -656,23 +656,41 @@ fn render_help_column(frame: &mut Frame<'_>, lines: Vec<Line<'static>>, rect: Re
     );
 }
 
-fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect) {
+fn draw_quit_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     mask_backdrop(frame, area);
     let popup = centered_rect(72, 40, area);
-    let text = vec![
-        Line::from(Span::styled(
-            "有未保存的改动",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from("s: 时间戳另存并退出（原文件不动）"),
-        Line::from("S: 原地覆盖并退出"),
-        Line::from("y: 放弃并退出"),
-        Line::from("n: 返回"),
-    ];
+    let text = confirm_dialog_lines(Mode::QuitConfirm, app, "有未保存的改动");
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("退出确认"))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
+}
+
+/// 确认弹窗的正文：标题 + 选项列表（高亮 `▸`）+ 操作提示。
+/// 选项来自 `app::confirm_options`，与键盘的 ↑↓/Enter 共用同一份表。
+fn confirm_dialog_lines<'a>(mode: Mode, app: &App, title: &'a str) -> Vec<Line<'a>> {
+    let mut lines = vec![Line::from(Span::styled(
+        title,
+        Style::default().add_modifier(Modifier::BOLD),
+    ))];
+    for (index, (_, label)) in crate::app::confirm_options(mode).iter().enumerate() {
+        let selected = index == app.confirm_selected;
+        let marker = if selected { "▸ " } else { "  " };
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
+    }
+    lines.push(Line::from(Span::styled(
+        "↑/↓ 或 j/k 选择 · Enter 确认 · Esc 取消（字母键同样可用）",
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines
 }
 
 fn draw_open_path_overlay(frame: &mut Frame<'_>, area: Rect, current_path: &str) {
@@ -741,18 +759,10 @@ fn draw_address_overlay(frame: &mut Frame<'_>, area: Rect, address: &str) {
     frame.render_widget(block, popup);
 }
 
-fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect) {
+fn draw_open_confirm_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     mask_backdrop(frame, area);
-    let popup = centered_rect(64, 24, area);
-    let text = vec![
-        Line::from(Span::styled(
-            "有未保存的改动",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from("s: 时间戳另存并打开（原文件不动）"),
-        Line::from("y: 放弃改动并打开"),
-        Line::from("n: 返回"),
-    ];
+    let popup = centered_rect(72, 32, area);
+    let text = confirm_dialog_lines(Mode::OpenConfirm, app, "有未保存的改动");
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("打开确认"))
         .style(Style::default().fg(Color::White).bg(Color::Black));

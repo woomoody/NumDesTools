@@ -43,6 +43,59 @@ pub enum Mode {
     Health,
 }
 
+/// 确认弹窗里的一个选项。选项表与渲染、键盘共用同一份，避免「画的和按的不一致」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmChoice {
+    /// s：时间戳另存并退出（非破坏）
+    QuitSaveAs,
+    /// S：原地覆盖并退出
+    QuitOverwrite,
+    /// y：放弃改动并退出
+    QuitDiscard,
+    /// s：时间戳另存并打开
+    OpenSaveAs,
+    /// y：放弃改动并打开
+    OpenDiscard,
+    /// n / Esc：返回
+    Cancel,
+}
+
+/// 弹窗选项表：`(选项, 显示文案)`。（渲染顺序 = ↑↓ 选择顺序）
+pub fn confirm_options(mode: Mode) -> &'static [(ConfirmChoice, &'static str)] {
+    match mode {
+        Mode::QuitConfirm => &[
+            (
+                ConfirmChoice::QuitSaveAs,
+                "s   时间戳另存并退出（原文件不动）",
+            ),
+            (ConfirmChoice::QuitOverwrite, "S   原地覆盖并退出"),
+            (ConfirmChoice::QuitDiscard, "y   放弃并退出"),
+            (ConfirmChoice::Cancel, "n   返回（不退出）"),
+        ],
+        Mode::OpenConfirm => &[
+            (
+                ConfirmChoice::OpenSaveAs,
+                "s   时间戳另存并打开（原文件不动）",
+            ),
+            (ConfirmChoice::OpenDiscard, "y   放弃改动并打开"),
+            (ConfirmChoice::Cancel, "n   返回（取消打开）"),
+        ],
+        _ => &[],
+    }
+}
+
+/// 把选项翻译成对应的动作（键盘 Enter 与字母键走同一条路）。
+pub fn confirm_action(choice: ConfirmChoice) -> AppAction {
+    match choice {
+        ConfirmChoice::QuitSaveAs => AppAction::ConfirmQuitSave,
+        ConfirmChoice::QuitOverwrite => AppAction::ConfirmQuitSaveInPlace,
+        ConfirmChoice::QuitDiscard => AppAction::ConfirmQuit(true),
+        ConfirmChoice::OpenSaveAs => AppAction::ConfirmOpenSave,
+        ConfirmChoice::OpenDiscard => AppAction::ConfirmOpen(true),
+        ConfirmChoice::Cancel => AppAction::ConfirmQuit(false),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     Move {
@@ -127,6 +180,12 @@ pub enum AppAction {
     ConfirmQuitSave,
     /// 确认框里选择「原地覆盖并退出」（T4.6）
     ConfirmQuitSaveInPlace,
+    /// 确认框：上/下移动高亮（+1 下移、-1 上移，循环）
+    ConfirmMove {
+        delta: isize,
+    },
+    /// 确认框：确认当前高亮项（Enter）
+    ConfirmActivate,
     /// T3.6 表体检
     RunHealthCheck,
     HealthMove(isize),
@@ -261,6 +320,8 @@ pub struct App {
     pub open_picker_query: String,
     pub open_picker_selected: usize,
     pub open_requested: Option<PathBuf>,
+    /// 确认弹窗当前高亮的选项下标（↑/↓ 移动，Enter 确认）
+    pub confirm_selected: usize,
     pub open_confirm_path: Option<PathBuf>,
     pub open_after_save: Option<PathBuf>,
     pub spotlight_enabled: bool,
@@ -359,6 +420,7 @@ impl App {
             open_picker_query: String::new(),
             open_picker_selected: 0,
             open_requested: None,
+            confirm_selected: 0,
             open_confirm_path: None,
             open_after_save: None,
             spotlight_enabled: true,

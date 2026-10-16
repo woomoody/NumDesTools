@@ -339,6 +339,29 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.save_in_place = false;
             app.quit_after_save = true;
         }
+        AppAction::ConfirmMove { delta }
+            if app.mode == Mode::QuitConfirm || app.mode == Mode::OpenConfirm =>
+        {
+            let count = crate::app::confirm_options(app.mode).len();
+            if count > 0 {
+                let current = app.confirm_selected.min(count - 1) as isize;
+                app.confirm_selected = (current + delta).rem_euclid(count as isize) as usize;
+            }
+        }
+        AppAction::ConfirmActivate
+            if app.mode == Mode::QuitConfirm || app.mode == Mode::OpenConfirm =>
+        {
+            if let Some((choice, _)) = crate::app::confirm_options(app.mode)
+                .get(app.confirm_selected)
+                .copied()
+            {
+                return apply_action_with_clipboard(
+                    app,
+                    crate::app::confirm_action(choice),
+                    clipboard,
+                );
+            }
+        }
         AppAction::ConfirmQuitSaveInPlace if app.mode == Mode::QuitConfirm => {
             app.save_requested = true;
             app.save_in_place = true;
@@ -1199,7 +1222,10 @@ fn request_open_path(app: &mut App, open_path: PathBuf) {
     if app.dirty {
         app.mode = Mode::OpenConfirm;
         app.open_confirm_path = Some(open_path);
-        app.status = String::from("有未保存改动：s 另存并打开 / y 放弃并打开 / n 取消");
+        app.confirm_selected = 0;
+        app.status = String::from(
+            "有未保存改动：↑/↓ 选择 · Enter 确认（s 另存并打开 / y 放弃并打开 / n 取消）",
+        );
         return;
     }
     app.mode = Mode::Normal;
@@ -1264,7 +1290,9 @@ fn confirm_open_save(app: &mut App) {
 fn request_quit(app: &mut App) {
     if app.dirty {
         app.mode = Mode::QuitConfirm;
-        app.status = String::from("有未保存改动：s 另存并退出 / y 放弃 / n 取消");
+        app.confirm_selected = 0;
+        app.status =
+            String::from("有未保存改动：↑/↓ 选择 · Enter 确认（s 另存并退出 / y 放弃 / n 取消）");
         return;
     }
     app.quit_requested = true;

@@ -181,6 +181,10 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             _ => None,
         },
         Mode::QuitConfirm => match key.code {
+            // 方向键 + Enter（与 lazygit 一致的可用性）；字母键继续可用
+            KeyCode::Up | KeyCode::Char('k') => Some(AppAction::ConfirmMove { delta: -1 }),
+            KeyCode::Down | KeyCode::Char('j') => Some(AppAction::ConfirmMove { delta: 1 }),
+            KeyCode::Enter => Some(AppAction::ConfirmActivate),
             KeyCode::Char('y') => Some(AppAction::ConfirmQuit(true)),
             KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmQuit(false)),
             KeyCode::Char('s') => Some(AppAction::ConfirmQuitSave),
@@ -242,6 +246,9 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             _ => None,
         },
         Mode::OpenConfirm => match key.code {
+            KeyCode::Up | KeyCode::Char('k') => Some(AppAction::ConfirmMove { delta: -1 }),
+            KeyCode::Down | KeyCode::Char('j') => Some(AppAction::ConfirmMove { delta: 1 }),
+            KeyCode::Enter => Some(AppAction::ConfirmActivate),
             KeyCode::Char('y') => Some(AppAction::ConfirmOpen(true)),
             KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmOpen(false)),
             KeyCode::Char('s') => Some(AppAction::ConfirmOpenSave),
