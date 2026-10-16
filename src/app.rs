@@ -519,6 +519,27 @@ impl App {
     }
 
     /// 状态栏常显的视图态标记（排序/筛选激活时非空）。
+    /// 隐藏列的常驻提示（没有隐藏列时返回 None）。
+    ///
+    /// 列隐藏是纯视图态，按 `h` 之后如果不给常驻提示，用户会以为「表少了几列」——
+    /// 这里把隐藏的列名直接写进状态行，配合 `U` 一键恢复。
+    pub fn hidden_cols_note(&self) -> Option<String> {
+        let hidden = &self.view.hidden_cols;
+        if hidden.is_empty() {
+            return None;
+        }
+        if hidden.len() <= 4 {
+            let names = hidden
+                .iter()
+                .map(|col| column_label(*col))
+                .collect::<Vec<_>>()
+                .join(",");
+            Some(format!("⚠ 已隐藏 {names} 列（U 恢复）"))
+        } else {
+            Some(format!("⚠ 已隐藏 {} 列（U 恢复）", hidden.len()))
+        }
+    }
+
     pub fn view_badge(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some((col, direction)) = self.view.sort {
@@ -537,6 +558,9 @@ impl App {
                 "搜索 /{}/ {} 命中",
                 self.search_query, self.search_hit_count
             ));
+        }
+        if !self.view.col_order.is_empty() {
+            parts.push(String::from("列序已调整"));
         }
         if parts.is_empty() {
             String::new()

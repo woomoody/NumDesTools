@@ -35,10 +35,12 @@ pub struct GridGeometry {
 impl GridGeometry {
     /// 可视列序号 -> 实际数据列（考虑列隐藏/重排）。
     pub fn col_at(&self, visual: usize) -> usize {
+        // 与渲染同一套映射：偏移不得小于冻结列数（否则命中与画面错位）
+        let scroll = self.col_offset.max(self.frozen_cols);
         let seq = if visual < self.frozen_cols {
             visual
         } else {
-            self.col_offset + visual - self.frozen_cols
+            scroll + visual - self.frozen_cols
         };
         self.col_ids.get(seq).copied().unwrap_or(seq)
     }

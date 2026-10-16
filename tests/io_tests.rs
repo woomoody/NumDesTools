@@ -230,6 +230,10 @@ fn relative_path_resolution_in_rels() {
 }
 
 #[test]
+// 真实 Item.xlsx 是 77426×85：debug 构建下全量 load+save 要吃掉数 GB 内存与数分钟 CPU，
+// 曾把整台机器拖到未响应 —— 默认不跑（本工程 `cargo test` 是门禁，不能变成卡机器的东西）。
+// 需要时手动跑：`cargo test --release --test io_tests -- --ignored real_item_fixture_optional_smoke`
+#[ignore = "重型真实文件 smoke（debug 下会吃满内存/CPU，需手动跑）"]
 fn real_item_fixture_optional_smoke() {
     let item = Path::new(r"C:\M1Work\public\Excels\Tables\Item.xlsx");
     if !item.exists() {

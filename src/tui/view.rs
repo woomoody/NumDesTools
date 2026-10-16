@@ -189,13 +189,17 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
     let visible_rows = area.height.saturating_sub(3).max(1) as usize;
     let frozen_rows = app.effective_frozen_rows_for(visible_rows);
     let frozen_cols = app.effective_frozen_cols_for(visible_cols);
+    // 冻结行列钉在序列开头：存档的 topLeftCell 可能落在冻结区内（offset < frozen），
+    // 直接用会把冻结区最后一列/行渲染两遍 —— 这里夹紧到 >= frozen。
+    let col_scroll = app.col_offset.max(frozen_cols);
+    let row_scroll = app.row_offset.max(frozen_rows);
 
     // 可视列序号 -> 数据列（含冻结列与滚动偏移）
     let data_col_for = |visual: usize| -> usize {
         let seq = if visual < frozen_cols {
             visual
         } else {
-            app.col_offset + visual - frozen_cols
+            col_scroll + visual - frozen_cols
         };
         app.data_col_at(seq).unwrap_or(seq)
     };
@@ -228,7 +232,7 @@ fn draw_grid(frame: &mut Frame<'_>, area: Rect, app: &App) -> GridGeometry {
         let (actual_row, in_view) = if visual_row < frozen_rows {
             (visual_row, true)
         } else {
-            let visual = app.row_offset + visual_row - frozen_rows;
+            let visual = row_scroll + visual_row - frozen_rows;
             (app.data_row_at(visual), visual < app.visible_row_count())
         };
         if !in_view {
@@ -506,8 +510,19 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         String::new()
     };
-    let status = Paragraph::new(format!("{}{}{}", app.view_badge(), app.status, edit));
-    frame.render_widget(status, area);
+    let mut spans = vec![Span::styled(app.view_badge(), Style::default())];
+    if let Some(note) = app.hidden_cols_note() {
+        // 列隐藏是「看不见的状态」：常驻黄色提示，否则用户会以为表少了列
+        spans.push(Span::styled(
+            format!("{note} "),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::styled(app.status.clone(), Style::default()));
+    spans.push(Span::styled(edit, Style::default()));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
