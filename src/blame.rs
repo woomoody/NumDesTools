@@ -65,7 +65,7 @@ pub struct BlameEntry {
 }
 
 /// 追溯结果。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlameReport {
     pub sheet: String,
     /// A1 形式，如 `C5`
@@ -308,6 +308,62 @@ fn git_log(
 
 fn short_sha(sha: &str) -> String {
     sha.get(..8).unwrap_or(sha).to_string()
+}
+
+/// 后台追溯线程送回的更新。
+#[derive(Debug, Clone)]
+pub enum BlameUpdate {
+    Done(Result<BlameReport, String>),
+}
+
+/// 后台追溯任务：git 历史 + 逐版本流式读可能要几秒，放到 UI 线程外，
+/// 由 TUI 主循环每帧 `poll()`（与 `loader::SheetLoader` 同一套模式）。
+pub struct BlameJob {
+    rx: std::sync::mpsc::Receiver<BlameUpdate>,
+    done: bool,
+}
+
+impl BlameJob {
+    pub fn spawn(
+        path: PathBuf,
+        sheet: String,
+        row: usize,
+        col: usize,
+        key_col: Option<usize>,
+        depth: usize,
+        cache_dir: Option<PathBuf>,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = blame(
+                &path,
+                &sheet,
+                row,
+                col,
+                key_col,
+                depth,
+                cache_dir.as_deref(),
+            )
+            .map_err(|err| err.to_string());
+            let _ = tx.send(BlameUpdate::Done(result));
+        });
+        Self { rx, done: false }
+    }
+
+    /// 非阻塞取结果（只有一个更新）。
+    pub fn poll(&mut self) -> Option<BlameUpdate> {
+        match self.rx.try_recv() {
+            Ok(update) => {
+                self.done = true;
+                Some(update)
+            }
+            Err(_) => None,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
 }
 
 #[cfg(test)]

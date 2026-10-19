@@ -196,6 +196,11 @@ pub const GROUPS: &[Group] = &[
                 what: "表体检：空表头/重名表头/空行/空列",
                 hot: None,
             },
+            Binding {
+                keys: "B",
+                what: "谁的锅：追溯当前格的 git 值变化链（Enter 打开那一版）",
+                hot: None,
+            },
         ],
     },
     Group {

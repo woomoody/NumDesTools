@@ -6,7 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lazyxlsx::app::{App, BlameState, Mode};
 use lazyxlsx::blame::{blame, BlameError};
+use lazyxlsx::model::{CellAddress, SheetModel, WorkbookModel};
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -277,4 +281,261 @@ fn added_row_reports_none_before() {
     );
     assert_eq!(report.changes[0].after.as_deref(), Some("新行"));
     assert_eq!(report.changes[0].subject, "加了一行");
+}
+
+// ---------------- 「谁的锅」面板（TUI，B 键） ----------------
+
+/// 用 fixture 的真文件路径 + 内存模型造一个 App（模型内容与 xlsx 对齐）。
+fn panel_app(f: &Fixture) -> App {
+    let sheet = SheetModel {
+        name: String::from("Sheet1"),
+        rows: 4,
+        cols: 3,
+        cells: vec![
+            vec![String::from("#"), String::new(), String::new()],
+            vec![
+                String::from("id"),
+                String::from("#备注"),
+                String::from("name"),
+            ],
+            vec![
+                String::from("1001"),
+                String::from("备注A"),
+                String::from("旧"),
+            ],
+            vec![
+                String::from("1002"),
+                String::from("备注B"),
+                String::from("x"),
+            ],
+        ],
+        active_cell: None,
+        top_left_cell: None,
+    };
+    let mut app = App::new_with_settings(
+        WorkbookModel {
+            sheets: vec![sheet],
+            active_sheet_index: 0,
+        },
+        None,
+    )
+    .expect("app");
+    app.set_viewport(20, 6);
+    app.set_workbook_path(&f.book);
+    app
+}
+
+fn render(app: &App) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(120, 26)).expect("terminal");
+    terminal
+        .draw(|frame| {
+            lazyxlsx::tui::draw(frame, app);
+        })
+        .expect("draw");
+    let buffer = terminal.backend().buffer().clone();
+    let mut screen = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            let index = (y * buffer.area.width + x) as usize;
+            screen.push_str(
+                buffer
+                    .content
+                    .get(index)
+                    .map(|cell| cell.symbol())
+                    .unwrap_or(" "),
+            );
+        }
+        screen.push('\n');
+    }
+    screen
+}
+
+/// 渲染结果去掉所有空白再比：CJK 每字一格且带空格，直接 contains 会失配。
+fn compact(screen: &str) -> String {
+    screen.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn commit_change(f: &Fixture, name: &str, message: &str) {
+    write_book(&f.book, &book_xml(name, None));
+    git(f._dir.path(), &["add", "."]);
+    git(f._dir.path(), &["commit", "-q", "-m", message]);
+}
+
+#[test]
+fn panel_starts_loading_then_shows_report() {
+    let f = Fixture::new();
+    commit_change(&f, "新", "改名字");
+
+    let mut app = panel_app(&f);
+    app.cursor = CellAddress { row: 2, col: 2 }; // C3
+    app.start_blame().expect("应能打开面板");
+    assert_eq!(app.mode, Mode::Blame);
+    assert!(
+        matches!(
+            app.blame_panel.as_ref().map(|panel| &panel.state),
+            Some(BlameState::Loading)
+        ),
+        "面板应先进入 Loading"
+    );
+    assert!(
+        app.take_blame_request().is_some(),
+        "应把后台请求交给 TUI 层"
+    );
+    assert!(app.status.contains("正在追溯"));
+
+    // 后台结果回填（测试直接注入，不开线程）
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
+    app.apply_blame(Ok(report));
+    assert!(matches!(
+        app.blame_panel.as_ref().map(|panel| &panel.state),
+        Some(BlameState::Ready(_))
+    ));
+    assert_eq!(app.blame_len(), 1);
+    assert_eq!(
+        app.blame_selected().map(|e| e.subject.as_str()),
+        Some("改名字")
+    );
+    assert!(app.status.contains("1 条变更"));
+    app.blame_move(5); // 只有一条，夹住
+    assert_eq!(app.blame_panel.as_ref().unwrap().selected, 0);
+
+    app.close_blame();
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.blame_panel.is_none());
+}
+
+#[test]
+fn panel_rejects_header_rows() {
+    let f = Fixture::new();
+    let mut app = panel_app(&f);
+    app.cursor = CellAddress { row: 0, col: 0 };
+    let err = app.start_blame().expect_err("表头行应被拒");
+    assert!(err.contains("第 3 行起"), "提示要说清从第几行起：{err}");
+    assert!(app.blame_panel.is_none());
+    assert_eq!(app.mode, Mode::Normal);
+
+    // 第 2 行（字段名行）同样拒绝
+    app.cursor = CellAddress { row: 1, col: 2 };
+    assert!(app.start_blame().is_err());
+}
+
+#[test]
+fn panel_shows_failure_for_hash_column() {
+    let f = Fixture::new();
+    let mut app = panel_app(&f);
+    app.cursor = CellAddress { row: 2, col: 1 }; // B3：B 列字段名是 #备注
+    app.start_blame().expect("面板应打开（列规则校验在追溯里）");
+    let err = blame(&f.book, "Sheet1", 3, 2, None, 50, Some(&f.cache))
+        .expect_err("# 列应被拒")
+        .to_string();
+    app.apply_blame(Err(err));
+    assert!(app.status.contains("追溯失败"), "{}", app.status);
+    match app.blame_panel.as_ref().map(|panel| &panel.state) {
+        Some(BlameState::Failed(message)) => assert!(message.contains("字段名"), "{message}"),
+        other => panic!("应是 Failed，实际 {other:?}"),
+    }
+    // 失败面板渲染出原因，而不是空白
+    let screen = compact(&render(&app));
+    assert!(screen.contains("追溯失败"), "面板应显示失败原因");
+}
+
+#[test]
+fn panel_enter_opens_the_selected_version() {
+    let f = Fixture::new();
+    commit_change(&f, "新", "改名字");
+    // 让 resolve() 也把 blob 落到临时缓存，别写用户真实目录
+    std::env::set_var("LAZYXLSX_GIT_CACHE", f.cache.as_os_str());
+
+    let mut app = panel_app(&f);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    app.start_blame().expect("start");
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
+    let sha = report.changes[0].sha.clone();
+    app.apply_blame(Ok(report));
+
+    app.blame_open_selected().expect("Enter 应打开那一版");
+    assert_eq!(app.mode, Mode::Normal, "打开后应关面板回到普通模式");
+    let requested = app.take_open_request().expect("应请求打开版本副本");
+    assert!(
+        requested.exists(),
+        "版本副本应已落盘：{}",
+        requested.display()
+    );
+    // 缓存副本按 git_version 的命名规则带 7 位短 sha
+    assert!(
+        requested_file_name(&requested).contains(&sha[..7]),
+        "副本名应带版本号：{}",
+        requested.display()
+    );
+    // git_origin 指回原文件 → 在版本视图上继续 B 还能追溯
+    let origin = app.git_origin().expect("应记下原文件");
+    assert_eq!(
+        origin.file_name().and_then(|n| n.to_str()),
+        Some("Table.xlsx"),
+        "原文件应是 Table.xlsx"
+    );
+    assert!(origin.exists());
+
+    // 工作区未提交那条没有版本可打开
+    app.start_blame().expect("再开一次");
+    apply_worktree_entry(&mut app, &f);
+    let err = app
+        .blame_open_selected()
+        .expect_err("worktree 条目不该能打开");
+    assert!(err.contains("还没提交"), "{err}");
+}
+
+/// 直接注入一条「工作区未提交」的结果，省得再造一次真改动。
+fn apply_worktree_entry(app: &mut App, f: &Fixture) {
+    let mut report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
+    report.changes.insert(
+        0,
+        lazyxlsx::blame::BlameEntry {
+            sha: String::from("worktree"),
+            short: String::from("worktree"),
+            author: String::new(),
+            date: String::from("（未提交）"),
+            subject: String::from("工作区改动"),
+            before: Some(String::from("新")),
+            after: Some(String::from("还没提交")),
+        },
+    );
+    app.apply_blame(Ok(report));
+}
+
+fn requested_file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn panel_renders_change_lines_like_lazygit() {
+    let f = Fixture::new();
+    commit_change(&f, "新", "改名字");
+    let mut app = panel_app(&f);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    app.start_blame().expect("start");
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
+    app.apply_blame(Ok(report));
+
+    let screen = compact(&render(&app));
+    assert!(screen.contains("谁的锅"), "标题要有：{screen}");
+    assert!(screen.contains("C3"), "标题要带地址");
+    assert!(screen.contains("name"), "要显示列名");
+    assert!(screen.contains("id=1001"), "要显示行键：{screen}");
+    assert!(screen.contains("旧→新"), "要显示旧值→新值：{screen}");
+    assert!(screen.contains("tester"), "要显示作者");
+    assert!(screen.contains("改名字"), "要显示提交标题");
+    assert!(screen.contains("Enter:打开这一版"), "要有操作提示");
+    // 遮罩：弹窗外不应再看到表格内容（第 4 行数据 1002/x）
+    let mut outside = 0;
+    for line in screen.split('\n') {
+        let has_grid = line.contains("1002") && line.contains("备注B");
+        if has_grid {
+            outside += 1;
+        }
+    }
+    assert_eq!(outside, 0, "模态弹窗必须遮住背景表格");
 }

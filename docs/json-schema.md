@@ -56,7 +56,7 @@
 错误 `code` 取值：`invalid_args` · `not_found` · `invalid_workbook` · `sheet_not_found` · `read_failed` · `git_error` · `internal`。
 ## 命令
 
-命令行：`lazyxlsx --json <inspect|read|check|blame> <file.xlsx[@版本]> [选项]`
+命令行：`lazyxlsx --json <inspect|read|check|blame> <file.xlsx> [@版本] [选项]`
 
 | 选项 | 适用 | 说明 |
 |---|---|---|
@@ -139,6 +139,7 @@
   所以 `--depth 1` 也能判断最新那次改动（参照版本本身不出现在 `changes` 里）
 - `changes` 按**新 → 旧**排列；每条归因给**引入该值的那个提交**；工作区里还没提交的改动记为 `sha: "worktree"`
 - `truncated: true` 表示窗口被 `--depth` 截断、还有更早的历史没扫
+- `blame` 不接受 `@版本`（它本身就遍历 git 历史）：给了只会打印一行提示，仍按当前工作区文件追溯
 
 ```json
 {
@@ -176,6 +177,6 @@ lazyxlsx --json inspect Item.xlsx
 lazyxlsx --json read ActivityClientData.xlsx --range A1:D10
 lazyxlsx --json read Item.xlsx --sheet Sheet1 --skip 100 --limit 20
 lazyxlsx --json check "LTE【设计】表.xlsx" --sheet "LTE【设计】"
-lazyxlsx --json read Item.xlsx@HEAD~1 --limit 5      # 看历史版本
+lazyxlsx --json read Item.xlsx @HEAD~1 --limit 5     # 看历史版本（@版本 是独立参数，不能写成 Item.xlsx@HEAD~1）
 lazyxlsx --json blame "FindTargetTemplateData.xlsx" --sheet Sheet1 --cell H30 --depth 50   # 谁的锅（H=findTargets 数据列）
 ```

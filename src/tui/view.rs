@@ -1,4 +1,4 @@
-use crate::app::{App, Mode};
+use crate::app::{column_label, App, BlameState, Mode};
 use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -69,11 +69,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
     if app.mode == Mode::Health {
         draw_health_overlay(frame, frame.size(), app);
     }
+    if app.mode == Mode::Blame {
+        draw_blame_overlay(frame, frame.size(), app);
+    }
     geometry
 }
 
 /// 表体检结果面板（T3.6）：j/k 选择、Enter 跳转、y 复制、Esc 关闭。
 fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    mask_backdrop(frame, area);
     let lines = app.health_lines();
     let window = lines
         .len()
@@ -122,6 +126,107 @@ fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(block, popup);
 }
 
+/// 「谁的锅」面板：j/k 选择、Enter 打开那一版、Esc 关闭。
+fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let Some(panel) = app.blame_panel.as_ref() else {
+        return;
+    };
+    mask_backdrop(frame, area);
+    let cell_text = format!("{}{}", column_label(panel.cell.col), panel.cell.row + 1);
+    let mut text: Vec<Line<'_>> = Vec::new();
+    match &panel.state {
+        BlameState::Loading => {
+            text.push(Line::from("正在追溯 git 历史…"));
+            text.push(Line::from("（逐版本读取，大表可能要几秒）"));
+        }
+        BlameState::Failed(message) => {
+            text.push(
+                Line::from(format!("追溯失败：{message}"))
+                    .style(Style::default().fg(Color::LightRed)),
+            );
+        }
+        BlameState::Ready(report) => {
+            text.push(Line::from(format!(
+                "列 {}（{}） · 行键 {} = {} · 当前值 {}",
+                column_label(panel.cell.col),
+                report.column_name,
+                report.key_column,
+                report.row_key,
+                report
+                    .current
+                    .as_deref()
+                    .map(|value| if value.is_empty() { "(空)" } else { value })
+                    .unwrap_or("(空)")
+            )));
+            text.push(Line::from(String::new()));
+            if report.changes.is_empty() {
+                text.push(Line::from("这一段历史里这格没有被改过"));
+            }
+            let list_height = area.height.saturating_sub(9) as usize;
+            let window = report.changes.len().min(list_height.max(1)).max(1);
+            let start = panel.selected.saturating_sub(window.saturating_sub(1));
+            for (offset, entry) in report.changes.iter().skip(start).take(window).enumerate() {
+                let index = start + offset;
+                let marker = if index == panel.selected {
+                    "▸ "
+                } else {
+                    "  "
+                };
+                let before = entry.before.as_deref().unwrap_or("(还没有这行)");
+                let after = entry.after.as_deref().unwrap_or("(删掉了)");
+                let worktree = if entry.sha == "worktree" {
+                    "（未提交）"
+                } else {
+                    ""
+                };
+                let line = format!(
+                    "{marker}{} {} {}{} | {} → {}",
+                    entry.short, entry.date, entry.author, worktree, before, after
+                );
+                let style = if index == panel.selected {
+                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                } else if entry.sha == "worktree" {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                text.push(Line::from(line).style(style));
+                let subject = format!(
+                    "      {}{}",
+                    if entry.sha == "worktree" {
+                        ""
+                    } else {
+                        "提交："
+                    },
+                    entry.subject
+                );
+                text.push(Line::from(subject).style(Style::default().fg(Color::Gray)));
+            }
+            text.push(Line::from(String::new()));
+            text.push(
+                Line::from(format!(
+                    "扫过 {} 个提交{}",
+                    report.commits_scanned,
+                    if report.truncated {
+                        "（更早的历史未扫：提交数超出扫描深度）"
+                    } else {
+                        ""
+                    }
+                ))
+                .style(Style::default().fg(Color::Gray)),
+            );
+        }
+    }
+    text.push(Line::from(String::new()));
+    text.push(Line::from("Enter: 打开这一版 | j/k: 选择 | Esc: 关闭"));
+    let title = format!("谁的锅 {cell_text} · {}", panel.sheet_name);
+    let popup = centered_rect(92, 74, area);
+    let block = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .style(Style::default().fg(Color::White).bg(Color::Black));
+    frame.render_widget(block, popup);
+}
+
 /// 模式标签（中文，标题栏显示）
 fn mode_label(mode: Mode) -> &'static str {
     match mode {
@@ -138,6 +243,7 @@ fn mode_label(mode: Mode) -> &'static str {
         Mode::OpenPicker => "选择工作簿",
         Mode::OpenConfirm => "打开确认",
         Mode::Health => "表体检",
+        Mode::Blame => "谁的锅",
     }
 }
 
@@ -573,6 +679,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Mode::Sheets => String::from("↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消"),
         Mode::Health => String::from("j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭"),
+        Mode::Blame => String::from("j/k 选择 | Enter 打开这一版 | Esc 关闭"),
         Mode::Help => String::from("Esc 或 ? 关闭帮助"),
         Mode::QuitConfirm => String::from("s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消"),
         Mode::OpenPath => String::from("输入路径 | Enter 打开 | Esc 取消"),

@@ -205,6 +205,18 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             app.close_health();
         }
         AppAction::HealthClose if app.mode == Mode::Health => app.close_health(),
+        AppAction::StartBlame if app.mode == Mode::Normal => {
+            if let Err(message) = app.start_blame() {
+                app.status = message;
+            }
+        }
+        AppAction::BlameMove(delta) if app.mode == Mode::Blame => app.blame_move(delta),
+        AppAction::BlameClose if app.mode == Mode::Blame => app.close_blame(),
+        AppAction::BlameOpenVersion if app.mode == Mode::Blame => {
+            if let Err(message) = app.blame_open_selected() {
+                app.status = message;
+            }
+        }
         AppAction::MoveColumn { delta } if app.mode == Mode::Normal => {
             match app.move_current_column(delta) {
                 Ok(message) => app.status = message,

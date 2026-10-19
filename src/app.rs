@@ -41,6 +41,7 @@ pub enum Mode {
     OpenPicker,
     OpenConfirm,
     Health,
+    Blame,
 }
 
 /// 确认弹窗里的一个选项。选项表与渲染、键盘共用同一份，避免「画的和按的不一致」。
@@ -96,8 +97,45 @@ pub fn confirm_action(choice: ConfirmChoice) -> AppAction {
     }
 }
 
+/// 「谁的锅」面板状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlameState {
+    /// 后台线程正在追溯
+    Loading,
+    /// 追溯完成
+    Ready(Box<crate::blame::BlameReport>),
+    /// 追溯失败（不在 git 仓、行键为空、列名带 # 等）
+    Failed(String),
+}
+
+/// 「谁的锅」面板（模态，`B` 打开）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlamePanel {
+    pub sheet_name: String,
+    pub cell: CellAddress,
+    /// 目标列名（第 2 行字段名；加载完成后由追溯结果回填）
+    pub column_name: String,
+    pub state: BlameState,
+    /// 当前高亮的变更条目下标
+    pub selected: usize,
+}
+
+/// 交给 TUI 层去后台线程执行的追溯请求（App 不自己开线程，便于测试注入）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameRequest {
+    pub path: PathBuf,
+    pub sheet: String,
+    pub row: usize,
+    pub col: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
+    /// 「谁的锅」：追溯光标所在格的值变化链
+    StartBlame,
+    BlameMove(isize),
+    BlameClose,
+    BlameOpenVersion,
     Move {
         row_delta: isize,
         col_delta: isize,
@@ -356,6 +394,10 @@ pub struct App {
     pub health_selected: usize,
     /// 延迟执行的 `--find`（懒加载表要等行加载完才能搜，T4.2）
     pub pending_find: Option<String>,
+    /// 「谁的锅」面板（B）
+    pub blame_panel: Option<BlamePanel>,
+    /// 待 TUI 层起后台线程的追溯请求
+    pub blame_request: Option<BlameRequest>,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -447,6 +489,8 @@ impl App {
             health_report: None,
             health_selected: 0,
             pending_find: None,
+            blame_panel: None,
+            blame_request: None,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -1391,6 +1435,160 @@ impl App {
 
     pub fn close_health(&mut self) {
         self.mode = Mode::Normal;
+    }
+
+    // ---- 「谁的锅」（B）：某格的 git 值变化链 ----
+
+    /// 打开「谁的锅」面板：校验当前格，把面板置为 Loading，并把后台请求交给 TUI 层。
+    /// 返回 Err 时调用方把消息写进状态栏（不打开面板）。
+    pub fn start_blame(&mut self) -> Result<(), String> {
+        if self.temp_sheet_index == Some(self.sheet_index) {
+            return Err(String::from("临时表是派生结果，不能追溯来源"));
+        }
+        let row = self.cursor.row + 1;
+        let col = self.cursor.col + 1;
+        if row < crate::blame::ROW_DATA_START {
+            return Err(format!(
+                "「谁的锅」从第 {} 行起才有意义（第 1–{} 行是表头/字段名）",
+                crate::blame::ROW_DATA_START,
+                crate::blame::ROW_FIELD_NAMES
+            ));
+        }
+        let Some(sheet) = self.workbook.sheet(self.sheet_index) else {
+            return Err(String::from("当前工作表不存在"));
+        };
+        let sheet_name = sheet.name.clone();
+        // 第 2 行的字段名（懒加载时可能还没落到模型里，取不到就留空，真值由追溯结果回填）
+        let column_name = sheet
+            .get(CellAddress {
+                row: crate::blame::ROW_FIELD_NAMES - 1,
+                col: self.cursor.col,
+            })
+            .unwrap_or_default()
+            .to_string();
+        let some_path = self
+            .git_origin()
+            .or_else(|| self.workbook_path())
+            .map(std::path::Path::to_path_buf);
+        let Some(path) = some_path else {
+            return Err(String::from("这个工作簿没有磁盘路径，无法追溯 git 历史"));
+        };
+        self.blame_panel = Some(BlamePanel {
+            sheet_name: sheet_name.clone(),
+            cell: self.cursor,
+            column_name,
+            state: BlameState::Loading,
+            selected: 0,
+        });
+        self.blame_request = Some(BlameRequest {
+            path,
+            sheet: sheet_name,
+            row,
+            col,
+        });
+        self.mode = Mode::Blame;
+        self.status = String::from("正在追溯 git 历史…（大表可能要几秒，Esc 可关掉）");
+        Ok(())
+    }
+
+    /// TUI 层取走后台请求（取走后自行 spawn 线程）。
+    pub fn take_blame_request(&mut self) -> Option<BlameRequest> {
+        self.blame_request.take()
+    }
+
+    /// 后台追溯完成：回填面板与状态栏。
+    pub fn apply_blame(&mut self, result: Result<crate::blame::BlameReport, String>) {
+        let Some(panel) = self.blame_panel.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(report) => {
+                let count = report.changes.len();
+                panel.column_name = report.column_name.clone();
+                panel.selected = 0;
+                self.status = if count == 0 {
+                    format!(
+                        "「谁的锅」：扫了 {} 个提交，这格没有被改过{}",
+                        report.commits_scanned,
+                        if report.truncated {
+                            "（更早的历史未扫）"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    format!("「谁的锅」：{} 条变更", count)
+                };
+                panel.state = BlameState::Ready(Box::new(report));
+            }
+            Err(message) => {
+                self.status = format!("追溯失败：{message}");
+                panel.state = BlameState::Failed(message);
+            }
+        }
+    }
+
+    /// 面板里可选的变更条数。
+    pub fn blame_len(&self) -> usize {
+        match self.blame_panel.as_ref().map(|panel| &panel.state) {
+            Some(BlameState::Ready(report)) => report.changes.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn blame_move(&mut self, delta: isize) {
+        let len = self.blame_len() as isize;
+        if len == 0 {
+            return;
+        }
+        if let Some(panel) = self.blame_panel.as_mut() {
+            panel.selected = (panel.selected as isize + delta).clamp(0, len - 1) as usize;
+        }
+    }
+
+    pub fn blame_selected(&self) -> Option<&crate::blame::BlameEntry> {
+        match self.blame_panel.as_ref().map(|panel| &panel.state) {
+            Some(BlameState::Ready(report)) => report.changes.get(
+                self.blame_panel
+                    .as_ref()
+                    .map(|panel| panel.selected)
+                    .unwrap_or(0),
+            ),
+            _ => None,
+        }
+    }
+
+    pub fn close_blame(&mut self) {
+        self.mode = Mode::Normal;
+        self.blame_panel = None;
+        self.blame_request = None;
+    }
+
+    /// 面板里 Enter：把选中的那一版解析成缓存副本，交给既有的打开流程。
+    pub fn blame_open_selected(&mut self) -> Result<(), String> {
+        let Some(entry) = self.blame_selected().cloned() else {
+            return Err(String::from("没有可打开的版本"));
+        };
+        if entry.sha == "worktree" {
+            return Err(String::from("这是工作区还没提交的改动，没有对应版本可打开"));
+        }
+        let some_origin = self
+            .git_origin()
+            .or_else(|| self.workbook_path())
+            .map(std::path::Path::to_path_buf);
+        let Some(origin) = some_origin else {
+            return Err(String::from("这个工作簿没有磁盘路径，无法解析历史版本"));
+        };
+        match crate::git_version::resolve(&origin, &entry.short) {
+            Ok(version) => {
+                self.set_git_origin(&version.repo_root.join(&version.relative_path));
+                self.status = version.describe();
+                self.open_requested = Some(version.temp_path);
+                self.close_blame();
+                Ok(())
+            }
+            Err(err) => Err(format!("{err}")),
+        }
     }
 
     /// 延迟的 `--find`：懒加载表要等行加载完再搜（TUI 主循环在加载完成后调用）。

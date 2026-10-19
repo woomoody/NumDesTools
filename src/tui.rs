@@ -11,6 +11,7 @@ pub fn handle_event<C: Clipboard>(
     }
     Ok(())
 }
+use crate::blame::{BlameJob, BlameUpdate};
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::file_picker::scan_xlsx_files;
 use crate::input::{map_event, GridGeometry};
@@ -77,6 +78,8 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
 
     // 懒加载：后台线程按批送入行数据；Esc 可取消。
     let mut loader: Option<SheetLoader> = None;
+    // 「谁的锅」追溯（git 历史遍历，放到 UI 线程外）
+    let mut blame_job: Option<BlameJob> = None;
     let mut autostart_suppressed: Option<usize> = None;
     let started = std::time::Instant::now();
     let mut traced_first_draw = false;
@@ -86,6 +89,7 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
         app.tick();
         let first_rows_before = app.sheet_loaded_rows(app.sheet_index).unwrap_or(0);
         pump_loader(&mut loader, app);
+        pump_blame(&mut blame_job, app);
 
         let mut grid = None;
         terminal.draw(|frame| {
@@ -266,6 +270,34 @@ fn pump_loader(loader: &mut Option<SheetLoader>, app: &mut App) {
         .map(|sheet| sheet.name.clone())
         .unwrap_or_default();
     app.status = format!("正在加载 {name}：{loaded}/{total} 行 — Esc 取消");
+}
+
+/// 「谁的锅」：有请求就起后台线程；后台完成就回填面板。
+fn pump_blame(job: &mut Option<BlameJob>, app: &mut App) {
+    if let Some(request) = app.take_blame_request() {
+        *job = Some(BlameJob::spawn(
+            request.path,
+            request.sheet,
+            request.row,
+            request.col,
+            None,
+            crate::blame::DEFAULT_DEPTH,
+            None,
+        ));
+        return;
+    }
+    // 面板关掉后不再等结果
+    if app.blame_panel.is_none() && !matches!(app.mode, Mode::Blame) {
+        *job = None;
+        return;
+    }
+    let Some(active) = job.as_mut() else {
+        return;
+    };
+    if let Some(BlameUpdate::Done(result)) = active.poll() {
+        app.apply_blame(result);
+        *job = None;
+    }
 }
 
 /// 当前 sheet 尚未加载完时启动后台流式加载。

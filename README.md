@@ -90,7 +90,8 @@ $env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
   - `inspect`：表清单 + 活动表的表头检测（带置信度），只读表头区，大表亚秒级
   - `read`：`--range A1:D20`（优先）或 `--skip/--limit`（默认 50 行）、`--sheet <名或1基序号>`；给**原始值** + 真实行号 + 稀疏 `display_overrides`（numFmt 显示差异）+ `truncated`
   - `check`：与 TUI `Shift+C` 同一套规则；有 findings → 退出码 1；`notices` 放提示（如未检测到明确表头，不影响退出码）
-  - 支持 `@版本`：`lazyxlsx --json read Item.xlsx@HEAD~1 --limit 5`
+  - 支持 `@版本`（**独立参数**）：`lazyxlsx --json read Item.xlsx @HEAD~1 --limit 5`；写成 `Item.xlsx@HEAD~1` 会当成文件名报 `not_found`
+  - `blame`：「谁的锅」，按行键追溯某格的值变化链（`--sheet S --cell H5 [--key-col N] [--depth N]`；`changes` 新→旧，工作区未提交记 `sha=worktree`；不接受 `@版本`）
 - **Git 历史版本查看**（`lazyxlsx <book.xlsx> @HEAD` / `@HEAD~2` / `@<提交号>`；TUI 内 `:git <版本>`）
   - 不 checkout、不动工作区：把该提交里的 xlsx 取到 `%LOCALAPPDATA%\lazyxlsx\git\<原名>@<短提交号>.xlsx` 再照常打开（排序/筛选/搜索/表体检等只读能力全可用）
   - 打开时状态栏标明版本；**保存只写到临时副本，不影响原文件**；`:git` 可连续往前翻历史
@@ -108,6 +109,12 @@ $env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
   - 结果进浮层面板：`j/k` 选择 · **`Enter` 跳到该位置**（行被筛选隐藏时会清筛选）· `y` 复制报告文本 · `Esc` 关闭；没问题时不开面板，只在状态栏汇报
   - 单次最多 200 条并标记截断；只读，不改数据
   - 无头用法：`lazyxlsx --check <book.xlsx>`（逐表打印摘要与问题清单）
+- **谁的锅**（`B`；无头 `lazyxlsx --json blame <book> --sheet S --cell H5 [--key-col N] [--depth N]`）
+  - 这格的值是谁改的、什么时候、从什么改成什么——用 git 历史反推（移植 NumDesTools 的归属追溯 Phase 1）
+  - 规则：第 2 行是字段名行、第 3 行起才是数据；列名不能为空或以 `#` 开头（`#` 备注列直接拒）；**行按「行键」跨历史跟踪**（第 2 行第一个非 `#` 字段的取值），所以中间插行/删行也能对上
+  - 面板：`j/k` 选择 · **`Enter` 打开那一版**（取缓存副本再看当时的样子，原文件不动）· `Esc` 关闭；每条显示 `短提交 日期 作者 旧值 → 新值` + 提交标题；**工作区还没提交的改动**单独一条（黄色，标「未提交」）
+  - 性能：只流式读目标表、命中行键即停；每个提交的 xlsx 缓存在 `%LOCALAPPDATA%\lazyxlsx\git`（`LAZYXLSX_GIT_CACHE` 可覆盖）；`--depth`（默认 100）限制扫描深度，面板会标「更早的历史未扫」
+  - `blame` 不接受 `@版本`（它本身就遍历历史）
 - **列隐藏 / 重排**（视图态，不改数据、不写回）：`h` 隐藏当前列、`U` 取消全部隐藏、`<`/`>` 把当前列左移/右移一位；命令 `:hide` / `:show` / `:colmove <列> <偏移>`
   - 渲染、行内左右移动、鼠标点击、`Ctrl+E` 导出**全部遵循同一映射**（隐藏列不出现在帧里，也不出现在导出文件里）
   - 冻结列按「可见序列的前 N 列」计算；切表会复位列状态

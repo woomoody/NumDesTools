@@ -278,9 +278,13 @@ fn run_json(args: &[String]) -> Result<i32, MainError> {
             return Ok(2);
         }
     };
+    // blame 本身就遍历 git 历史，指到某个版本的缓存副本反而找不到仓库：显式提示并忽略。
+    if command == "blame" && spec.is_some() {
+        eprintln!("blame 不使用 @版本（它本身就遍历 git 历史），已按当前工作区文件追溯");
+    }
     let path = match spec.as_deref() {
-        Some(spec) => resolve_git_version(&path, spec)?,
-        None => path,
+        Some(spec) if command != "blame" => resolve_git_version(&path, spec)?,
+        _ => path,
     };
     let outcome = match lazyxlsx::json_cli::run(&command, &path, &options) {
         Ok(outcome) => outcome,
