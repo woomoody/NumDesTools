@@ -40,11 +40,16 @@
 
 日志隔离（TDD，18 个用例通过）：`TOKEN_GUARD_LOG` 环境变量可覆盖日志路径，测试模块默认指向临时文件，正式日志不再被测试写入。
 
-### 未完成（需要用户操作，助手无法代为完成）
+### 已完成的提交
 
-- 步骤 6 桌面版实测：需在 Claude Code 桌面应用里读一个超过 400 行的文件。
-- 步骤 8 提交 git：需确认提交范围。涉及 `NumDesTools/tools/token-guard/`，以及仓库外的 `~/.claude/settings.json`、Hermes `config.yaml`（后两者不应入库，仅作记录）。
-- Hermes 端到端：首次运行需用户在 TTY 审批 `pre_tool_call` 的 hook，之后才能验证。
+- `570a1d5`：四个源文件（`PLAN.md`、`guard.py`、`rules.toml`、`test_guard.py`）。仓库外的 `settings.json` 与 Hermes `config.yaml` 未入库。
+
+### 未完成（需要用户实测，助手无法代为完成）
+
+- **步骤 6 Claude Code 桌面版**：在桌面应用里读 `C:/Users/cent/Documents/tmp/tg-e2e-big.txt`（1000 行）。若被拦，正式日志出现 `BLOCK Read`；若没拦，说明桌面版未加载 `settings.json` 的 hook，记为"未加载"。
+- **Hermes 端到端**：
+  - 已验证：Hermes 自带加载器能解析出该 hook（`pre_tool_call` / `read_file` / timeout 10 / fail_closed false）。
+  - 未验证：运行时是否执行。需用户在 TTY 确认首次审批，然后让 Hermes 读大文件，看日志是否出现 `BLOCK read_file`。
 
 ## 验证方法
 
