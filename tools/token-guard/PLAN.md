@@ -28,7 +28,7 @@ Codex 无拦截点，已排除。
 
 - **用量上限**（代码 `usage_cap`）：当天用量超过 `rules.toml` 的 `daily_token_limit` 就暂停工具调用。这是**可控**功能，防止用量失控，**不是省 token 的证据**。用量取快照基线与本地账本的较大值；快照落后时以本地账本为准；快照缺失则放行。
 - **守门（省 token 的来源）**：拦截超大文件的整文件读取，逼模型分段读。
-- **对照（待做）**：同一任务开/关守门各跑 N 次，记录真实 token、轮数、答案是否正确。这才是"省了多少、质量降没降"的证据。真实 token 数来源待确认：`claude -p --output-format json` 是否含 usage 字段，尚未验证。
+- **对照（待做）**：同一任务开/关守门各跑 N 次，记录真实 token、轮数、答案是否正确。这才是"省了多少、质量降没降"的证据。真实 token 数来源已验证：`claude -p --output-format json` 输出含 `usage.input_tokens`、`usage.output_tokens`、`usage.cache_read_input_tokens`、`usage.cache_creation_input_tokens`，另有 `num_turns`（轮数）与 `total_cost_usd`。
 
 ## 决策
 
