@@ -529,16 +529,20 @@ fn panel_renders_change_lines_like_lazygit() {
     assert!(screen.contains("旧→新"), "要显示旧值→新值：{screen}");
     assert!(screen.contains("tester"), "要显示作者");
     assert!(screen.contains("改名字"), "要显示提交标题");
-    assert!(screen.contains("Enter:打开这一版"), "要有操作提示");
-    // 遮罩：弹窗外不应再看到表格内容（第 4 行数据 1002/x）
-    let mut outside = 0;
-    for line in screen.split('\n') {
-        let has_grid = line.contains("1002") && line.contains("备注B");
-        if has_grid {
-            outside += 1;
-        }
-    }
-    assert_eq!(outside, 0, "模态弹窗必须遮住背景表格");
+    assert!(screen.contains("Enter看那一版"), "要有操作提示：{screen}");
+    // 悬浮气泡：不遮整屏 —— 工作表标签和表格数据都还得看得见
+    assert!(
+        screen.contains("Sheet1"),
+        "气泡不该遮住工作表标签：{screen}"
+    );
+    assert!(
+        screen.contains("1002") && screen.contains("备注B"),
+        "气泡不该遮住表格内容（第 4 行）：{screen}"
+    );
+    assert!(
+        screen.contains("谁的锅"),
+        "气泡标题应有「谁的锅」：{screen}"
+    );
 }
 
 // ---------------- lua 快路径（导出产物索引） ----------------
@@ -735,7 +739,7 @@ fn panel_row_scope_renders_fields_and_toggles_back() {
         screen.contains("v1") && screen.contains("v2"),
         "应列出旧值→新值：{screen}"
     );
-    assert!(screen.contains("a:整行/单列"), "底部要有切换提示");
+    assert!(screen.contains("a整行/单列"), "底部要有切换提示：{screen}");
 
     // 整行视角下移动/打开不 panic，且能切回来
     app.blame_row_move(5);

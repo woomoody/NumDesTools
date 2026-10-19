@@ -70,7 +70,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
         draw_health_overlay(frame, frame.size(), app);
     }
     if app.mode == Mode::Blame {
-        draw_blame_overlay(frame, frame.size(), app);
+        draw_blame_overlay(frame, frame.size(), &geometry, app);
     }
     geometry
 }
@@ -126,18 +126,105 @@ fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(block, popup);
 }
 
-/// 「谁的锅」面板：j/k 选择、Enter 打开那一版、a 切整行/单列、Esc 关闭。
-fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
+/// 光标所在格的屏幕矩形（看不见时返回 None）。
+fn cursor_cell_rect(geometry: &GridGeometry, app: &App) -> Option<Rect> {
+    let visual_row = if app.cursor.row < geometry.frozen_rows {
+        app.cursor.row
+    } else {
+        let vr = app
+            .cursor
+            .row
+            .wrapping_sub(geometry.row_offset)
+            .wrapping_add(geometry.frozen_rows);
+        if vr >= geometry.visible_rows {
+            return None;
+        }
+        vr
+    };
+    let visual_col = if app.cursor.col < geometry.frozen_cols {
+        app.cursor.col
+    } else {
+        let vc = app
+            .cursor
+            .col
+            .wrapping_sub(geometry.col_offset)
+            .wrapping_add(geometry.frozen_cols);
+        if vc >= geometry.visible_cols {
+            return None;
+        }
+        vc
+    };
+    let index = visual_col.min(255);
+    let x = geometry
+        .x
+        .saturating_add(1)
+        .saturating_add(geometry.row_header_width)
+        .saturating_add(geometry.col_widths[..index].iter().sum::<u16>());
+    let y = geometry
+        .y
+        .saturating_add(2)
+        .saturating_add(visual_row as u16);
+    Some(Rect {
+        x,
+        y,
+        width: geometry.col_widths[index].max(1),
+        height: geometry.row_height.max(1),
+    })
+}
+
+/// 把气泡摆在光标格旁边：优先右侧，放不下改左侧、上移，最后夹进可见区域。
+/// 气泡里最多列几行（其余靠 `j/k` 滚动）：约屏幕 2/5，3~12 行。
+fn bubble_list_cap(area: Rect) -> usize {
+    ((area.height as usize) * 2 / 5).clamp(3, 12)
+}
+
+fn bubble_rect(area: Rect, anchor: Option<Rect>, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width.saturating_sub(2)).max(24);
+    let height = height.min(area.height.saturating_sub(1)).max(3);
+    let Some(anchor) = anchor else {
+        // 光标不在可见区（例如切表瞬间）：贴右下角，仍然不遮中间
+        return Rect {
+            x: area.right().saturating_sub(width + 1),
+            y: area.bottom().saturating_sub(height + 1),
+            width,
+            height,
+        };
+    };
+    let right_of = anchor.right().saturating_add(1);
+    let left_of = anchor.x.saturating_sub(width.saturating_add(1));
+    let x = if right_of + width <= area.right() {
+        right_of
+    } else if left_of >= area.x && anchor.x > area.x {
+        left_of
+    } else {
+        area.right().saturating_sub(width + 1)
+    };
+    // 垂直：与锚点同高，超出下边界就上移
+    let y = if anchor.y + height <= area.bottom() {
+        anchor.y
+    } else {
+        area.bottom().saturating_sub(height + 1)
+    };
+    Rect {
+        x: x.max(area.x),
+        y: y.max(area.y),
+        width,
+        height,
+    }
+}
+
+/// 「谁的锅」：贴着光标格的**悬浮气泡**（不遮整屏、不给背景加遮罩，表和标签都还看得见）。
+/// `j/k` 选择、`Enter` 打开那一版、`a` 切整行/单列、`Esc` 关闭。
+fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry, app: &App) {
     let Some(panel) = app.blame_panel.as_ref() else {
         return;
     };
-    mask_backdrop(frame, area);
     let cell_text = format!("{}{}", column_label(panel.cell.col), panel.cell.row + 1);
     let mut text: Vec<Line<'_>> = Vec::new();
     match &panel.state {
         BlameState::Loading => {
-            text.push(Line::from("正在追溯 git 历史…"));
-            text.push(Line::from("（导出产物 lua 索引优先，命中后通常 1~3 秒）"));
+            text.push(Line::from(format!("正在追溯 {cell_text} 的 git 历史…")));
+            text.push(Line::from("（lua 索引优先，通常 1~3 秒）"));
         }
         BlameState::Failed(message) => {
             text.push(
@@ -147,7 +234,7 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
         }
         BlameState::Ready(report) => {
             text.push(Line::from(format!(
-                "列 {}（{}） · 行键 {} = {} · 当前值 {}",
+                "{}（{}） · {}={} · 现在 {}",
                 column_label(panel.cell.col),
                 report.column_name,
                 report.key_column,
@@ -158,122 +245,145 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
                     .map(|value| if value.is_empty() { "(空)" } else { value })
                     .unwrap_or("(空)")
             )));
-            text.push(Line::from(String::new()));
             match panel.scope {
                 BlameScope::Column => {
                     if report.changes.is_empty() {
                         let hint = if report.row_commits > 0 {
                             format!(
-                                "这列没有被改过，但这一行在 {} 个提交里改过（改的是别的列）——按 a 看整行",
+                                "这列没改过；这一行改过 {} 次 —— 按 a 看整行",
                                 report.row_commits
                             )
                         } else {
-                            String::from("这一段历史里这格没有被改过")
+                            String::from("这一段历史里这格没被改过")
                         };
                         text.push(Line::from(hint));
                     }
-                    let list_height = area.height.saturating_sub(9) as usize;
-                    let window = report.changes.len().min(list_height.max(1)).max(1);
-                    let start = panel.selected.saturating_sub(window.saturating_sub(1));
+                    let cap = bubble_list_cap(area);
+                    let window = report.changes.len().min(cap).max(1);
+                    let selected = panel.selected.min(report.changes.len().saturating_sub(1));
+                    let start = selected.saturating_sub(window.saturating_sub(1));
                     for (offset, entry) in
                         report.changes.iter().skip(start).take(window).enumerate()
                     {
                         let index = start + offset;
-                        let marker = if index == panel.selected {
-                            "▸ "
-                        } else {
-                            "  "
-                        };
-                        let before = entry.before.as_deref().unwrap_or("(还没有这行)");
+                        let marker = if index == selected { "▸" } else { " " };
+                        let before = entry.before.as_deref().unwrap_or("(还没这行)");
                         let after = entry.after.as_deref().unwrap_or("(删掉了)");
                         let worktree = if entry.sha == "worktree" {
                             "（未提交）"
                         } else {
                             ""
                         };
-                        let line = format!(
-                            "{marker}{} {} {}{} | {} → {}",
-                            entry.short, entry.date, entry.author, worktree, before, after
-                        );
-                        let style = if index == panel.selected {
-                            Style::default().fg(Color::Black).bg(Color::Cyan)
-                        } else if entry.sha == "worktree" {
-                            Style::default().fg(Color::Yellow)
-                        } else {
-                            Style::default().fg(Color::White)
-                        };
-                        text.push(Line::from(line).style(style));
                         text.push(
-                            Line::from(format!("      提交：{}", entry.subject))
+                            Line::from(format!(
+                                "{marker}{} {} {}{} {} → {}",
+                                entry.short,
+                                entry.date.get(..10).unwrap_or(&entry.date),
+                                entry.author,
+                                worktree,
+                                truncate_display(before, 22),
+                                truncate_display(after, 26)
+                            ))
+                            .style(if index == selected {
+                                Style::default().fg(Color::Black).bg(Color::Cyan)
+                            } else if entry.sha == "worktree" {
+                                Style::default().fg(Color::Yellow)
+                            } else {
+                                Style::default().fg(Color::White)
+                            }),
+                        );
+                    }
+                    if let Some(first) = report.changes.get(selected) {
+                        text.push(
+                            Line::from(format!("  {}", truncate_display(&first.subject, 48)))
                                 .style(Style::default().fg(Color::Gray)),
                         );
                     }
                 }
                 BlameScope::Row => {
                     if report.row_view.is_empty() {
-                        text.push(Line::from("整行视角需要导出产物（lua）索引，这张表没有"));
+                        text.push(Line::from("整行视角需要导出产物（lua）索引"));
                     } else {
                         let lines = app.blame_row_lines();
+                        let cap = bubble_list_cap(area);
                         let first = lines
                             .iter()
                             .position(|(group, _)| *group == panel.row_selected)
                             .unwrap_or(0);
-                        let list_height = area.height.saturating_sub(9) as usize;
-                        let window = lines.len().min(list_height.max(1)).max(1);
+                        let window = lines.len().min(cap).max(1);
                         let start = first.min(lines.len().saturating_sub(1));
                         for (group, line) in lines.iter().skip(start).take(window) {
-                            let style = if *group == panel.row_selected {
-                                Style::default().fg(Color::Black).bg(Color::Cyan)
-                            } else if line.contains("(删除)") || line.contains("(无)") {
-                                Style::default().fg(Color::Yellow)
-                            } else {
-                                Style::default().fg(Color::White)
-                            };
-                            text.push(Line::from(line.clone()).style(style));
+                            text.push(Line::from(truncate_display(line, 52)).style(
+                                if *group == panel.row_selected {
+                                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                                } else if line.contains("(删除)") || line.contains("(无)") {
+                                    Style::default().fg(Color::Yellow)
+                                } else {
+                                    Style::default().fg(Color::White)
+                                },
+                            ));
                         }
                     }
                 }
             }
-            text.push(Line::from(String::new()));
-            let tail = if report.partial {
-                String::from(" · 正在补扫最近 xlsx 提交…")
-            } else {
-                format!(
-                    " · xlsx 扫了 {} 个提交{}",
-                    report.commits_scanned,
-                    if report.truncated {
-                        "（更早的未扫）"
-                    } else {
-                        ""
-                    }
-                )
-            };
-            text.push(
-                Line::from(format!("来源 {}{}", report.source, tail))
-                    .style(Style::default().fg(Color::Gray)),
-            );
-            if let Some(note) = &report.lua_note {
-                text.push(
-                    Line::from(format!("（未用 lua 索引：{note}）"))
-                        .style(Style::default().fg(Color::DarkGray)),
-                );
-            }
         }
     }
-    text.push(Line::from(String::new()));
-    text.push(Line::from(
-        "Enter: 打开这一版 | j/k: 选择 | a: 整行/单列 | Esc: 关闭",
-    ));
+    // 底行：来源 + 操作提示（气泡里就地说明，不占状态栏）
+    let source_line = match &panel.state {
+        BlameState::Ready(report) => {
+            let tail = if report.partial {
+                "补扫中…"
+            } else if report.truncated {
+                "更早有未扫"
+            } else {
+                ""
+            };
+            format!(
+                "来源 {} {tail} · a 整行/单列 · Enter 看那一版 · Esc 关",
+                report.source
+            )
+        }
+        _ => String::from("Esc 关闭"),
+    };
+    text.push(Line::from(source_line).style(Style::default().fg(Color::DarkGray)));
+
+    // 宽度按内容算（CJK 按显示宽度），封顶为屏幕的 2/3
+    let content_width = text
+        .iter()
+        .map(|line| UnicodeWidthStr::width(line.to_string().as_str()) as u16)
+        .max()
+        .unwrap_or(24);
+    let width = (content_width + 4).min(area.width / 2).clamp(24, 60);
+    let height = (text.len() as u16 + 2).max(3);
+    let popup = bubble_rect(area, cursor_cell_rect(geometry, app), width, height);
     let scope = match panel.scope {
         BlameScope::Column => "单列",
         BlameScope::Row => "整行",
     };
-    let title = format!("谁的锅 {cell_text} · {} · {scope}", panel.sheet_name);
-    let popup = centered_rect(92, 74, area);
+    let title = format!(" 谁的锅 {cell_text} · {scope} ");
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title(title))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
+}
+
+/// 按显示宽度截断（CJK 宽字符算两格），超长补 `…`。
+fn truncate_display(text: &str, limit: usize) -> String {
+    if UnicodeWidthStr::width(text) <= limit {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0usize;
+    for ch in text.chars() {
+        let char_width = UnicodeWidthStr::width(ch.to_string().as_str());
+        if width + char_width > limit.saturating_sub(1) {
+            break;
+        }
+        out.push(ch);
+        width += char_width;
+    }
+    out.push('…');
+    out
 }
 
 /// 模式标签（中文，标题栏显示）
