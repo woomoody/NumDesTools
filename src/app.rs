@@ -108,6 +108,26 @@ pub enum BlameState {
     Failed(String),
 }
 
+/// 气泡里一个文本片段的语义（视图据此上色）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlamePart {
+    Sha,
+    Date,
+    Author,
+    Branch,
+    Field,
+    Before,
+    Arrow,
+    After,
+    Count,
+    Dim,
+}
+
+/// 把带换行/制表符的文本摊平成一行（提交信息、单元格值里都可能有）。
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// 短提交号（面板显示用）。
 fn short8(sha: &str) -> String {
     sha.get(..8).unwrap_or(sha).to_string()
@@ -1668,42 +1688,60 @@ impl App {
         };
     }
 
-    /// 整行视角的行文：`(提交下标, 文本)`，同一提交的续行共用下标（选中高亮用）。
-    pub fn blame_row_lines(&self) -> Vec<(usize, String)> {
+    /// 整行视角的行文：`(提交下标, 分片)`，同一提交的续行共用下标（选中高亮用）。
+    /// 视图按 `BlamePart` 上色，测试取纯文本 —— 文案只有这一份。
+    pub fn blame_row_lines(&self) -> Vec<(usize, Vec<(String, BlamePart)>)> {
         let Some(BlameState::Ready(report)) = self.blame_panel.as_ref().map(|panel| &panel.state)
         else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out: Vec<(usize, Vec<(String, BlamePart)>)> = Vec::new();
         for (index, commit) in report.row_view.iter().enumerate() {
-            out.push((
-                index,
-                format!(
-                    "{} {} {} | 改了 {} 个字段",
-                    short8(&commit.sha),
-                    commit.date.get(..10).unwrap_or(&commit.date),
-                    commit.author,
-                    commit.fields.len()
+            let mut head = vec![
+                (short8(&commit.sha), BlamePart::Sha),
+                (String::from(" "), BlamePart::Dim),
+                (
+                    commit.date.get(..10).unwrap_or(&commit.date).to_string(),
+                    BlamePart::Date,
                 ),
-            ));
+                (String::from(" "), BlamePart::Dim),
+                (commit.author.clone(), BlamePart::Author),
+            ];
+            if !commit.branch.is_empty() {
+                head.push((String::from(" "), BlamePart::Dim));
+                head.push((format!("@{}", commit.branch), BlamePart::Branch));
+            }
+            head.push((String::from(" | 改了 "), BlamePart::Dim));
+            head.push((commit.fields.len().to_string(), BlamePart::Count));
+            head.push((String::from(" 个字段"), BlamePart::Dim));
+            out.push((index, head));
             for change in commit.fields.iter().take(3) {
                 out.push((
                     index,
-                    format!(
-                        "      {}: {} → {}",
-                        change.field,
-                        change.before.as_deref().unwrap_or("(无)"),
-                        change.after.as_deref().unwrap_or("(删除)")
-                    ),
+                    vec![
+                        (format!("      {}: ", change.field), BlamePart::Field),
+                        (
+                            one_line(change.before.as_deref().unwrap_or("(无)")).to_string(),
+                            BlamePart::Before,
+                        ),
+                        (String::from(" → "), BlamePart::Arrow),
+                        (
+                            one_line(change.after.as_deref().unwrap_or("(删除)")).to_string(),
+                            BlamePart::After,
+                        ),
+                    ],
                 ));
             }
             if commit.fields.len() > 3 {
                 out.push((
                     index,
-                    format!("      …还有 {} 个字段", commit.fields.len() - 3),
+                    vec![(
+                        format!("      …还有 {} 个字段", commit.fields.len() - 3),
+                        BlamePart::Dim,
+                    )],
                 ));
             }
-            out.push((index, String::new()));
+            out.push((index, vec![(String::new(), BlamePart::Dim)]));
         }
         out
     }
@@ -1781,6 +1819,7 @@ impl App {
                 author: commit.author,
                 date: commit.date,
                 subject: commit.subject,
+                branch: commit.branch,
                 before: None,
                 after: None,
                 source: String::from("lua"),

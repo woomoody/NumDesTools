@@ -17,7 +17,7 @@ use std::process::Command;
 
 /// 缓存结构版本：改动 `LuaIndex` 字段语义时必须 +1，否则旧缓存会被当成新结构读出来
 /// （`serde(default)` 会让新字段静默变默认值，比报错更难查）。
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 /// 一条列变更事件（来自 lua.txt 的 git 历史）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -26,6 +26,9 @@ pub struct LuaEvent {
     pub date: String,
     pub author: String,
     pub subject: String,
+    /// 该提交所在分支（`branch -a --contains`，首个非 HEAD；取不到为空）
+    #[serde(default)]
+    pub branch: String,
     /// null = 该提交创建了这一行
     pub before: Option<String>,
     /// null = 该提交删除了这一行
@@ -47,6 +50,9 @@ pub struct RowCommit {
     pub date: String,
     pub author: String,
     pub subject: String,
+    /// 该提交所在分支（取不到为空）
+    #[serde(default)]
+    pub branch: String,
     pub fields: Vec<RowFieldChange>,
 }
 
@@ -64,6 +70,9 @@ pub struct LuaIndex {
     pub rows: Vec<RowCommit>,
     /// pickaxe 里最新的那条提交日期（`YYYY-MM-DD`）；xlsx 尾部只扫这之后的新提交
     pub newest_commit_date: Option<String>,
+    /// Unity 仓当前分支（`rev-parse --abbrev-ref HEAD`）
+    #[serde(default)]
+    pub current_branch: String,
     pub elapsed_ms: u128,
     /// 是否来自本地缓存
     pub cached: bool,
@@ -142,6 +151,10 @@ fn query_uncached(
     col_name: &str,
     started: std::time::Instant,
 ) -> Result<LuaIndex, String> {
+    let current_branch = run_git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let main_lua = root
         .join("Assets")
         .join("LuaScripts")
@@ -176,6 +189,28 @@ fn query_uncached(
             target.display()
         ));
     }
+
+    // 分支信息：`branch -a --contains` 每个提交一次（与 C# 的 GetBranch 同口径：首个非 HEAD）。
+    // 条目通常不多，但仍给上限，避免某行有几百条历史时把时间都花在查分支上。
+    const BRANCH_LOOKUP_LIMIT: usize = 40;
+    let branch_of = |sha: &str| -> String {
+        run_git(
+            root,
+            &[
+                "branch",
+                "-a",
+                "--contains",
+                sha,
+                "--format=%(refname:short)",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.contains("HEAD"))
+        .unwrap_or_default()
+        .to_string()
+    };
 
     let mut rows: Vec<RowCommit> = Vec::new();
     for commit in &commits {
@@ -229,11 +264,17 @@ fn query_uncached(
             .filter(|change| change.before != change.after)
             .collect();
         if !changed.is_empty() {
+            let branch = if rows.len() < BRANCH_LOOKUP_LIMIT {
+                branch_of(&commit.sha)
+            } else {
+                String::new()
+            };
             rows.push(RowCommit {
                 sha: commit.sha.clone(),
                 date: commit.date.clone(),
                 author: commit.author.clone(),
                 subject: commit.subject.clone(),
+                branch,
                 fields: changed,
             });
         }
@@ -249,6 +290,7 @@ fn query_uncached(
                     date: row.date.clone(),
                     author: row.author.clone(),
                     subject: row.subject.clone(),
+                    branch: row.branch.clone(),
                     before: change.before.clone(),
                     after: change.after.clone(),
                 });
@@ -266,6 +308,7 @@ fn query_uncached(
         newest_commit_date: commits
             .first()
             .and_then(|commit| commit.date.get(..10).map(str::to_string)),
+        current_branch,
         elapsed_ms: started.elapsed().as_millis(),
         cached: false,
     })

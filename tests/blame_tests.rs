@@ -496,6 +496,7 @@ fn apply_worktree_entry(app: &mut App, f: &Fixture) {
             author: String::new(),
             date: String::from("（未提交）"),
             subject: String::from("工作区改动"),
+            branch: String::from("master"),
             before: Some(String::from("新")),
             after: Some(String::from("还没提交")),
             source: String::from("worktree"),
@@ -793,4 +794,68 @@ fn prefetch_waits_for_idle_and_asks_once_per_row() {
     app.mode = Mode::Normal;
     app.prefetch_enabled = false;
     assert!(app.poll_prefetch_at(t0 + Duration::from_secs(6)).is_none());
+}
+
+#[test]
+fn entries_and_row_view_carry_branch_names() {
+    let f = LuaFixture::new();
+    f.commit("v2", "改名字");
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    assert!(!report.branch.is_empty(), "报告应带当前分支：{report:?}");
+    let lua_entry = report
+        .changes
+        .iter()
+        .find(|entry| entry.source == "lua")
+        .expect("应有 lua 条目");
+    assert!(
+        !lua_entry.branch.is_empty(),
+        "lua 条目应带分支：{:?}",
+        report.changes
+    );
+    let row = report.row_view.first().expect("整行视角");
+    assert!(!row.branch.is_empty(), "整行条目应带分支");
+
+    // 气泡里能看见 @分支
+    let mut app = panel_app(&f.book);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    app.start_blame().expect("start");
+    app.apply_blame(Ok(report));
+    let screen = compact(&render(&app));
+    assert!(screen.contains('@'), "气泡应显示 @分支：{screen}");
+}
+
+#[test]
+fn multiline_and_long_values_are_flattened_and_truncated() {
+    assert_eq!(lazyxlsx::app::one_line("a\nb\tc   d"), "a b c d");
+
+    let f = LuaFixture::new();
+    let long_name = "超长值".repeat(40);
+    std::fs::write(
+        &f.lua,
+        format!(
+            "-- 测试表\nlocal t = {{\n\t[1001] = {{ id = 1001, name = \"{long_name}\" }},\n}}\nreturn t\n"
+        ),
+    )
+    .expect("write lua");
+    write_book(&f.book, &book_xml(&long_name, None));
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "改成长值\n第二行说明"]);
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    let mut app = panel_app(&f.book);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    app.start_blame().expect("start");
+    app.apply_blame(Ok(report));
+    let screen = compact(&render(&app));
+    assert!(screen.contains('…'), "超长值应截断补 …：{screen}");
+    assert!(
+        !screen.contains(&long_name),
+        "超长值不该整段铺出来（会撑破气泡）"
+    );
+    // 提交信息里的换行被摊平：不会出现半行黑块/错位
+    assert!(
+        screen.contains("第二行说明") || screen.contains("改成长值"),
+        "提交标题应可见"
+    );
 }

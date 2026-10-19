@@ -68,6 +68,8 @@ pub struct BlameEntry {
     pub author: String,
     pub date: String,
     pub subject: String,
+    /// 该提交所在分支（lua 索引才有；xlsx 兜底路径为空）
+    pub branch: String,
     /// 该提交里的值（None = 该行/该格在这个版本里不存在）
     pub before: Option<String>,
     /// 更新一版的值（即这一提交把值改成了什么）
@@ -97,6 +99,8 @@ pub struct BlameReport {
     pub worktree_dirty: bool,
     /// 链的来源：`lua` / `xlsx` / `lua+xlsx`
     pub source: String,
+    /// Unity 仓当前分支（lua 索引才有）
+    pub branch: String,
     /// lua 索引没走通的原因（走通时为 None）
     pub lua_note: Option<String>,
     /// pickaxe 命中的「行级提交」数：本列没改动但这一行被改过时用来说明情况
@@ -151,16 +155,18 @@ pub fn blame_with_lua_index(
             prepared.cache.as_deref(),
         )
     });
-    let (lua_events, lua_note, row_commits, lua_newest, lua_rows) = match lua_result {
-        Ok(index) => (
-            index.events,
-            None,
-            index.row_commits,
-            index.newest_commit_date,
-            index.rows,
-        ),
-        Err(reason) => (Vec::new(), Some(reason), 0, None, Vec::new()),
-    };
+    let (lua_events, lua_note, row_commits, lua_newest, lua_rows, lua_current_branch) =
+        match lua_result {
+            Ok(index) => (
+                index.events,
+                None,
+                index.row_commits,
+                index.newest_commit_date,
+                index.rows,
+                index.current_branch,
+            ),
+            Err(reason) => (Vec::new(), Some(reason), 0, None, Vec::new(), String::new()),
+        };
     // lua 走通时 xlsx 只扫最近一小段（补还没导表的改动）；没走通就按用户给的 depth 全扫
     let scan_depth = if lua_note.is_none() {
         depth.min(TAIL_DEPTH)
@@ -238,6 +244,7 @@ pub fn blame_with_lua_index(
                 author: commit.author.clone(),
                 date: commit.date.clone(),
                 subject: commit.subject.clone(),
+                branch: String::new(),
                 before: older.clone(),
                 after: value.clone(),
                 source: String::from("xlsx"),
@@ -250,6 +257,7 @@ pub fn blame_with_lua_index(
         changes,
         lua_events,
         lua_rows,
+        lua_current_branch,
         lua_note,
         row_commits,
         scanned,
@@ -300,6 +308,7 @@ pub fn blame_lua_stage(
         changes,
         index.events.clone(),
         index.rows.clone(),
+        index.current_branch.clone(),
         None,
         row_commits,
         0,
@@ -321,6 +330,7 @@ fn worktree_entry(head_value: &Option<String>, current: &Option<String>) -> Opti
         author: String::new(),
         date: String::from("（未提交）"),
         subject: String::from("工作区改动"),
+        branch: String::new(),
         before: head_value.clone(),
         after: current.clone(),
         source: String::from("worktree"),
@@ -334,6 +344,7 @@ fn build_report(
     mut changes: Vec<BlameEntry>,
     lua_events: Vec<crate::blame_lua::LuaEvent>,
     row_view: Vec<crate::blame_lua::RowCommit>,
+    lua_current_branch: String,
     lua_note: Option<String>,
     row_commits: usize,
     scanned: usize,
@@ -355,6 +366,7 @@ fn build_report(
                     author: event.author,
                     date: event.date,
                     subject: event.subject,
+                    branch: event.branch,
                     before: event.before,
                     after: event.after,
                     source: String::from("lua"),
@@ -395,6 +407,7 @@ fn build_report(
         truncated,
         worktree_dirty,
         source,
+        branch: lua_current_branch,
         lua_note,
         row_commits,
         row_view,

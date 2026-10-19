@@ -142,6 +142,7 @@
   + `xlsx`（逐版本扫，兜底，也是最近未导表改动的权威来源）。每条带 `source`，整体在 `source` 字段里标 `lua`/`xlsx`/`lua+xlsx`
 - `lua_note`：没用上 lua 索引时的原因（没找到 Unity 工程 / 没导出 / pickaxe 无命中）；`row_commits`：pickaxe 命中的「行级提交」数
   （本列没改动但这一行被改过时，用它解释「为什么这列是空的」）
+- `branch`：当次追溯所在仓库的当前分支；每条 `changes` / `row_view` 也带自己的 `branch`（`git branch -a --contains`，与 NumDesTools 同口径）
 - `row_view`：**整行视角**（TUI 面板里 `a` 切换）。一次 pickaxe 顺带解析这一行**所有字段**的变化，
   按提交（新 → 旧）列出 `fields`（字段名 + 旧值/新值，新增字段 `before = null`、删除字段 `after = null`）；
   lua 不可用时为空数组
@@ -166,7 +167,7 @@
     ],
     "changes": [
       { "sha": "0123abcd...", "short": "0123abcd", "author": "tester", "date": "2026-10-18",
-        "subject": "改名字", "before": "旧", "after": "新", "source": "lua" }
+        "subject": "改名字", "branch": "dev/dev", "before": "旧", "after": "新", "source": "lua" }
     ]
   },
   "error": null

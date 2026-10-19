@@ -485,6 +485,7 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
                 "author": entry.author,
                 "date": entry.date,
                 "subject": entry.subject,
+                "branch": entry.branch,
                 "before": entry.before,
                 "after": entry.after,
                 "source": entry.source,
@@ -502,6 +503,7 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
                 "date": commit.date,
                 "author": commit.author,
                 "subject": commit.subject,
+                "branch": commit.branch,
                 "fields": commit.fields.iter().map(|change| json!({
                     "field": change.field,
                     "before": change.before,
@@ -525,6 +527,7 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
             "commits_scanned": report.commits_scanned,
             "truncated": report.truncated,
             "source": report.source,
+            "branch": report.branch,
             "lua_note": report.lua_note,
             "row_commits": report.row_commits,
             "changes": changes,

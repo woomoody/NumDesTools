@@ -1,4 +1,4 @@
-use crate::app::{column_label, App, BlameScope, BlameState, Mode};
+use crate::app::{column_label, one_line, App, BlamePart, BlameScope, BlameState, Mode};
 use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -220,43 +220,79 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
         return;
     };
     let cell_text = format!("{}{}", column_label(panel.cell.col), panel.cell.row + 1);
-    let mut text: Vec<Line<'_>> = Vec::new();
+    // 每行 = (是否选中, 分片列表)；宽度算完后统一按显示宽度截断
+    let mut rows: Vec<(bool, Vec<(String, BlamePart)>)> = Vec::new();
     match &panel.state {
         BlameState::Loading => {
-            text.push(Line::from(format!("正在追溯 {cell_text} 的 git 历史…")));
-            text.push(Line::from("（lua 索引优先，通常 1~3 秒）"));
+            rows.push((
+                false,
+                vec![
+                    (
+                        format!("正在追溯 {cell_text} 的 git 历史…"),
+                        BlamePart::Field,
+                    ),
+                    (
+                        String::from("（lua 索引优先，通常 1~3 秒）"),
+                        BlamePart::Dim,
+                    ),
+                ],
+            ));
         }
         BlameState::Failed(message) => {
-            text.push(
-                Line::from(format!("追溯失败：{message}"))
-                    .style(Style::default().fg(Color::LightRed)),
-            );
+            rows.push((
+                false,
+                vec![
+                    (String::from("追溯失败："), BlamePart::Before),
+                    (one_line(message), BlamePart::Before),
+                ],
+            ));
         }
         BlameState::Ready(report) => {
-            text.push(Line::from(format!(
-                "{}（{}） · {}={} · 现在 {}",
-                column_label(panel.cell.col),
-                report.column_name,
-                report.key_column,
-                report.row_key,
-                report
-                    .current
-                    .as_deref()
-                    .map(|value| if value.is_empty() { "(空)" } else { value })
-                    .unwrap_or("(空)")
-            )));
+            let mut head = vec![
+                (
+                    format!("{}（{}）", column_label(panel.cell.col), report.column_name),
+                    BlamePart::Field,
+                ),
+                (String::from(" · "), BlamePart::Dim),
+                (
+                    format!("{}={}", report.key_column, report.row_key),
+                    BlamePart::Author,
+                ),
+                (String::from(" · 现在 "), BlamePart::Dim),
+                (
+                    one_line(
+                        report
+                            .current
+                            .as_deref()
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or("(空)"),
+                    ),
+                    BlamePart::After,
+                ),
+            ];
+            if !report.branch.is_empty() {
+                head.push((String::from(" · "), BlamePart::Dim));
+                head.push((format!("@{}", report.branch), BlamePart::Branch));
+            }
+            rows.push((false, head));
+
             match panel.scope {
                 BlameScope::Column => {
                     if report.changes.is_empty() {
-                        let hint = if report.row_commits > 0 {
-                            format!(
-                                "这列没改过；这一行改过 {} 次 —— 按 a 看整行",
-                                report.row_commits
-                            )
-                        } else {
-                            String::from("这一段历史里这格没被改过")
-                        };
-                        text.push(Line::from(hint));
+                        rows.push((
+                            false,
+                            vec![(
+                                if report.row_commits > 0 {
+                                    format!(
+                                        "这列没改过；这一行改过 {} 次 —— 按 a 看整行",
+                                        report.row_commits
+                                    )
+                                } else {
+                                    String::from("这一段历史里这格没被改过")
+                                },
+                                BlamePart::Dim,
+                            )],
+                        ));
                     }
                     let cap = bubble_list_cap(area);
                     let window = report.changes.len().min(cap).max(1);
@@ -266,43 +302,59 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
                         report.changes.iter().skip(start).take(window).enumerate()
                     {
                         let index = start + offset;
-                        let marker = if index == selected { "▸" } else { " " };
-                        let before = entry.before.as_deref().unwrap_or("(还没这行)");
-                        let after = entry.after.as_deref().unwrap_or("(删掉了)");
-                        let worktree = if entry.sha == "worktree" {
-                            "（未提交）"
-                        } else {
-                            ""
-                        };
-                        text.push(
-                            Line::from(format!(
-                                "{marker}{} {} {}{} {} → {}",
-                                entry.short,
-                                entry.date.get(..10).unwrap_or(&entry.date),
-                                entry.author,
-                                worktree,
-                                truncate_display(before, 22),
-                                truncate_display(after, 26)
-                            ))
-                            .style(if index == selected {
-                                Style::default().fg(Color::Black).bg(Color::Cyan)
-                            } else if entry.sha == "worktree" {
-                                Style::default().fg(Color::Yellow)
-                            } else {
-                                Style::default().fg(Color::White)
-                            }),
-                        );
+                        let is_selected = index == selected;
+                        let mut parts = vec![
+                            (
+                                if is_selected {
+                                    String::from("▸")
+                                } else {
+                                    String::from(" ")
+                                },
+                                BlamePart::Sha,
+                            ),
+                            (entry.short.clone(), BlamePart::Sha),
+                            (String::from(" "), BlamePart::Dim),
+                            (
+                                entry.date.get(..10).unwrap_or(&entry.date).to_string(),
+                                BlamePart::Date,
+                            ),
+                            (String::from(" "), BlamePart::Dim),
+                            (entry.author.clone(), BlamePart::Author),
+                        ];
+                        if entry.sha == "worktree" {
+                            parts.push((String::from("(未提交)"), BlamePart::Count));
+                        } else if !entry.branch.is_empty() {
+                            parts.push((String::from(" "), BlamePart::Dim));
+                            parts.push((format!("@{}", entry.branch), BlamePart::Branch));
+                        }
+                        parts.push((String::from(" "), BlamePart::Dim));
+                        parts.push((
+                            one_line(entry.before.as_deref().unwrap_or("(还没这行)")),
+                            BlamePart::Before,
+                        ));
+                        parts.push((String::from(" → "), BlamePart::Arrow));
+                        parts.push((
+                            one_line(entry.after.as_deref().unwrap_or("(删掉了)")),
+                            BlamePart::After,
+                        ));
+                        rows.push((is_selected, parts));
                     }
                     if let Some(first) = report.changes.get(selected) {
-                        text.push(
-                            Line::from(format!("  {}", truncate_display(&first.subject, 48)))
-                                .style(Style::default().fg(Color::Gray)),
-                        );
+                        rows.push((
+                            false,
+                            vec![(format!("  {}", one_line(&first.subject)), BlamePart::Dim)],
+                        ));
                     }
                 }
                 BlameScope::Row => {
                     if report.row_view.is_empty() {
-                        text.push(Line::from("整行视角需要导出产物（lua）索引"));
+                        rows.push((
+                            false,
+                            vec![(
+                                String::from("整行视角需要导出产物（lua）索引"),
+                                BlamePart::Dim,
+                            )],
+                        ));
                     } else {
                         let lines = app.blame_row_lines();
                         let cap = bubble_list_cap(area);
@@ -312,48 +364,63 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
                             .unwrap_or(0);
                         let window = lines.len().min(cap).max(1);
                         let start = first.min(lines.len().saturating_sub(1));
-                        for (group, line) in lines.iter().skip(start).take(window) {
-                            text.push(Line::from(truncate_display(line, 52)).style(
-                                if *group == panel.row_selected {
-                                    Style::default().fg(Color::Black).bg(Color::Cyan)
-                                } else if line.contains("(删除)") || line.contains("(无)") {
-                                    Style::default().fg(Color::Yellow)
-                                } else {
-                                    Style::default().fg(Color::White)
-                                },
-                            ));
+                        for (group, parts) in lines.iter().skip(start).take(window) {
+                            rows.push((*group == panel.row_selected, parts.clone()));
                         }
                     }
                 }
             }
         }
     }
-    // 底行：来源 + 操作提示（气泡里就地说明，不占状态栏）
-    let source_line = match &panel.state {
+    // 底行：来源/分支 + 操作提示
+    let footer = match &panel.state {
         BlameState::Ready(report) => {
             let tail = if report.partial {
-                "补扫中…"
+                " · 补扫中…"
             } else if report.truncated {
-                "更早有未扫"
+                " · 更早有未扫"
             } else {
                 ""
             };
+            let branch = if report.branch.is_empty() {
+                String::new()
+            } else {
+                format!(" · 分支 {}", report.branch)
+            };
             format!(
-                "来源 {} {tail} · a 整行/单列 · Enter 看那一版 · Esc 关",
+                "来源 {}{branch}{tail} · a 整行/单列 · Enter 看那一版 · Esc 关",
                 report.source
             )
         }
         _ => String::from("Esc 关闭"),
     };
-    text.push(Line::from(source_line).style(Style::default().fg(Color::DarkGray)));
+    rows.push((false, vec![(footer, BlamePart::Dim)]));
 
-    // 宽度按内容算（CJK 按显示宽度），封顶为屏幕的 2/3
-    let content_width = text
+    // 宽度：按内容（CJK 按显示宽度）算，封顶半屏且不超过 60 列
+    let natural = rows
         .iter()
-        .map(|line| UnicodeWidthStr::width(line.to_string().as_str()) as u16)
+        .map(|(_, parts)| {
+            parts
+                .iter()
+                .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+                .sum::<usize>()
+        })
         .max()
         .unwrap_or(24);
-    let width = (content_width + 4).min(area.width / 2).clamp(24, 60);
+    let width = (natural as u16 + 4).min(area.width / 2).clamp(24, 60);
+    let inner = width.saturating_sub(2) as usize;
+    let text: Vec<Line<'_>> = rows
+        .into_iter()
+        .map(|(selected, parts)| {
+            if selected {
+                let flat: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+                Line::from(truncate_display(&flat, inner))
+                    .style(Style::default().fg(Color::Black).bg(Color::Cyan))
+            } else {
+                Line::from(parts_to_spans(&parts, inner))
+            }
+        })
+        .collect();
     let height = (text.len() as u16 + 2).max(3);
     let popup = bubble_rect(area, cursor_cell_rect(geometry, app), width, height);
     let scope = match panel.scope {
@@ -365,6 +432,46 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
         .block(Block::default().borders(Borders::ALL).title(title))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
+}
+
+/// 分片 → 带色 spans，并整体截断到 `budget` 显示宽度（超长补 …）。
+fn parts_to_spans(parts: &[(String, BlamePart)], budget: usize) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    'outer: for (text, part) in parts {
+        let style = part_style(*part);
+        let mut piece = String::new();
+        for ch in text.chars() {
+            let char_width = UnicodeWidthStr::width(ch.to_string().as_str());
+            if used + char_width > budget.saturating_sub(1) {
+                if !piece.is_empty() {
+                    out.push(Span::styled(piece, style));
+                }
+                out.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+                break 'outer;
+            }
+            piece.push(ch);
+            used += char_width;
+        }
+        out.push(Span::styled(piece, style));
+    }
+    out
+}
+
+/// 分片语义 → 颜色。
+fn part_style(part: BlamePart) -> Style {
+    match part {
+        BlamePart::Sha => Style::default().fg(Color::Yellow),
+        BlamePart::Date => Style::default().fg(Color::DarkGray),
+        BlamePart::Author => Style::default().fg(Color::White),
+        BlamePart::Branch => Style::default().fg(Color::Magenta),
+        BlamePart::Field => Style::default().fg(Color::Cyan),
+        BlamePart::Before => Style::default().fg(Color::LightRed),
+        BlamePart::Arrow => Style::default().fg(Color::DarkGray),
+        BlamePart::After => Style::default().fg(Color::LightGreen),
+        BlamePart::Count => Style::default().fg(Color::LightYellow),
+        BlamePart::Dim => Style::default().fg(Color::Gray),
+    }
 }
 
 /// 按显示宽度截断（CJK 宽字符算两格），超长补 `…`。
