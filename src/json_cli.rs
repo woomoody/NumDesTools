@@ -487,6 +487,7 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
                 "subject": entry.subject,
                 "before": entry.before,
                 "after": entry.after,
+                "source": entry.source,
             })
         })
         .collect::<Vec<_>>();
@@ -504,6 +505,9 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
             "worktree_dirty": report.worktree_dirty,
             "commits_scanned": report.commits_scanned,
             "truncated": report.truncated,
+            "source": report.source,
+            "lua_note": report.lua_note,
+            "row_commits": report.row_commits,
             "changes": changes,
         }),
         findings: false,

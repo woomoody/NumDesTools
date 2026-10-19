@@ -123,13 +123,10 @@ pub fn resolve_with_cache(
 
 /// 临时副本路径：`%LOCALAPPDATA%\lazyxlsx\git\<原名>@<短提交号>.xlsx`
 /// （可用 `LAZYXLSX_GIT_CACHE` 覆盖，测试与多用户场景用得到）。
-fn write_temp_copy(
-    source: &Path,
-    commit: &str,
-    bytes: &[u8],
-    cache_dir: Option<&Path>,
-) -> Result<PathBuf, GitError> {
-    let base = match cache_dir {
+/// 缓存根目录的**唯一真源**：显式目录 > `LAZYXLSX_GIT_CACHE` > `%LOCALAPPDATA%\lazyxlsx\git`。
+/// （测试只给显式目录或环境变量，绝不写用户真实目录。）
+pub fn cache_root(cache_dir: Option<&Path>) -> PathBuf {
+    match cache_dir {
         Some(dir) => dir.to_path_buf(),
         None => match std::env::var_os("LAZYXLSX_GIT_CACHE") {
             Some(dir) => PathBuf::from(dir),
@@ -139,7 +136,16 @@ fn write_temp_copy(
                 .join("lazyxlsx")
                 .join("git"),
         },
-    };
+    }
+}
+
+fn write_temp_copy(
+    source: &Path,
+    commit: &str,
+    bytes: &[u8],
+    cache_dir: Option<&Path>,
+) -> Result<PathBuf, GitError> {
+    let base = cache_root(cache_dir);
     std::fs::create_dir_all(&base)?;
 
     let stem = source

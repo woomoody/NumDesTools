@@ -160,7 +160,15 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
             )));
             text.push(Line::from(String::new()));
             if report.changes.is_empty() {
-                text.push(Line::from("这一段历史里这格没有被改过"));
+                let hint = if report.row_commits > 0 {
+                    format!(
+                        "这列没有被改过，但这一行在 {} 个提交里改过（改的是别的列）",
+                        report.row_commits
+                    )
+                } else {
+                    String::from("这一段历史里这格没有被改过")
+                };
+                text.push(Line::from(hint));
             }
             let list_height = area.height.saturating_sub(9) as usize;
             let window = report.changes.len().min(list_height.max(1)).max(1);
@@ -203,18 +211,29 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 text.push(Line::from(subject).style(Style::default().fg(Color::Gray)));
             }
             text.push(Line::from(String::new()));
-            text.push(
-                Line::from(format!(
-                    "扫过 {} 个提交{}",
+            let tail = if report.partial {
+                String::from(" · 正在补扫最近 xlsx 提交…")
+            } else {
+                format!(
+                    " · xlsx 扫了 {} 个提交{}",
                     report.commits_scanned,
                     if report.truncated {
-                        "（更早的历史未扫：提交数超出扫描深度）"
+                        "（更早的未扫）"
                     } else {
                         ""
                     }
-                ))
-                .style(Style::default().fg(Color::Gray)),
+                )
+            };
+            text.push(
+                Line::from(format!("来源 {}{}", report.source, tail))
+                    .style(Style::default().fg(Color::Gray)),
             );
+            if let Some(note) = &report.lua_note {
+                text.push(
+                    Line::from(format!("（未用 lua 索引：{note}）"))
+                        .style(Style::default().fg(Color::DarkGray)),
+                );
+            }
         }
     }
     text.push(Line::from(String::new()));

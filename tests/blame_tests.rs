@@ -498,6 +498,7 @@ fn apply_worktree_entry(app: &mut App, f: &Fixture) {
             subject: String::from("工作区改动"),
             before: Some(String::from("新")),
             after: Some(String::from("还没提交")),
+            source: String::from("worktree"),
         },
     );
     app.apply_blame(Ok(report));
@@ -538,4 +539,138 @@ fn panel_renders_change_lines_like_lazygit() {
         }
     }
     assert_eq!(outside, 0, "模态弹窗必须遮住背景表格");
+}
+
+// ---------------- lua 快路径（导出产物索引） ----------------
+
+/// 造一个含 Unity 工程 + xlsx 的临时仓：`<tmp>/Code/Assets/LuaScripts/Tables/T.lua.txt`
+/// ↔ `<tmp>/Public/Excels/Tables/Table.xlsx`（与真实布局同构，靠兄弟目录发现 Unity 根）。
+struct LuaFixture {
+    _dir: TempDir,
+    book: PathBuf,
+    lua: PathBuf,
+    cache: PathBuf,
+    root: PathBuf,
+}
+
+impl LuaFixture {
+    fn new() -> Self {
+        let dir = TempDir::new().expect("tmpdir");
+        let root = dir.path().to_path_buf();
+        git(&root, &["init", "-q"]);
+        let tables = root
+            .join("Code")
+            .join("Assets")
+            .join("LuaScripts")
+            .join("Tables");
+        std::fs::create_dir_all(&tables).expect("lua dirs");
+        std::fs::create_dir_all(root.join("Code").join("ProjectSettings")).expect("unity marker");
+        let book_dir = root.join("Public").join("Excels").join("Tables");
+        std::fs::create_dir_all(&book_dir).expect("book dir");
+        let lua = tables.join("Table.lua.txt");
+        let book = book_dir.join("Table.xlsx");
+        let cache = root.join("cache");
+        write_book(&book, &book_xml("v1", None));
+        std::fs::write(&lua, lua_body("1001", "v1")).expect("write lua");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "初始"]);
+        Self {
+            _dir: dir,
+            book,
+            lua,
+            cache,
+            root,
+        }
+    }
+
+    fn commit(&self, value: &str, message: &str) {
+        std::fs::write(&self.lua, lua_body("1001", value)).expect("write lua");
+        write_book(&self.book, &book_xml(value, None));
+        git(&self.root, &["add", "."]);
+        git(&self.root, &["commit", "-q", "-m", message]);
+    }
+}
+
+/// 单行内联形态的导出 lua（对齐 ExcelExporter 的产物）。
+fn lua_body(row_key: &str, name: &str) -> String {
+    format!(
+        "-- 测试表\nlocal t = {{\n\t[{row_key}] = {{ id = {row_key}, name = \"{name}\" }},\n}}\nreturn t\n"
+    )
+}
+
+#[test]
+fn lua_index_drives_the_chain_and_is_marked_as_source() {
+    let f = LuaFixture::new();
+    f.commit("v2", "改名字");
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    assert!(
+        report.source.contains("lua"),
+        "应走 lua 索引，实际 source={:?}（note={:?}）",
+        report.source,
+        report.lua_note
+    );
+    assert!(
+        report.lua_note.is_none(),
+        "不该有回退原因：{:?}",
+        report.lua_note
+    );
+    assert!(
+        report.row_commits >= 2,
+        "行级提交数应 ≥2，实际 {}",
+        report.row_commits
+    );
+    assert!(!report.worktree_dirty, "工作区干净时不该有「未提交」条目");
+    // lua 侧值是导出字面量：字符串带引号
+    let changes: Vec<_> = report
+        .changes
+        .iter()
+        .filter(|entry| entry.source == "lua")
+        .collect();
+    assert!(
+        !changes.is_empty(),
+        "应至少有一条 lua 变更：{:#?}",
+        report.changes
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|entry| entry.after.as_deref() == Some("\"v2\"")),
+        "应能看到 lua 字面量 v2：{:?}",
+        changes
+    );
+}
+
+#[test]
+fn lua_query_is_cached_per_repo_head() {
+    let f = LuaFixture::new();
+    f.commit("v2", "改名字");
+    let first =
+        lazyxlsx::blame_lua::query_cached(&f.book, "Sheet1", "1001", "name", Some(&f.cache))
+            .expect("lua 查询");
+    assert!(!first.cached, "第一次应真算");
+    let second =
+        lazyxlsx::blame_lua::query_cached(&f.book, "Sheet1", "1001", "name", Some(&f.cache))
+            .expect("lua 查询（缓存）");
+    assert!(second.cached, "第二次应命中缓存");
+    assert_eq!(first.events, second.events);
+    assert_eq!(
+        first.newest_commit_date.as_deref().map(str::len),
+        second.newest_commit_date.as_deref().map(str::len)
+    );
+}
+
+#[test]
+fn lua_failure_falls_back_to_xlsx_with_a_reason() {
+    // 没有 Unity 工程 → lua 不可用，但 xlsx 路径仍然给出链
+    let f = Fixture::new();
+    write_book(&f.book, &book_xml("新", None));
+    git(f._dir.path(), &["add", "."]);
+    git(f._dir.path(), &["commit", "-q", "-m", "改名字"]);
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 5, Some(&f.cache)).expect("blame");
+    assert_eq!(report.source, "xlsx");
+    assert!(report.lua_note.is_some(), "应说明为什么没用 lua");
+    assert_eq!(report.changes.len(), 1);
+    assert_eq!(report.changes[0].source, "xlsx");
 }

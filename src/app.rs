@@ -1496,8 +1496,29 @@ impl App {
         self.blame_request.take()
     }
 
+    /// 第一段（lua 索引）到达：立刻显示，选中项按 sha 保留。
+    pub fn apply_blame_partial(&mut self, report: crate::blame::BlameReport) {
+        let selected_sha = self.blame_selected().map(|entry| entry.sha.clone());
+        let count = report.changes.len();
+        let row_commits = report.row_commits;
+        let source = report.source.clone();
+        let selected = selected_sha
+            .and_then(|sha| report.changes.iter().position(|entry| entry.sha == sha))
+            .unwrap_or(0);
+        if let Some(panel) = self.blame_panel.as_mut() {
+            panel.column_name = report.column_name.clone();
+            panel.selected = selected;
+            panel.state = BlameState::Ready(Box::new(report));
+        }
+        self.mode = Mode::Blame;
+        self.status = format!(
+            "「谁的锅」：{source} 索引 {count} 条（这一行被改过 {row_commits} 次），正在补扫最近提交…"
+        );
+    }
+
     /// 后台追溯完成：回填面板与状态栏。
     pub fn apply_blame(&mut self, result: Result<crate::blame::BlameReport, String>) {
+        let selected_sha = self.blame_selected().map(|entry| entry.sha.clone());
         let Some(panel) = self.blame_panel.as_mut() else {
             return;
         };
@@ -1505,19 +1526,28 @@ impl App {
             Ok(report) => {
                 let count = report.changes.len();
                 panel.column_name = report.column_name.clone();
-                panel.selected = 0;
+                panel.selected = selected_sha
+                    .and_then(|sha| report.changes.iter().position(|entry| entry.sha == sha))
+                    .unwrap_or(0);
                 self.status = if count == 0 {
-                    format!(
-                        "「谁的锅」：扫了 {} 个提交，这格没有被改过{}",
-                        report.commits_scanned,
-                        if report.truncated {
-                            "（更早的历史未扫）"
-                        } else {
-                            ""
-                        }
-                    )
+                    if report.row_commits > 0 {
+                        format!(
+                            "「谁的锅」：这列没改过，但这一行在 {} 个提交里被改过（改的是别的列）",
+                            report.row_commits
+                        )
+                    } else {
+                        format!(
+                            "「谁的锅」：扫了 {} 个提交，这格没有被改过{}",
+                            report.commits_scanned,
+                            if report.truncated {
+                                "（更早的历史未扫）"
+                            } else {
+                                ""
+                            }
+                        )
+                    }
                 } else {
-                    format!("「谁的锅」：{} 条变更", count)
+                    format!("「谁的锅」：{} 条变更（来源 {}）", count, report.source)
                 };
                 panel.state = BlameState::Ready(Box::new(report));
             }

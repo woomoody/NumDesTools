@@ -138,6 +138,10 @@
   `--depth`（默认 100）限制扫描多少个「改动过该表」的提交；内部多取一个更旧的提交只作参照，
   所以 `--depth 1` 也能判断最新那次改动（参照版本本身不出现在 `changes` 里）
 - `changes` 按**新 → 旧**排列；每条归因给**引入该值的那个提交**；工作区里还没提交的改动记为 `sha: "worktree"`
+- 两条路径合并：`lua`（导出产物 `Assets/LuaScripts/Tables/<表>.lua.txt` 的 git 历史，全历史、秒级，字符串值是导出字面量即带引号）
+  + `xlsx`（逐版本扫，兜底，也是最近未导表改动的权威来源）。每条带 `source`，整体在 `source` 字段里标 `lua`/`xlsx`/`lua+xlsx`
+- `lua_note`：没用上 lua 索引时的原因（没找到 Unity 工程 / 没导出 / pickaxe 无命中）；`row_commits`：pickaxe 命中的「行级提交」数
+  （本列没改动但这一行被改过时，用它解释「为什么这列是空的」）
 - `truncated: true` 表示窗口被 `--depth` 截断、还有更早的历史没扫
 - `blame` 不接受 `@版本`（它本身就遍历 git 历史）：给了只会打印一行提示，仍按当前工作区文件追溯
 
@@ -151,9 +155,10 @@
     "column_name": "name", "key_column": "id", "row_key": "1001",
     "current": "新", "worktree_dirty": false,
     "commits_scanned": 12, "truncated": false,
+    "source": "lua+xlsx", "lua_note": null, "row_commits": 7,
     "changes": [
       { "sha": "0123abcd...", "short": "0123abcd", "author": "tester", "date": "2026-10-18",
-        "subject": "改名字", "before": "旧", "after": "新" }
+        "subject": "改名字", "before": "旧", "after": "新", "source": "lua" }
     ]
   },
   "error": null

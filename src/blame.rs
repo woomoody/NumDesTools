@@ -7,7 +7,13 @@
 //! - 逐提交取出该表的 blob（复用 `git_version` 的按提交缓存），流式读目标 sheet、
 //!   找到行键即停，只看目标列的值；值相对「更新的版本」变了就记一条。
 //!
-//! 性能（大表必须靠这三条，否则历史一深就卡死）：
+//! 两条路径（快的在前）：
+//! 1. **lua 索引**（`crate::blame_lua`，移植 C# 的 `CellGitHistoryLuaIndex`）：查导出产物
+//!    `Assets/LuaScripts/Tables/<表>.lua.txt` 的 git 历史（纯文本 + pickaxe），秒级覆盖全历史；
+//! 2. **xlsx 逐版本**（本文件）：兜底，也是最近改动的权威来源（lua 是导表快照，滞后）。
+//!    两条都走后会合并：lua 当基础链，xlsx 只扫最近 [`TAIL_DEPTH`] 个提交补未导表的尾部。
+//!
+//! 性能（xlsx 路径必须靠这三条，否则历史一深就卡死）：
 //! 1. 只解析目标 sheet 且**命中行键立即停止**（`stream_sheet_rows` 的回调返回 false）；
 //! 2. 每个提交的 blob 由 `git_version` 缓存到 `%LOCALAPPDATA%\lazyxlsx\git\`；
 //! 3. `depth` 限制扫描的提交数（默认 [`DEFAULT_DEPTH`]），并在结果里标注 `truncated`；
@@ -21,8 +27,12 @@ use crate::io::stream::{stream_sheet_rows, StreamOptions};
 use crate::io::XlsxError;
 use crate::model::CellAddress;
 
-/// 默认最多扫描多少个「改动过该表」的提交（可用 `--depth` 覆盖）。
+/// 默认最多扫描多少个「改动过该表」的提交（走 xlsx 路径时的窗口；可用 `--depth` 覆盖）。
 pub const DEFAULT_DEPTH: usize = 100;
+
+/// lua 索引命中后，xlsx 侧只扫这么多个提交补「还没导表的」最近改动。
+/// 实测 xlsx 逐版本约 0.4s/提交，所以这个值不能大；深度需求由 lua 侧的全历史覆盖。
+pub const TAIL_DEPTH: usize = 20;
 
 /// 字段名所在行（1 基）：第 2 行。
 pub const ROW_FIELD_NAMES: usize = 2;
@@ -62,6 +72,8 @@ pub struct BlameEntry {
     pub before: Option<String>,
     /// 更新一版的值（即这一提交把值改成了什么）
     pub after: Option<String>,
+    /// 这条来自哪条路径：`worktree` / `xlsx` / `lua`
+    pub source: String,
 }
 
 /// 追溯结果。
@@ -83,6 +95,14 @@ pub struct BlameReport {
     pub truncated: bool,
     /// 工作区文件与 HEAD 不一致（最新的那条改动还没提交）
     pub worktree_dirty: bool,
+    /// 链的来源：`lua` / `xlsx` / `lua+xlsx`
+    pub source: String,
+    /// lua 索引没走通的原因（走通时为 None）
+    pub lua_note: Option<String>,
+    /// pickaxe 命中的「行级提交」数：本列没改动但这一行被改过时用来说明情况
+    pub row_commits: usize,
+    /// 只出了 lua 那一段、xlsx 尾部还在补扫（TUI 两段式用）
+    pub partial: bool,
     /// 工作区当前值
     pub current: Option<String>,
     pub changes: Vec<BlameEntry>,
@@ -102,6 +122,290 @@ pub fn blame(
     depth: usize,
     cache_dir: Option<&Path>,
 ) -> Result<BlameReport, BlameError> {
+    blame_with_lua_index(path, sheet, row, col, key_col, depth, cache_dir, None)
+}
+
+/// 同 [`blame`]，但可传入**已经算好的 lua 查询结果**（TUI 两段式复用第一段，避免查两遍）。
+#[allow(clippy::too_many_arguments)]
+pub fn blame_with_lua_index(
+    path: &Path,
+    sheet: &str,
+    row: usize,
+    col: usize,
+    key_col: Option<usize>,
+    depth: usize,
+    cache_dir: Option<&Path>,
+    precomputed: Option<Result<crate::blame_lua::LuaIndex, String>>,
+) -> Result<BlameReport, BlameError> {
+    let prepared = prepare(path, sheet, row, col, key_col, cache_dir)?;
+
+    // ---- 快路径：导出产物 lua 索引（全历史，秒级）----
+    let lua_result = precomputed.unwrap_or_else(|| {
+        crate::blame_lua::query_cached(
+            &prepared.path,
+            sheet,
+            &prepared.row_key,
+            &prepared.column_name,
+            prepared.cache.as_deref(),
+        )
+    });
+    let (lua_events, lua_note, row_commits, lua_newest) = match lua_result {
+        Ok(index) => (
+            index.events,
+            None,
+            index.row_commits,
+            index.newest_commit_date,
+        ),
+        Err(reason) => (Vec::new(), Some(reason), 0, None),
+    };
+    // lua 走通时 xlsx 只扫最近一小段（补还没导表的改动）；没走通就按用户给的 depth 全扫
+    let scan_depth = if lua_note.is_none() {
+        depth.min(TAIL_DEPTH)
+    } else {
+        depth
+    };
+
+    // 历史提交（新 → 旧，只取改动过该表的）。
+    // 多取一个：窗口里最早那个提交只当「更旧的参照」，否则 depth=1 时什么都判断不出来。
+    // 再多取一个（不取 blob）只用来判断「还有没有更早的历史」，避免 truncated 误报。
+    // lua 已经覆盖到 `lua_newest` 那天：xlsx 只补这之后的新提交（未导表的改动）
+    let since = lua_newest.as_deref();
+    let probe = git_log(
+        &prepared.repo_root,
+        &prepared.relative_path,
+        scan_depth.saturating_add(2),
+        since,
+    )?;
+    let truncated = probe.len() > scan_depth.saturating_add(1);
+    let commits: Vec<CommitMeta> = probe
+        .into_iter()
+        .take(scan_depth.saturating_add(1))
+        .collect();
+
+    // 先为每个提交取一份「该行的值」快照（新 → 旧）
+    let mut snapshots: Vec<(CommitMeta, Option<String>)> = Vec::with_capacity(commits.len());
+    for commit in &commits {
+        let version = git_version::resolve_with_cache(
+            &prepared.path,
+            &commit.sha,
+            prepared.cache.as_deref(),
+        )?;
+        let value = value_at_key(
+            &version.temp_path,
+            sheet,
+            prepared.key_col_index,
+            &prepared.row_key,
+            col - 1,
+        )?;
+        snapshots.push((commit.clone(), value));
+    }
+    let scanned = snapshots.len();
+    // 注意：带 `--since` 时扫到的第一个提交**不一定是 HEAD**，所以 HEAD 的值要单独取，
+    // 否则会把「HEAD 与工作区其实一致」误报成一条「未提交」。
+    let head_value = {
+        let head =
+            git_version::resolve_with_cache(&prepared.path, "HEAD", prepared.cache.as_deref())?;
+        value_at_key(
+            &head.temp_path,
+            sheet,
+            prepared.key_col_index,
+            &prepared.row_key,
+            col - 1,
+        )?
+    };
+
+    let mut changes: Vec<BlameEntry> = Vec::new();
+    let mut worktree_dirty = false;
+    if let Some(entry) = worktree_entry(&head_value, &prepared.current) {
+        worktree_dirty = true;
+        changes.push(entry);
+    }
+    // 归因规则：值从 `older` 变成 `value` —— 这次变更属于**引入 value 的那个提交**，
+    // 不是保留 older 的更旧提交（否则会张冠李戴，把锅甩给上一版）。
+    for index in 0..snapshots.len() {
+        let (commit, value) = &snapshots[index];
+        let Some((_, older)) = snapshots.get(index + 1) else {
+            // 窗口里最早的提交没有更旧的参照，无法判断它改了什么
+            break;
+        };
+        if value != older {
+            changes.push(BlameEntry {
+                sha: commit.sha.clone(),
+                short: short_sha(&commit.sha),
+                author: commit.author.clone(),
+                date: commit.date.clone(),
+                subject: commit.subject.clone(),
+                before: older.clone(),
+                after: value.clone(),
+                source: String::from("xlsx"),
+            });
+        }
+    }
+
+    Ok(build_report(
+        &prepared,
+        changes,
+        lua_events,
+        lua_note,
+        row_commits,
+        scanned,
+        truncated,
+        worktree_dirty,
+        false,
+    ))
+}
+
+/// 只跑 lua 那一段（TUI 两段式的第一段，秒级返回）：lua 不可用 → `Ok(None)`。
+#[allow(clippy::type_complexity)]
+pub fn blame_lua_stage(
+    path: &Path,
+    sheet: &str,
+    row: usize,
+    col: usize,
+    key_col: Option<usize>,
+    cache_dir: Option<&Path>,
+) -> Result<Option<(BlameReport, crate::blame_lua::LuaIndex)>, BlameError> {
+    let prepared = prepare(path, sheet, row, col, key_col, cache_dir)?;
+    let Ok(index) = crate::blame_lua::query_cached(
+        &prepared.path,
+        sheet,
+        &prepared.row_key,
+        &prepared.column_name,
+        prepared.cache.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    // 工作区标记要 HEAD 里这一格的值（一次 blob 解析，便宜）
+    let head = git_version::resolve_with_cache(&prepared.path, "HEAD", prepared.cache.as_deref())?;
+    let head_value = value_at_key(
+        &head.temp_path,
+        sheet,
+        prepared.key_col_index,
+        &prepared.row_key,
+        col - 1,
+    )?;
+    let mut changes: Vec<BlameEntry> = Vec::new();
+    let mut worktree_dirty = false;
+    if let Some(entry) = worktree_entry(&head_value, &prepared.current) {
+        worktree_dirty = true;
+        changes.push(entry);
+    }
+    let row_commits = index.row_commits;
+    let report = build_report(
+        &prepared,
+        changes,
+        index.events.clone(),
+        None,
+        row_commits,
+        0,
+        false,
+        worktree_dirty,
+        true,
+    );
+    Ok(Some((report, index)))
+}
+
+/// 工作区与 HEAD 不一致时的那条「未提交」。
+fn worktree_entry(head_value: &Option<String>, current: &Option<String>) -> Option<BlameEntry> {
+    if head_value == current {
+        return None;
+    }
+    Some(BlameEntry {
+        sha: String::from("worktree"),
+        short: String::from("worktree"),
+        author: String::new(),
+        date: String::from("（未提交）"),
+        subject: String::from("工作区改动"),
+        before: head_value.clone(),
+        after: current.clone(),
+        source: String::from("worktree"),
+    })
+}
+
+/// 合并 lua 事件 + xlsx 尾部，按日期倒序（worktree 恒在最前），组装报告。
+#[allow(clippy::too_many_arguments)]
+fn build_report(
+    prepared: &Prepared,
+    mut changes: Vec<BlameEntry>,
+    lua_events: Vec<crate::blame_lua::LuaEvent>,
+    lua_note: Option<String>,
+    row_commits: usize,
+    scanned: usize,
+    truncated: bool,
+    worktree_dirty: bool,
+    partial: bool,
+) -> BlameReport {
+    let xlsx_shas: std::collections::HashSet<String> =
+        changes.iter().map(|entry| entry.sha.clone()).collect();
+    changes.extend(
+        lua_events
+            .into_iter()
+            .filter(|event| !xlsx_shas.contains(&event.sha))
+            .map(|event| {
+                let short = short_sha(&event.sha);
+                BlameEntry {
+                    sha: event.sha,
+                    short,
+                    author: event.author,
+                    date: event.date,
+                    subject: event.subject,
+                    before: event.before,
+                    after: event.after,
+                    source: String::from("lua"),
+                }
+            }),
+    );
+    let has_worktree = changes.first().is_some_and(|entry| entry.sha == "worktree");
+    let (worktree, mut rest): (Vec<BlameEntry>, Vec<BlameEntry>) = if has_worktree {
+        let mut iter = changes.into_iter();
+        let first: Vec<BlameEntry> = iter.next().into_iter().collect();
+        (first, iter.collect())
+    } else {
+        (Vec::new(), changes)
+    };
+    // 日期前 10 字符是 `YYYY-MM-DD`：lua（%ai）与 xlsx（--date=short）都能这样比
+    rest.sort_by(|left, right| right.date.get(..10).cmp(&left.date.get(..10)));
+    let mut changes = worktree;
+    changes.extend(rest);
+
+    let source = match (
+        changes.iter().any(|entry| entry.source == "lua"),
+        changes.iter().any(|entry| entry.source == "xlsx"),
+    ) {
+        (true, true) => String::from("lua+xlsx"),
+        (true, false) => String::from("lua"),
+        _ => String::from("xlsx"),
+    };
+
+    BlameReport {
+        sheet: prepared.sheet.clone(),
+        cell: prepared.cell.clone(),
+        row: prepared.row,
+        col: prepared.col,
+        column_name: prepared.column_name.clone(),
+        key_column: prepared.key_column.clone(),
+        row_key: prepared.row_key.clone(),
+        commits_scanned: scanned,
+        truncated,
+        worktree_dirty,
+        source,
+        lua_note,
+        row_commits,
+        current: prepared.current.clone(),
+        changes,
+        partial,
+    }
+}
+
+/// 公共准备阶段：校验行列 → 定位仓库 → 算出列名/行键列/行键/当前值。
+fn prepare(
+    path: &Path,
+    sheet: &str,
+    row: usize,
+    col: usize,
+    key_col: Option<usize>,
+    cache_dir: Option<&Path>,
+) -> Result<Prepared, BlameError> {
     if row < ROW_DATA_START {
         return Err(BlameError::HeaderRow(row));
     }
@@ -109,8 +413,6 @@ pub fn blame(
 
     // 仓库定位 + HEAD 版本缓存：复用 @版本 那套（同时给出 repo_root / 仓内相对路径）。
     let head = git_version::resolve_with_cache(path, "HEAD", cache.as_deref())?;
-    let repo_root = head.repo_root.clone();
-    let relative_path = head.relative_path.clone();
 
     // 第 2 行字段名：目标列名 + 行键列
     let fields = read_row(path, sheet, ROW_FIELD_NAMES)?;
@@ -139,61 +441,9 @@ pub fn blame(
     if row_key.trim().is_empty() {
         return Err(BlameError::EmptyRowKey { row, key_column });
     }
-    let current = work_row.get(col - 1).cloned();
 
-    // 历史提交（新 → 旧，只取改动过该表的）。
-    // 多取一个：窗口里最早那个提交只当「更旧的参照」，否则 depth=1 时什么都判断不出来。
-    // 再多取一个（不取 blob）只用来判断「还有没有更早的历史」，避免 truncated 误报。
-    let probe = git_log(&repo_root, &relative_path, depth.saturating_add(2))?;
-    let truncated = probe.len() > depth.saturating_add(1);
-    let commits: Vec<CommitMeta> = probe.into_iter().take(depth.saturating_add(1)).collect();
-
-    // 先为每个提交取一份「该行的值」快照（新 → 旧）
-    let mut snapshots: Vec<(CommitMeta, Option<String>)> = Vec::with_capacity(commits.len());
-    for commit in &commits {
-        let version = git_version::resolve_with_cache(path, &commit.sha, cache.as_deref())?;
-        let value = value_at_key(&version.temp_path, sheet, key_col_index, &row_key, col - 1)?;
-        snapshots.push((commit.clone(), value));
-    }
-    let scanned = snapshots.len();
-    let head_value = snapshots.first().and_then(|(_, value)| value.clone());
-
-    let mut changes: Vec<BlameEntry> = Vec::new();
-    // 工作区与 HEAD 不一致 → 最新那条变更属于「未提交」
-    let worktree_dirty = head_value != current;
-    if worktree_dirty {
-        changes.push(BlameEntry {
-            sha: String::from("worktree"),
-            short: String::from("worktree"),
-            author: String::new(),
-            date: String::from("（未提交）"),
-            subject: String::from("工作区改动"),
-            before: head_value.clone(),
-            after: current.clone(),
-        });
-    }
-    // 归因规则：值从 `older` 变成 `value` —— 这次变更属于**引入 value 的那个提交**，
-    // 不是保留 older 的更旧提交（否则会张冠李戴，把锅甩给上一版）。
-    for index in 0..snapshots.len() {
-        let (commit, value) = &snapshots[index];
-        let Some((_, older)) = snapshots.get(index + 1) else {
-            // 窗口里最早的提交没有更旧的参照，无法判断它改了什么
-            break;
-        };
-        if value != older {
-            changes.push(BlameEntry {
-                sha: commit.sha.clone(),
-                short: short_sha(&commit.sha),
-                author: commit.author.clone(),
-                date: commit.date.clone(),
-                subject: commit.subject.clone(),
-                before: older.clone(),
-                after: value.clone(),
-            });
-        }
-    }
-
-    Ok(BlameReport {
+    Ok(Prepared {
+        path: path.to_path_buf(),
         sheet: sheet.to_string(),
         cell: CellAddress {
             row: row - 1,
@@ -204,13 +454,30 @@ pub fn blame(
         col,
         column_name,
         key_column,
+        key_col_index,
         row_key,
-        commits_scanned: scanned,
-        truncated,
-        worktree_dirty,
-        current,
-        changes,
+        current: work_row.get(col - 1).cloned(),
+        repo_root: head.repo_root.clone(),
+        relative_path: head.relative_path.clone(),
+        cache,
     })
+}
+
+/// 准备阶段的产物。
+struct Prepared {
+    path: PathBuf,
+    sheet: String,
+    cell: String,
+    row: usize,
+    col: usize,
+    column_name: String,
+    key_column: String,
+    key_col_index: usize,
+    row_key: String,
+    current: Option<String>,
+    repo_root: PathBuf,
+    relative_path: String,
+    cache: Option<PathBuf>,
 }
 
 /// 读某一行（1 基）的全部单元格；命中即停止流式读取。
@@ -264,16 +531,20 @@ fn git_log(
     repo_root: &Path,
     relative_path: &str,
     depth: usize,
+    since: Option<&str>,
 ) -> Result<Vec<CommitMeta>, BlameError> {
-    let args = vec![
+    let mut args = vec![
         String::from("log"),
         String::from("--format=%H%x1f%an%x1f%ad%x1f%s"),
         String::from("--date=short"),
         String::from("-n"),
         depth.max(1).to_string(),
-        String::from("--"),
-        relative_path.to_string(),
     ];
+    if let Some(date) = since {
+        args.push(format!("--since={date}"));
+    }
+    args.push(String::from("--"));
+    args.push(relative_path.to_string());
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_root)
@@ -313,6 +584,9 @@ fn short_sha(sha: &str) -> String {
 /// 后台追溯线程送回的更新。
 #[derive(Debug, Clone)]
 pub enum BlameUpdate {
+    /// 第一段：只出 lua 索引（秒级），xlsx 尾部还在扫
+    Partial(BlameReport),
+    /// 最终结果（lua + xlsx 尾部）
     Done(Result<BlameReport, String>),
 }
 
@@ -335,14 +609,27 @@ impl BlameJob {
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = blame(
+            // 第一段：lua 索引（导出产物，全历史，秒级）→ 先让用户看到东西，
+            // 结果顺带交给第二段复用，避免同一次查询跑两遍。
+            let cache = cache_dir.as_deref();
+            let mut lua_for_stage2 = None;
+            match blame_lua_stage(&path, &sheet, row, col, key_col, cache) {
+                Ok(Some((report, index))) => {
+                    let _ = tx.send(BlameUpdate::Partial(report));
+                    lua_for_stage2 = Some(Ok(index));
+                }
+                Ok(None) => {}
+                Err(_) => {} // 准备阶段的问题留给最终结果统一报错
+            }
+            let result = blame_with_lua_index(
                 &path,
                 &sheet,
                 row,
                 col,
                 key_col,
                 depth,
-                cache_dir.as_deref(),
+                cache,
+                lua_for_stage2,
             )
             .map_err(|err| err.to_string());
             let _ = tx.send(BlameUpdate::Done(result));
@@ -350,11 +637,13 @@ impl BlameJob {
         Self { rx, done: false }
     }
 
-    /// 非阻塞取结果（只有一个更新）。
+    /// 非阻塞取更新（先 Partial 后 Done）。
     pub fn poll(&mut self) -> Option<BlameUpdate> {
         match self.rx.try_recv() {
             Ok(update) => {
-                self.done = true;
+                if matches!(update, BlameUpdate::Done(_)) {
+                    self.done = true;
+                }
                 Some(update)
             }
             Err(_) => None,

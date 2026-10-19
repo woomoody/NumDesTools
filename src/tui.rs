@@ -294,9 +294,13 @@ fn pump_blame(job: &mut Option<BlameJob>, app: &mut App) {
     let Some(active) = job.as_mut() else {
         return;
     };
-    if let Some(BlameUpdate::Done(result)) = active.poll() {
-        app.apply_blame(result);
-        *job = None;
+    match active.poll() {
+        Some(BlameUpdate::Partial(report)) => app.apply_blame_partial(report),
+        Some(BlameUpdate::Done(result)) => {
+            app.apply_blame(result);
+            *job = None;
+        }
+        None => {}
     }
 }
 
