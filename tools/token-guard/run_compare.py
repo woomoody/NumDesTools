@@ -19,9 +19,10 @@ SETTINGS = Path.home() / ".claude" / "settings.json"
 BACKUP = SETTINGS.with_suffix(".json.compare-bak")
 OUT_DIR = Path.home() / "Documents" / "tmp" / "token-guard-compare"
 
+# 不指定工具：让模型自己选 Read/Grep/Bash，才是守门的真实使用场景
 PROMPT = (
-    "请读取文件 {path}，找出标记 TOKEN_ANCHOR 所在的行，"
-    "并只回答该行的完整内容（包含 TOKEN_ANCHOR 那个标记）。"
+    "文件 {path} 里有一行包含标记 TOKEN_ANCHOR，"
+    "请找出它并只回答该行的完整内容（包含 TOKEN_ANCHOR 那个标记）。"
 )
 
 
