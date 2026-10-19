@@ -28,7 +28,7 @@ Codex 无拦截点，已排除。
 
 - **用量上限**（代码 `usage_cap`）：当天用量超过 `rules.toml` 的 `daily_token_limit` 就暂停工具调用。这是**可控**功能，防止用量失控，**不是省 token 的证据**。用量取快照基线与本地账本的较大值；快照落后时以本地账本为准；快照缺失则放行。
 - **守门（省 token 的来源）**：拦截超大文件的整文件读取，逼模型分段读。
-- **对照（待做）**：同一任务开/关守门各跑 N 次，记录真实 token、轮数、答案是否正确。这才是"省了多少、质量降没降"的证据。真实 token 数来源已验证：`claude -p --output-format json` 输出含 `usage.input_tokens`、`usage.output_tokens`、`usage.cache_read_input_tokens`、`usage.cache_creation_input_tokens`，另有 `num_turns`（轮数）与 `total_cost_usd`。
+- **对照（已做，结果见下）**：同一任务开/关守门各跑 N 次，记录真实 token、轮数、答案是否正确。这才是"省了多少、质量降没降"的证据。真实 token 数来源已验证：`claude -p --output-format json` 输出含 `usage.input_tokens`、`usage.output_tokens`、`usage.cache_read_input_tokens`、`usage.cache_creation_input_tokens`，另有 `num_turns`（轮数）与 `total_cost_usd`。
 
 ## 决策
 
@@ -81,3 +81,17 @@ Codex 无拦截点，已排除。
 2. Bash `cat`、`terminal` 里的 `cat`/`sed` 可绕过 Read 守门。
 3. 桌面版是否加载同一配置未验证。
 4. 每次调用都启动一个 Python 进程，有启动开销。
+
+## 对照结果（第一轮，n=3）
+
+任务：1000 行文件，标记在第 501 行，问标记所在行的完整内容。`run_compare.py` 运行，守门关时临时移除 token-guard 条目并在结束后恢复。
+
+| 组 | 平均 token | 平均轮数 | 正确率 | 明细（token/轮数） |
+|---|---|---|---|---|
+| 守门关 | 325,564 | 2.0 | 100% | 331,821/2 · 313,063/2 · 331,809/2 |
+| 守门开 | 476,261 | 3.0 | 100% | 641,870/4 · 473,891/3 · 313,023/2 |
+
+结论（只针对这一任务、n=3）：
+- 守门开平均多花约 46% token，多 1 轮，**没有省 token**。
+- 守门开的 3 次里，2 次被拦（日志 BLOCK Read），被拦后多 1–2 轮；1 次未被拦，结果与守门关相同。
+- 当前策略（拦截整文件读取）不成立。省 token 的假设需要修正。

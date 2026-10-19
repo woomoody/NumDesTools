@@ -98,71 +98,13 @@ def _check_size(path, rules):
     return False, msg
 
 
-SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "NumDesTools.Tests" / "token_stats_history.json"
-LEDGER_PATH = Path.home() / "Documents" / "tmp" / "token-guard-ledger.json"
-
-
-def record_usage(day, tokens, ledger_path=None):
-    """把当天本地放行/拦截的字节数累加到账本（快照落后时的实时补充）。"""
-    ledger_path = ledger_path or LEDGER_PATH
-    ledger = {}
-    if ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    ledger[day] = ledger.get(day, 0) + tokens
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    ledger_path.write_text(json.dumps(ledger, ensure_ascii=False), encoding="utf-8")
-
-
-def check_usage_cap(day, limit, snapshot_path=None, ledger_path=None):
-    """返回 (ok, message)。快照基线 + 本地账本取较大者；快照缺失则放行（fail-open）。"""
-    snapshot_path = snapshot_path or SNAPSHOT_PATH
-    ledger_path = ledger_path or LEDGER_PATH
-    try:
-        snap_total = 0
-        if snapshot_path.exists():
-            daily = json.loads(snapshot_path.read_text(encoding="utf-8")).get("daily", {})
-            row = daily.get(day, {})
-            snap_total = sum(row.get(k, 0) for k in ("input", "output", "cache_read", "cache_write"))
-        local_total = 0
-        if ledger_path.exists():
-            local_total = json.loads(ledger_path.read_text(encoding="utf-8")).get(day, 0)
-        used = max(snap_total, local_total)
-    except (OSError, ValueError) as exc:
-        log(f"ERROR usage_cap fail-open {exc!r}")
-        return True, ""
-
-    if used < limit:
-        return True, ""
-    return False, f"token-guard: 当天 token 用量 {used} 已达到上限 {limit}，暂停工具调用。"
-
-
-def today():
-    return datetime.now().strftime("%Y-%m-%d")
-
-
-def estimate_tokens(event):
-    # ponytail: 4 字节约 1 token 的粗估，不做真实 tokenizer；精确数字以快照为准
-    path = (event.get("tool_input") or {}).get("file_path") or (event.get("tool_input") or {}).get("path")
-    if not path or not os.path.isfile(path):
-        return 0
-    return os.path.getsize(path) // 4
-
-
 def run_hook(stdin_text, rules=None):
     """hook 入口。返回进程退出码。"""
     try:
         rules = rules or load_rules()
         event = json.loads(stdin_text or "{}")
-        limit = rules.get("daily_token_limit")
-        if limit is not None:
-            ok, msg = check_usage_cap(today(), limit)
-            if not ok:
-                print(msg, file=sys.stderr)
-                log(f"USAGE-CAP-PAUSE {msg}")
-                return 2
         allow, msg = decide(event, rules)
         if allow:
-            record_usage(today(), estimate_tokens(event))
             return 0
         print(msg, file=sys.stderr)
         log(f"BLOCK {event.get('tool_name')} {msg}")
