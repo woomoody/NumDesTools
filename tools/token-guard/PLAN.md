@@ -3,7 +3,13 @@
 ## 目标
 
 在调用前拦截会浪费 token 的操作（超大文件整文件读取），做到 harness 强制，而不是靠提示词。
-适配范围：**Claude Code 与 Hermes**（CLI 与桌面版）。Codex 无拦截点，已排除。
+
+**当前范围：Claude Code CLI。** 先把 CLI 做到有效果，再适配其他端：
+1. Claude Code CLI（当前）
+2. Claude Code 桌面版（CLI 有效果后）
+3. Hermes（CLI 有效果后）
+
+Codex 无拦截点，已排除。
 
 ## 已核实的协议事实
 
