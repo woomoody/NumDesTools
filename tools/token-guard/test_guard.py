@@ -136,6 +136,52 @@ class LogPathTest(unittest.TestCase):
 
 
 
+class AdviseModeTest(unittest.TestCase):
+    """advise 模式：不拦截，只通过 additionalContext 给模型分段读取的建议。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.big = self.dir / "big.txt"
+        write_lines(self.big, 10)
+        self.rules = dict(RULES, mode="advise")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_advise_big_read_exits_0_with_context(self):
+        import io
+        payload = json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(self.big)}})
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            code = guard.run_hook(payload, self.rules)
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("offset", ctx)
+        self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+
+    def test_advise_small_read_silent(self):
+        import io
+        small = self.dir / "small.txt"
+        write_lines(small, 2)
+        payload = json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(small)}})
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            code = guard.run_hook(payload, self.rules)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_env_overrides_mode(self):
+        with unittest.mock.patch.dict(os.environ, {"TOKEN_GUARD_MODE": "block"}):
+            self.assertEqual(guard.resolve_mode(dict(RULES, mode="advise")), "block")
+
+    def test_default_mode_is_block(self):
+        with unittest.mock.patch.dict(os.environ, {}):
+            os.environ.pop("TOKEN_GUARD_MODE", None)
+            self.assertEqual(guard.resolve_mode(RULES), "block")
+
+
 class ExitCodeTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

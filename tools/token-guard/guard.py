@@ -98,6 +98,11 @@ def _check_size(path, rules):
     return False, msg
 
 
+def resolve_mode(rules):
+    """block：拦截（exit 2）；advise：只给建议（additionalContext），不拦。环境变量优先，便于对照切换。"""
+    return os.environ.get("TOKEN_GUARD_MODE") or rules.get("mode", "block")
+
+
 def run_hook(stdin_text, rules=None):
     """hook 入口。返回进程退出码。"""
     try:
@@ -106,8 +111,11 @@ def run_hook(stdin_text, rules=None):
         allow, msg = decide(event, rules)
         if allow:
             return 0
+        log(f"{resolve_mode(rules).upper()} {event.get('tool_name')} {msg}")
+        if resolve_mode(rules) == "advise":
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}}, ensure_ascii=False))
+            return 0
         print(msg, file=sys.stderr)
-        log(f"BLOCK {event.get('tool_name')} {msg}")
         return 2
     except Exception as exc:  # fail-open：守门自身出错不能卡住工具调用
         print(f"token-guard 出错，已放行（fail-open）：{exc!r}", file=sys.stderr)

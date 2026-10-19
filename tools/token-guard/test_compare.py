@@ -42,6 +42,24 @@ class ParseResultTest(unittest.TestCase):
             compare.parse_result("not json")
 
 
+class RunnerModeTest(unittest.TestCase):
+    def test_mode_env_is_passed_to_claude(self):
+        import os
+        from unittest import mock
+        import run_compare
+
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured["env"] = kwargs.get("env")
+            return mock.Mock(stdout=json.dumps({"result": "x", "num_turns": 1, "usage": {}}))
+
+        with mock.patch("run_compare.subprocess.run", side_effect=fake_run):
+            with mock.patch.dict(os.environ, {}):
+                run_compare.run_once("p", None, mode="advise")
+        self.assertEqual(captured["env"]["TOKEN_GUARD_MODE"], "advise")
+
+
 class SummarizeTest(unittest.TestCase):
     def test_mean_tokens_and_correct_rate(self):
         runs = [
