@@ -101,6 +101,8 @@ pub struct BlameReport {
     pub lua_note: Option<String>,
     /// pickaxe 命中的「行级提交」数：本列没改动但这一行被改过时用来说明情况
     pub row_commits: usize,
+    /// 整行视角：改动过这一行的提交 + 每次动到的字段（lua 不可用时为空）
+    pub row_view: Vec<crate::blame_lua::RowCommit>,
     /// 只出了 lua 那一段、xlsx 尾部还在补扫（TUI 两段式用）
     pub partial: bool,
     /// 工作区当前值
@@ -149,14 +151,15 @@ pub fn blame_with_lua_index(
             prepared.cache.as_deref(),
         )
     });
-    let (lua_events, lua_note, row_commits, lua_newest) = match lua_result {
+    let (lua_events, lua_note, row_commits, lua_newest, lua_rows) = match lua_result {
         Ok(index) => (
             index.events,
             None,
             index.row_commits,
             index.newest_commit_date,
+            index.rows,
         ),
-        Err(reason) => (Vec::new(), Some(reason), 0, None),
+        Err(reason) => (Vec::new(), Some(reason), 0, None, Vec::new()),
     };
     // lua 走通时 xlsx 只扫最近一小段（补还没导表的改动）；没走通就按用户给的 depth 全扫
     let scan_depth = if lua_note.is_none() {
@@ -246,6 +249,7 @@ pub fn blame_with_lua_index(
         &prepared,
         changes,
         lua_events,
+        lua_rows,
         lua_note,
         row_commits,
         scanned,
@@ -295,6 +299,7 @@ pub fn blame_lua_stage(
         &prepared,
         changes,
         index.events.clone(),
+        index.rows.clone(),
         None,
         row_commits,
         0,
@@ -328,6 +333,7 @@ fn build_report(
     prepared: &Prepared,
     mut changes: Vec<BlameEntry>,
     lua_events: Vec<crate::blame_lua::LuaEvent>,
+    row_view: Vec<crate::blame_lua::RowCommit>,
     lua_note: Option<String>,
     row_commits: usize,
     scanned: usize,
@@ -391,6 +397,7 @@ fn build_report(
         source,
         lua_note,
         row_commits,
+        row_view,
         current: prepared.current.clone(),
         changes,
         partial,
@@ -632,6 +639,27 @@ impl BlameJob {
                 lua_for_stage2,
             )
             .map_err(|err| err.to_string());
+            let _ = tx.send(BlameUpdate::Done(result));
+        });
+        Self { rx, done: false }
+    }
+
+    /// 只跑 lua 索引的后台任务（光标行预热用；结果只进缓存，不产生中间更新）。
+    pub fn spawn_lua_only(
+        path: PathBuf,
+        sheet: String,
+        row: usize,
+        col: usize,
+        cache_dir: Option<PathBuf>,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = match blame_lua_stage(&path, &sheet, row, col, None, cache_dir.as_deref())
+            {
+                Ok(Some((report, _))) => Ok(report),
+                Ok(None) => Err(String::from("这张表没有可用的导出 lua 索引")),
+                Err(err) => Err(err.to_string()),
+            };
             let _ = tx.send(BlameUpdate::Done(result));
         });
         Self { rx, done: false }

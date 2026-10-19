@@ -210,7 +210,20 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.status = message;
             }
         }
-        AppAction::BlameMove(delta) if app.mode == Mode::Blame => app.blame_move(delta),
+        AppAction::BlameMove(delta) if app.mode == Mode::Blame => {
+            // 整行视角移动的是「提交」，列视角移动的是「列变更」
+            let row_scope = app
+                .blame_panel
+                .as_ref()
+                .map(|panel| panel.scope == crate::app::BlameScope::Row)
+                .unwrap_or(false);
+            if row_scope {
+                app.blame_row_move(delta);
+            } else {
+                app.blame_move(delta);
+            }
+        }
+        AppAction::BlameToggleScope if app.mode == Mode::Blame => app.blame_toggle_scope(),
         AppAction::BlameClose if app.mode == Mode::Blame => app.close_blame(),
         AppAction::BlameOpenVersion if app.mode == Mode::Blame => {
             if let Err(message) = app.blame_open_selected() {

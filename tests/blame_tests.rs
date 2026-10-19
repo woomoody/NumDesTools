@@ -286,7 +286,7 @@ fn added_row_reports_none_before() {
 // ---------------- 「谁的锅」面板（TUI，B 键） ----------------
 
 /// 用 fixture 的真文件路径 + 内存模型造一个 App（模型内容与 xlsx 对齐）。
-fn panel_app(f: &Fixture) -> App {
+fn panel_app(book: &Path) -> App {
     let sheet = SheetModel {
         name: String::from("Sheet1"),
         rows: 4,
@@ -321,7 +321,7 @@ fn panel_app(f: &Fixture) -> App {
     )
     .expect("app");
     app.set_viewport(20, 6);
-    app.set_workbook_path(&f.book);
+    app.set_workbook_path(book);
     app
 }
 
@@ -366,7 +366,7 @@ fn panel_starts_loading_then_shows_report() {
     let f = Fixture::new();
     commit_change(&f, "新", "改名字");
 
-    let mut app = panel_app(&f);
+    let mut app = panel_app(&f.book);
     app.cursor = CellAddress { row: 2, col: 2 }; // C3
     app.start_blame().expect("应能打开面板");
     assert_eq!(app.mode, Mode::Blame);
@@ -407,7 +407,7 @@ fn panel_starts_loading_then_shows_report() {
 #[test]
 fn panel_rejects_header_rows() {
     let f = Fixture::new();
-    let mut app = panel_app(&f);
+    let mut app = panel_app(&f.book);
     app.cursor = CellAddress { row: 0, col: 0 };
     let err = app.start_blame().expect_err("表头行应被拒");
     assert!(err.contains("第 3 行起"), "提示要说清从第几行起：{err}");
@@ -422,7 +422,7 @@ fn panel_rejects_header_rows() {
 #[test]
 fn panel_shows_failure_for_hash_column() {
     let f = Fixture::new();
-    let mut app = panel_app(&f);
+    let mut app = panel_app(&f.book);
     app.cursor = CellAddress { row: 2, col: 1 }; // B3：B 列字段名是 #备注
     app.start_blame().expect("面板应打开（列规则校验在追溯里）");
     let err = blame(&f.book, "Sheet1", 3, 2, None, 50, Some(&f.cache))
@@ -446,7 +446,7 @@ fn panel_enter_opens_the_selected_version() {
     // 让 resolve() 也把 blob 落到临时缓存，别写用户真实目录
     std::env::set_var("LAZYXLSX_GIT_CACHE", f.cache.as_os_str());
 
-    let mut app = panel_app(&f);
+    let mut app = panel_app(&f.book);
     app.cursor = CellAddress { row: 2, col: 2 };
     app.start_blame().expect("start");
     let report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
@@ -515,7 +515,7 @@ fn requested_file_name(path: &Path) -> String {
 fn panel_renders_change_lines_like_lazygit() {
     let f = Fixture::new();
     commit_change(&f, "新", "改名字");
-    let mut app = panel_app(&f);
+    let mut app = panel_app(&f.book);
     app.cursor = CellAddress { row: 2, col: 2 };
     app.start_blame().expect("start");
     let report = blame(&f.book, "Sheet1", 3, 3, None, 50, Some(&f.cache)).expect("blame");
@@ -673,4 +673,120 @@ fn lua_failure_falls_back_to_xlsx_with_a_reason() {
     assert!(report.lua_note.is_some(), "应说明为什么没用 lua");
     assert_eq!(report.changes.len(), 1);
     assert_eq!(report.changes[0].source, "xlsx");
+}
+
+#[test]
+fn row_view_lists_every_changed_field() {
+    let f = LuaFixture::new();
+    // 第二个提交：改 name，同时新增 kind 字段（整行视角两条都要看得到）
+    std::fs::write(
+        &f.lua,
+        "-- 测试表\nlocal t = {\n\t[1001] = { id = 1001, name = \"v2\", kind = \"new\" },\n}\nreturn t\n",
+    )
+    .expect("write lua");
+    write_book(&f.book, &book_xml("v2", None));
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "改名并加字段"]);
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    assert!(
+        !report.row_view.is_empty(),
+        "整行视角应有内容：{:#?}",
+        report.changes
+    );
+    let newest = &report.row_view[0];
+    let names: Vec<&str> = newest.fields.iter().map(|c| c.field.as_str()).collect();
+    assert!(names.contains(&"name"), "应看到 name：{names:?}");
+    assert!(names.contains(&"kind"), "应看到新增的 kind：{names:?}");
+    let name_change = newest
+        .fields
+        .iter()
+        .find(|c| c.field == "name")
+        .expect("name 变更");
+    assert_eq!(name_change.before.as_deref(), Some("\"v1\""));
+    assert_eq!(name_change.after.as_deref(), Some("\"v2\""));
+    let kind_change = newest
+        .fields
+        .iter()
+        .find(|c| c.field == "kind")
+        .expect("kind 新增");
+    assert_eq!(kind_change.before, None, "新增字段没有旧值");
+}
+
+#[test]
+fn panel_row_scope_renders_fields_and_toggles_back() {
+    let f = LuaFixture::new();
+    f.commit("v2", "改名字");
+    let mut app = panel_app(&f.book);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    // 面板用真实 lua 结果（fixture 的 xlsx 与 lua 同内容）
+    app.start_blame().expect("start");
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    app.apply_blame(Ok(report));
+    assert!(app.blame_len() >= 1);
+    // 建行 + 改名 = 2 条提交
+    assert_eq!(app.blame_row_len(), 2, "整行视角应有建行+改名两条提交");
+
+    app.blame_toggle_scope();
+    let screen = compact(&render(&app));
+    assert!(screen.contains("整行"), "标题应标整行：{screen}");
+    assert!(screen.contains("name"), "应列出字段名：{screen}");
+    assert!(
+        screen.contains("v1") && screen.contains("v2"),
+        "应列出旧值→新值：{screen}"
+    );
+    assert!(screen.contains("a:整行/单列"), "底部要有切换提示");
+
+    // 整行视角下移动/打开不 panic，且能切回来
+    app.blame_row_move(5);
+    app.blame_toggle_scope();
+    let back = compact(&render(&app));
+    assert!(back.contains("单列"), "应切回单列");
+}
+
+#[test]
+fn prefetch_waits_for_idle_and_asks_once_per_row() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new();
+    let mut app = panel_app(&f.book);
+    app.set_prefetch_idle(Duration::from_millis(100));
+    let t0 = Instant::now();
+    app.cursor = CellAddress { row: 2, col: 2 };
+
+    assert!(app.poll_prefetch_at(t0).is_none(), "刚移动不该预热");
+    assert!(
+        app.poll_prefetch_at(t0 + Duration::from_millis(50))
+            .is_none(),
+        "没到 idle 时长"
+    );
+    let request = app
+        .poll_prefetch_at(t0 + Duration::from_millis(200))
+        .expect("光标停稳后应给一次请求");
+    assert_eq!(request.sheet, "Sheet1");
+    assert_eq!(request.row, 3, "1 基行号");
+    assert_eq!(request.col, 3);
+    assert!(
+        app.poll_prefetch_at(t0 + Duration::from_millis(400))
+            .is_none(),
+        "同一行只预热一次"
+    );
+
+    // 换一行 → 重新计时
+    app.cursor = CellAddress { row: 3, col: 2 };
+    assert!(app
+        .poll_prefetch_at(t0 + Duration::from_millis(500))
+        .is_none());
+    assert!(
+        app.poll_prefetch_at(t0 + Duration::from_millis(700))
+            .is_some(),
+        "换行稳定后应再预热"
+    );
+
+    // 面板打开 / 非普通模式时不预热
+    app.mode = Mode::Blame;
+    app.cursor = CellAddress { row: 2, col: 2 };
+    assert!(app.poll_prefetch_at(t0 + Duration::from_secs(5)).is_none());
+    app.mode = Mode::Normal;
+    app.prefetch_enabled = false;
+    assert!(app.poll_prefetch_at(t0 + Duration::from_secs(6)).is_none());
 }

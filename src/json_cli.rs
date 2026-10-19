@@ -492,6 +492,25 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
         })
         .collect::<Vec<_>>();
 
+    let row_view = report
+        .row_view
+        .iter()
+        .map(|commit| {
+            json!({
+                "sha": commit.sha,
+                "short": &commit.sha[..commit.sha.len().min(8)],
+                "date": commit.date,
+                "author": commit.author,
+                "subject": commit.subject,
+                "fields": commit.fields.iter().map(|change| json!({
+                    "field": change.field,
+                    "before": change.before,
+                    "after": change.after,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+
     Ok(JsonOutcome {
         data: json!({
             "sheet": report.sheet,
@@ -509,6 +528,7 @@ fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, Json
             "lua_note": report.lua_note,
             "row_commits": report.row_commits,
             "changes": changes,
+            "row_view": row_view,
         }),
         findings: false,
     })

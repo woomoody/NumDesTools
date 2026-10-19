@@ -15,6 +15,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// 缓存结构版本：改动 `LuaIndex` 字段语义时必须 +1，否则旧缓存会被当成新结构读出来
+/// （`serde(default)` 会让新字段静默变默认值，比报错更难查）。
+const CACHE_VERSION: u32 = 2;
+
 /// 一条列变更事件（来自 lua.txt 的 git 历史）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LuaEvent {
@@ -28,6 +32,24 @@ pub struct LuaEvent {
     pub after: Option<String>,
 }
 
+/// 一行里某个字段的变化（整行视角用）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RowFieldChange {
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// 改动过某一行的提交，附上这次动到的字段（整行视角用）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RowCommit {
+    pub sha: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+    pub fields: Vec<RowFieldChange>,
+}
+
 /// lua 索引查询结果。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LuaIndex {
@@ -37,6 +59,9 @@ pub struct LuaIndex {
     pub row_commits: usize,
     /// 本列真实变更（新 → 旧）
     pub events: Vec<LuaEvent>,
+    /// 整行视角：改动过这一行的提交 + 每次动到的字段（新 → 旧；与 events 同一次解析产出）
+    #[serde(default)]
+    pub rows: Vec<RowCommit>,
     /// pickaxe 里最新的那条提交日期（`YYYY-MM-DD`）；xlsx 尾部只扫这之后的新提交
     pub newest_commit_date: Option<String>,
     pub elapsed_ms: u128,
@@ -76,7 +101,13 @@ pub fn query_cached(
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(
-        &(head.as_str(), base.as_str(), row_key, col_name),
+        &(
+            CACHE_VERSION,
+            head.as_str(),
+            base.as_str(),
+            row_key,
+            col_name,
+        ),
         &mut hasher,
     );
     let digest = std::hash::Hasher::finish(&hasher);
@@ -146,10 +177,10 @@ fn query_uncached(
         ));
     }
 
-    let mut events = Vec::new();
+    let mut rows: Vec<RowCommit> = Vec::new();
     for commit in &commits {
-        let mut old_value: Option<String> = None;
-        let mut new_value: Option<String> = None;
+        let mut old_fields: Vec<(String, String)> = Vec::new();
+        let mut new_fields: Vec<(String, String)> = Vec::new();
         for line in &commit.patch {
             let bytes = line.as_bytes();
             if bytes.is_empty() || (bytes[0] != b'-' && bytes[0] != b'+') {
@@ -162,30 +193,76 @@ fn query_uncached(
             if !row_line_matches(line, row_key) {
                 continue;
             }
-            let value = extract_field_value(line, col_name);
+            let fields = parse_fields(&line[1..]);
             if bytes[0] == b'-' {
-                old_value = value;
+                old_fields = fields;
             } else {
-                new_value = value;
+                new_fields = fields;
             }
         }
-        // 只记本列真实变化（含创建/删除）；其它列改动导致的行 diff 在这里被滤掉
-        if old_value != new_value {
-            events.push(LuaEvent {
+        // 只记真实变化的字段（含创建/删除）；其它无关行在这里被滤掉
+        let old_map: std::collections::HashMap<&str, &str> = old_fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let changed: Vec<RowFieldChange> = new_fields
+            .iter()
+            .map(|(name, value)| {
+                let before = old_map.get(name.as_str()).map(|text| (*text).to_string());
+                RowFieldChange {
+                    field: name.clone(),
+                    before: before.clone(),
+                    after: Some(value.clone()),
+                }
+            })
+            .chain(old_fields.iter().filter_map(|(name, value)| {
+                if new_fields.iter().any(|(other, _)| other == name) {
+                    None
+                } else {
+                    Some(RowFieldChange {
+                        field: name.clone(),
+                        before: Some(value.clone()),
+                        after: None,
+                    })
+                }
+            }))
+            .filter(|change| change.before != change.after)
+            .collect();
+        if !changed.is_empty() {
+            rows.push(RowCommit {
                 sha: commit.sha.clone(),
                 date: commit.date.clone(),
                 author: commit.author.clone(),
                 subject: commit.subject.clone(),
-                before: old_value,
-                after: new_value,
+                fields: changed,
             });
         }
     }
+
+    // 列视角直接从整行视角派生：同一列在这条提交里真的变了才算
+    let mut events = Vec::new();
+    for row in &rows {
+        for change in &row.fields {
+            if change.field == col_name {
+                events.push(LuaEvent {
+                    sha: row.sha.clone(),
+                    date: row.date.clone(),
+                    author: row.author.clone(),
+                    subject: row.subject.clone(),
+                    before: change.before.clone(),
+                    after: change.after.clone(),
+                });
+            }
+        }
+    }
+    // 只保留 creation / deletion 之外的普通变化顺序：git log 已是新 → 旧，字段顺序按仓库原样
+    events.sort_by(|left, right| right.date.get(..10).cmp(&left.date.get(..10)));
 
     Ok(LuaIndex {
         source: target,
         row_commits: commits.len(),
         events,
+        rows,
         newest_commit_date: commits
             .first()
             .and_then(|commit| commit.date.get(..10).map(str::to_string)),
@@ -315,13 +392,9 @@ fn regex_escape(text: &str) -> String {
     out
 }
 
-/// 从 `[键] = { a=1, col=v, b={1,2} }` 里取 `col` 的原始 lua 片段（列缺失 → None）。
-fn extract_field_value(line: &str, col_name: &str) -> Option<String> {
-    let needle = format!("{col_name} = ");
-    let byte_index = line.find(&needle)? + needle.len();
-    let chars: Vec<char> = line.chars().collect();
-    // `find` 给的是字节下标，行里有中文（字符串值）时两者不等，必须换算成字符下标
-    let mut i = chars.iter().take(byte_index).count();
+/// 读取一个 lua 值：字符串（带转义）/ 配平花括号的表 / 裸值。返回 (原文, 下一个下标)。
+fn read_lua_value(chars: &[char], start: usize) -> (String, usize) {
+    let mut i = start;
     let mut out = String::new();
     match chars.get(i) {
         Some('"') => {
@@ -341,7 +414,6 @@ fn extract_field_value(line: &str, col_name: &str) -> Option<String> {
                     break;
                 }
             }
-            Some(out)
         }
         Some('{') => {
             let mut depth = 0i32;
@@ -360,21 +432,50 @@ fn extract_field_value(line: &str, col_name: &str) -> Option<String> {
                 out.push(chars[i]);
                 i += 1;
             }
-            Some(out)
         }
         _ => {
             while i < chars.len() && chars[i] != ',' && chars[i] != '}' {
                 out.push(chars[i]);
                 i += 1;
             }
-            let trimmed = out.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
         }
     }
+    (out.trim().to_string(), i)
+}
+
+/// 解析一行 lua 表里的所有 `字段 = 值`（整行视角用）。
+fn parse_fields(line: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            i += 1;
+        }
+        let name: String = chars[start..i].iter().collect();
+        let mut j = i;
+        while j < chars.len() && chars[j] == ' ' {
+            j += 1;
+        }
+        if j >= chars.len() || chars[j] != '=' {
+            continue; // 不是赋值，继续往后扫
+        }
+        j += 1;
+        while j < chars.len() && chars[j] == ' ' {
+            j += 1;
+        }
+        let (value, next) = read_lua_value(&chars, j);
+        if !value.is_empty() {
+            out.push((name, value));
+        }
+        i = next.max(i + 1);
+    }
+    out
 }
 
 fn relative_slash_path(root: &Path, file: &Path) -> String {
@@ -469,18 +570,30 @@ mod tests {
     }
 
     #[test]
-    fn extract_field_handles_strings_braces_and_bare() {
-        let line = r#"[1] = { id = 1, name = "a\"b", list = {{1,2},{3}}, flag = , last = 9 }"#;
-        assert_eq!(extract_field_value(line, "id").as_deref(), Some("1"));
-        assert_eq!(
-            extract_field_value(line, "name").as_deref(),
-            Some(r#""a\"b""#)
-        );
-        assert_eq!(
-            extract_field_value(line, "list").as_deref(),
-            Some("{{1,2},{3}}")
-        );
-        assert_eq!(extract_field_value(line, "last").as_deref(), Some("9"));
-        assert_eq!(extract_field_value(line, "missing"), None);
+    fn parse_fields_reads_every_assignment() {
+        let line =
+            r#"[76440112] = { id = 76440112, name = "地图", list = {{1,2},{3}}, flag = true }"#;
+        let fields = parse_fields(line);
+        let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["id", "name", "list", "flag"]);
+        assert_eq!(fields[1].1, r#""地图""#);
+        assert_eq!(fields[2].1, "{{1,2},{3}}");
+    }
+
+    #[test]
+    fn parse_fields_handles_strings_braces_and_bare() {
+        let line = r#"[1] = { id = 1, name = "a\"b", list = {{1,2},{3}}, last = 9 }"#;
+        let fields = parse_fields(line);
+        let get = |key: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("id"), Some("1"));
+        assert_eq!(get("name"), Some(r#""a\"b""#));
+        assert_eq!(get("list"), Some("{{1,2},{3}}"));
+        assert_eq!(get("last"), Some("9"));
+        assert_eq!(get("missing"), None);
     }
 }

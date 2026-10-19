@@ -185,6 +185,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
         },
         Mode::Blame => match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('B') => Some(AppAction::BlameClose),
+            KeyCode::Char('a') => Some(AppAction::BlameToggleScope),
             KeyCode::Enter => Some(AppAction::BlameOpenVersion),
             KeyCode::Down | KeyCode::Char('j') => Some(AppAction::BlameMove(1)),
             KeyCode::Up | KeyCode::Char('k') => Some(AppAction::BlameMove(-1)),

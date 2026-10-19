@@ -142,6 +142,9 @@
   + `xlsx`（逐版本扫，兜底，也是最近未导表改动的权威来源）。每条带 `source`，整体在 `source` 字段里标 `lua`/`xlsx`/`lua+xlsx`
 - `lua_note`：没用上 lua 索引时的原因（没找到 Unity 工程 / 没导出 / pickaxe 无命中）；`row_commits`：pickaxe 命中的「行级提交」数
   （本列没改动但这一行被改过时，用它解释「为什么这列是空的」）
+- `row_view`：**整行视角**（TUI 面板里 `a` 切换）。一次 pickaxe 顺带解析这一行**所有字段**的变化，
+  按提交（新 → 旧）列出 `fields`（字段名 + 旧值/新值，新增字段 `before = null`、删除字段 `after = null`）；
+  lua 不可用时为空数组
 - `truncated: true` 表示窗口被 `--depth` 截断、还有更早的历史没扫
 - `blame` 不接受 `@版本`（它本身就遍历 git 历史）：给了只会打印一行提示，仍按当前工作区文件追溯
 
@@ -156,6 +159,11 @@
     "current": "新", "worktree_dirty": false,
     "commits_scanned": 12, "truncated": false,
     "source": "lua+xlsx", "lua_note": null, "row_commits": 7,
+    "row_view": [
+      { "sha": "…", "short": "…", "date": "2026-10-19 15:01:28 +0800", "author": "mona",
+        "subject": "764401背包组id+飞行图标添加",
+        "fields": [ { "field": "bgm", "before": null, "after": "\"lte_62006\"" } ] }
+    ],
     "changes": [
       { "sha": "0123abcd...", "short": "0123abcd", "author": "tester", "date": "2026-10-18",
         "subject": "改名字", "before": "旧", "after": "新", "source": "lua" }

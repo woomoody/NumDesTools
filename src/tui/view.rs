@@ -1,4 +1,4 @@
-use crate::app::{column_label, App, BlameState, Mode};
+use crate::app::{column_label, App, BlameScope, BlameState, Mode};
 use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -126,7 +126,7 @@ fn draw_health_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(block, popup);
 }
 
-/// 「谁的锅」面板：j/k 选择、Enter 打开那一版、Esc 关闭。
+/// 「谁的锅」面板：j/k 选择、Enter 打开那一版、a 切整行/单列、Esc 关闭。
 fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let Some(panel) = app.blame_panel.as_ref() else {
         return;
@@ -137,7 +137,7 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
     match &panel.state {
         BlameState::Loading => {
             text.push(Line::from("正在追溯 git 历史…"));
-            text.push(Line::from("（逐版本读取，大表可能要几秒）"));
+            text.push(Line::from("（导出产物 lua 索引优先，命中后通常 1~3 秒）"));
         }
         BlameState::Failed(message) => {
             text.push(
@@ -159,56 +159,80 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
                     .unwrap_or("(空)")
             )));
             text.push(Line::from(String::new()));
-            if report.changes.is_empty() {
-                let hint = if report.row_commits > 0 {
-                    format!(
-                        "这列没有被改过，但这一行在 {} 个提交里改过（改的是别的列）",
-                        report.row_commits
-                    )
-                } else {
-                    String::from("这一段历史里这格没有被改过")
-                };
-                text.push(Line::from(hint));
-            }
-            let list_height = area.height.saturating_sub(9) as usize;
-            let window = report.changes.len().min(list_height.max(1)).max(1);
-            let start = panel.selected.saturating_sub(window.saturating_sub(1));
-            for (offset, entry) in report.changes.iter().skip(start).take(window).enumerate() {
-                let index = start + offset;
-                let marker = if index == panel.selected {
-                    "▸ "
-                } else {
-                    "  "
-                };
-                let before = entry.before.as_deref().unwrap_or("(还没有这行)");
-                let after = entry.after.as_deref().unwrap_or("(删掉了)");
-                let worktree = if entry.sha == "worktree" {
-                    "（未提交）"
-                } else {
-                    ""
-                };
-                let line = format!(
-                    "{marker}{} {} {}{} | {} → {}",
-                    entry.short, entry.date, entry.author, worktree, before, after
-                );
-                let style = if index == panel.selected {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
-                } else if entry.sha == "worktree" {
-                    Style::default().fg(Color::Yellow)
-                } else {
-                    Style::default().fg(Color::White)
-                };
-                text.push(Line::from(line).style(style));
-                let subject = format!(
-                    "      {}{}",
-                    if entry.sha == "worktree" {
-                        ""
+            match panel.scope {
+                BlameScope::Column => {
+                    if report.changes.is_empty() {
+                        let hint = if report.row_commits > 0 {
+                            format!(
+                                "这列没有被改过，但这一行在 {} 个提交里改过（改的是别的列）——按 a 看整行",
+                                report.row_commits
+                            )
+                        } else {
+                            String::from("这一段历史里这格没有被改过")
+                        };
+                        text.push(Line::from(hint));
+                    }
+                    let list_height = area.height.saturating_sub(9) as usize;
+                    let window = report.changes.len().min(list_height.max(1)).max(1);
+                    let start = panel.selected.saturating_sub(window.saturating_sub(1));
+                    for (offset, entry) in
+                        report.changes.iter().skip(start).take(window).enumerate()
+                    {
+                        let index = start + offset;
+                        let marker = if index == panel.selected {
+                            "▸ "
+                        } else {
+                            "  "
+                        };
+                        let before = entry.before.as_deref().unwrap_or("(还没有这行)");
+                        let after = entry.after.as_deref().unwrap_or("(删掉了)");
+                        let worktree = if entry.sha == "worktree" {
+                            "（未提交）"
+                        } else {
+                            ""
+                        };
+                        let line = format!(
+                            "{marker}{} {} {}{} | {} → {}",
+                            entry.short, entry.date, entry.author, worktree, before, after
+                        );
+                        let style = if index == panel.selected {
+                            Style::default().fg(Color::Black).bg(Color::Cyan)
+                        } else if entry.sha == "worktree" {
+                            Style::default().fg(Color::Yellow)
+                        } else {
+                            Style::default().fg(Color::White)
+                        };
+                        text.push(Line::from(line).style(style));
+                        text.push(
+                            Line::from(format!("      提交：{}", entry.subject))
+                                .style(Style::default().fg(Color::Gray)),
+                        );
+                    }
+                }
+                BlameScope::Row => {
+                    if report.row_view.is_empty() {
+                        text.push(Line::from("整行视角需要导出产物（lua）索引，这张表没有"));
                     } else {
-                        "提交："
-                    },
-                    entry.subject
-                );
-                text.push(Line::from(subject).style(Style::default().fg(Color::Gray)));
+                        let lines = app.blame_row_lines();
+                        let first = lines
+                            .iter()
+                            .position(|(group, _)| *group == panel.row_selected)
+                            .unwrap_or(0);
+                        let list_height = area.height.saturating_sub(9) as usize;
+                        let window = lines.len().min(list_height.max(1)).max(1);
+                        let start = first.min(lines.len().saturating_sub(1));
+                        for (group, line) in lines.iter().skip(start).take(window) {
+                            let style = if *group == panel.row_selected {
+                                Style::default().fg(Color::Black).bg(Color::Cyan)
+                            } else if line.contains("(删除)") || line.contains("(无)") {
+                                Style::default().fg(Color::Yellow)
+                            } else {
+                                Style::default().fg(Color::White)
+                            };
+                            text.push(Line::from(line.clone()).style(style));
+                        }
+                    }
+                }
             }
             text.push(Line::from(String::new()));
             let tail = if report.partial {
@@ -237,8 +261,14 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, app: &App) {
         }
     }
     text.push(Line::from(String::new()));
-    text.push(Line::from("Enter: 打开这一版 | j/k: 选择 | Esc: 关闭"));
-    let title = format!("谁的锅 {cell_text} · {}", panel.sheet_name);
+    text.push(Line::from(
+        "Enter: 打开这一版 | j/k: 选择 | a: 整行/单列 | Esc: 关闭",
+    ));
+    let scope = match panel.scope {
+        BlameScope::Column => "单列",
+        BlameScope::Row => "整行",
+    };
+    let title = format!("谁的锅 {cell_text} · {} · {scope}", panel.sheet_name);
     let popup = centered_rect(92, 74, area);
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title(title))
@@ -698,7 +728,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Mode::Sheets => String::from("↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消"),
         Mode::Health => String::from("j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭"),
-        Mode::Blame => String::from("j/k 选择 | Enter 打开这一版 | Esc 关闭"),
+        Mode::Blame => String::from("j/k 选择 | Enter 打开这一版 | a 整行/单列 | Esc 关闭"),
         Mode::Help => String::from("Esc 或 ? 关闭帮助"),
         Mode::QuitConfirm => String::from("s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消"),
         Mode::OpenPath => String::from("输入路径 | Enter 打开 | Esc 取消"),

@@ -80,6 +80,8 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
     let mut loader: Option<SheetLoader> = None;
     // 「谁的锅」追溯（git 历史遍历，放到 UI 线程外）
     let mut blame_job: Option<BlameJob> = None;
+    // 光标行预热：结果只进缓存
+    let mut prefetch_job: Option<BlameJob> = None;
     let mut autostart_suppressed: Option<usize> = None;
     let started = std::time::Instant::now();
     let mut traced_first_draw = false;
@@ -90,6 +92,7 @@ pub fn run(path: &Path, app: &mut App) -> Result<(), TuiError> {
         let first_rows_before = app.sheet_loaded_rows(app.sheet_index).unwrap_or(0);
         pump_loader(&mut loader, app);
         pump_blame(&mut blame_job, app);
+        pump_prefetch(&mut prefetch_job, app);
 
         let mut grid = None;
         terminal.draw(|frame| {
@@ -301,6 +304,27 @@ fn pump_blame(job: &mut Option<BlameJob>, app: &mut App) {
             *job = None;
         }
         None => {}
+    }
+}
+
+/// 光标行预热：把光标停稳那一行的 lua 索引先算进缓存（按 B 时秒开）。
+fn pump_prefetch(job: &mut Option<BlameJob>, app: &mut App) {
+    if let Some(active) = job.as_mut() {
+        // 结果只用于填缓存，取走即可
+        let _ = active.poll();
+        if active.is_done() {
+            *job = None;
+        }
+        return; // 同时只跑一个，避免和 B 抢 git
+    }
+    if let Some(request) = app.poll_prefetch() {
+        *job = Some(BlameJob::spawn_lua_only(
+            request.path,
+            request.sheet,
+            request.row,
+            request.col,
+            None,
+        ));
     }
 }
 

@@ -108,6 +108,20 @@ pub enum BlameState {
     Failed(String),
 }
 
+/// 短提交号（面板显示用）。
+fn short8(sha: &str) -> String {
+    sha.get(..8).unwrap_or(sha).to_string()
+}
+
+/// 「谁的锅」面板的视角：单列 / 整行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlameScope {
+    /// 只看光标所在列（默认）
+    Column,
+    /// 这一行所有被改动过的字段（`a` 切换）
+    Row,
+}
+
 /// 「谁的锅」面板（模态，`B` 打开）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlamePanel {
@@ -116,8 +130,12 @@ pub struct BlamePanel {
     /// 目标列名（第 2 行字段名；加载完成后由追溯结果回填）
     pub column_name: String,
     pub state: BlameState,
-    /// 当前高亮的变更条目下标
+    /// 当前高亮的变更条目下标（列视角）
     pub selected: usize,
+    /// 视角：列 / 整行
+    pub scope: BlameScope,
+    /// 当前高亮的提交下标（整行视角）
+    pub row_selected: usize,
 }
 
 /// 交给 TUI 层去后台线程执行的追溯请求（App 不自己开线程，便于测试注入）。
@@ -134,6 +152,7 @@ pub enum AppAction {
     /// 「谁的锅」：追溯光标所在格的值变化链
     StartBlame,
     BlameMove(isize),
+    BlameToggleScope,
     BlameClose,
     BlameOpenVersion,
     Move {
@@ -398,6 +417,13 @@ pub struct App {
     pub blame_panel: Option<BlamePanel>,
     /// 待 TUI 层起后台线程的追溯请求
     pub blame_request: Option<BlameRequest>,
+    /// 光标行预热开关（后台把光标所在行的 lua 索引先算好，按 B 时秒开）
+    pub prefetch_enabled: bool,
+    /// 预热前要求光标稳定多久（测试可缩短）
+    prefetch_idle: std::time::Duration,
+    prefetch_since: std::time::Instant,
+    prefetch_cursor: (usize, usize, usize),
+    prefetch_done_for: Option<(usize, usize)>,
     /// 打开临时表前所在的工作表（关闭时回到这里）
     pub temp_sheet_origin: Option<usize>,
     /// sheet 列表浮层的选中项
@@ -491,6 +517,11 @@ impl App {
             pending_find: None,
             blame_panel: None,
             blame_request: None,
+            prefetch_enabled: true,
+            prefetch_idle: std::time::Duration::from_millis(2500),
+            prefetch_since: std::time::Instant::now(),
+            prefetch_cursor: (usize::MAX, usize::MAX, usize::MAX),
+            prefetch_done_for: None,
             temp_sheet_origin: None,
             sheet_picker_selected: 0,
             view: ViewState::default(),
@@ -1479,6 +1510,8 @@ impl App {
             column_name,
             state: BlameState::Loading,
             selected: 0,
+            scope: BlameScope::Column,
+            row_selected: 0,
         });
         self.blame_request = Some(BlameRequest {
             path,
@@ -1494,6 +1527,60 @@ impl App {
     /// TUI 层取走后台请求（取走后自行 spawn 线程）。
     pub fn take_blame_request(&mut self) -> Option<BlameRequest> {
         self.blame_request.take()
+    }
+
+    /// 测试用：缩短预热等待。
+    pub fn set_prefetch_idle(&mut self, idle: std::time::Duration) {
+        self.prefetch_idle = idle;
+    }
+
+    /// 光标行预热：光标在同一行稳定 `prefetch_idle` 后，给出一次「只算 lua 索引」的请求，
+    /// 由 TUI 层丢到后台跑（结果只进缓存，不动界面）。同一行只预热一次。
+    pub fn poll_prefetch(&mut self) -> Option<BlameRequest> {
+        self.poll_prefetch_at(std::time::Instant::now())
+    }
+
+    pub fn poll_prefetch_at(&mut self, now: std::time::Instant) -> Option<BlameRequest> {
+        if !self.prefetch_enabled || self.mode != Mode::Normal || self.blame_panel.is_some() {
+            return None;
+        }
+        let cursor = (self.sheet_index, self.cursor.row, self.cursor.col);
+        if cursor != self.prefetch_cursor {
+            self.prefetch_cursor = cursor;
+            self.prefetch_since = now;
+            return None;
+        }
+        if now.duration_since(self.prefetch_since) < self.prefetch_idle {
+            return None;
+        }
+        let row_target = (self.sheet_index, self.cursor.row);
+        if self.prefetch_done_for == Some(row_target) {
+            return None;
+        }
+        // 懒加载表要等这一行真的落下来（否则行键读不到）
+        if self
+            .sheet_loaded_rows(self.sheet_index)
+            .map(|loaded| loaded <= self.cursor.row)
+            .unwrap_or(true)
+        {
+            return None;
+        }
+        if self.temp_sheet_index == Some(self.sheet_index) {
+            return None;
+        }
+        let some_path = self
+            .git_origin()
+            .or_else(|| self.workbook_path())
+            .map(std::path::Path::to_path_buf);
+        let path = some_path?;
+        let sheet = self.workbook.sheet(self.sheet_index)?;
+        self.prefetch_done_for = Some(row_target);
+        Some(BlameRequest {
+            path,
+            sheet: sheet.name.clone(),
+            row: self.cursor.row + 1,
+            col: self.cursor.col + 1,
+        })
     }
 
     /// 第一段（lua 索引）到达：立刻显示，选中项按 sha 保留。
@@ -1566,6 +1653,87 @@ impl App {
         }
     }
 
+    /// 切换视角（列 ↔ 整行）。
+    pub fn blame_toggle_scope(&mut self) {
+        let Some(panel) = self.blame_panel.as_mut() else {
+            return;
+        };
+        panel.scope = match panel.scope {
+            BlameScope::Column => BlameScope::Row,
+            BlameScope::Row => BlameScope::Column,
+        };
+        self.status = match panel.scope {
+            BlameScope::Column => format!("「谁的锅」：单列视角（{}）", panel.column_name),
+            BlameScope::Row => String::from("「谁的锅」：整行视角（这一行被改过的字段）"),
+        };
+    }
+
+    /// 整行视角的行文：`(提交下标, 文本)`，同一提交的续行共用下标（选中高亮用）。
+    pub fn blame_row_lines(&self) -> Vec<(usize, String)> {
+        let Some(BlameState::Ready(report)) = self.blame_panel.as_ref().map(|panel| &panel.state)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (index, commit) in report.row_view.iter().enumerate() {
+            out.push((
+                index,
+                format!(
+                    "{} {} {} | 改了 {} 个字段",
+                    short8(&commit.sha),
+                    commit.date.get(..10).unwrap_or(&commit.date),
+                    commit.author,
+                    commit.fields.len()
+                ),
+            ));
+            for change in commit.fields.iter().take(3) {
+                out.push((
+                    index,
+                    format!(
+                        "      {}: {} → {}",
+                        change.field,
+                        change.before.as_deref().unwrap_or("(无)"),
+                        change.after.as_deref().unwrap_or("(删除)")
+                    ),
+                ));
+            }
+            if commit.fields.len() > 3 {
+                out.push((
+                    index,
+                    format!("      …还有 {} 个字段", commit.fields.len() - 3),
+                ));
+            }
+            out.push((index, String::new()));
+        }
+        out
+    }
+
+    pub fn blame_row_len(&self) -> usize {
+        match self.blame_panel.as_ref().map(|panel| &panel.state) {
+            Some(BlameState::Ready(report)) => report.row_view.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn blame_row_move(&mut self, delta: isize) {
+        let len = self.blame_row_len() as isize;
+        if len == 0 {
+            return;
+        }
+        if let Some(panel) = self.blame_panel.as_mut() {
+            panel.row_selected = (panel.row_selected as isize + delta).clamp(0, len - 1) as usize;
+        }
+    }
+
+    /// 整行视角里选中的那条提交（Enter 打开它）。
+    pub fn blame_row_selected(&self) -> Option<&crate::blame_lua::RowCommit> {
+        let selected = self.blame_panel.as_ref().map(|panel| panel.row_selected)?;
+        match self.blame_panel.as_ref().map(|panel| &panel.state) {
+            Some(BlameState::Ready(report)) => report.row_view.get(selected),
+            _ => None,
+        }
+    }
+
     pub fn blame_move(&mut self, delta: isize) {
         let len = self.blame_len() as isize;
         if len == 0 {
@@ -1596,8 +1764,32 @@ impl App {
 
     /// 面板里 Enter：把选中的那一版解析成缓存副本，交给既有的打开流程。
     pub fn blame_open_selected(&mut self) -> Result<(), String> {
-        let Some(entry) = self.blame_selected().cloned() else {
-            return Err(String::from("没有可打开的版本"));
+        // 整行视角下选中的是「提交」，同样能打开那一版
+        let row_scope = self
+            .blame_panel
+            .as_ref()
+            .map(|panel| panel.scope == BlameScope::Row)
+            .unwrap_or(false);
+        let entry = if row_scope {
+            let Some(commit) = self.blame_row_selected().cloned() else {
+                return Err(String::from("没有可打开的版本"));
+            };
+            let short = short8(&commit.sha);
+            crate::blame::BlameEntry {
+                sha: commit.sha,
+                short,
+                author: commit.author,
+                date: commit.date,
+                subject: commit.subject,
+                before: None,
+                after: None,
+                source: String::from("lua"),
+            }
+        } else {
+            let Some(entry) = self.blame_selected().cloned() else {
+                return Err(String::from("没有可打开的版本"));
+            };
+            entry
         };
         if entry.sha == "worktree" {
             return Err(String::from("这是工作区还没提交的改动，没有对应版本可打开"));
