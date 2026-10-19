@@ -1,0 +1,60 @@
+# token-guard 计划
+
+## 目标
+
+在调用前拦截会浪费 token 的操作（超大文件整文件读取），做到 harness 强制，而不是靠提示词。
+适配范围：**Claude Code 与 Hermes**（CLI 与桌面版）。Codex 无拦截点，已排除。
+
+## 已核实的协议事实
+
+| 项目 | Claude Code | Hermes |
+|---|---|---|
+| 配置位置 | `~/.claude/settings.json` 的 `hooks.PreToolUse` | `config.yaml` 顶层 `hooks:`，按事件名分组 |
+| 读文件工具名 | `Read`，参数 `file_path`/`offset`/`limit` | `read_file`，参数 `path`/`offset`/`limit` |
+| 命令工具名 | `Bash` | `terminal` |
+| stdin | `tool_name`、`tool_input`、`session_id`、`cwd` 等 | `tool_name`、`tool_input`、`session_id`、`cwd`、`profile` 等 |
+| 拒绝方式 | exit 2，原因写 stderr | exit 2（pre_tool_call 有效） |
+| 出错默认 | fail-open | fail-open，`fail_closed: true` 可改 |
+| 首次审批 | 无 | 需审批：TTY 提示或 `HERMES_ACCEPT_HOOKS=1` |
+| 桌面版 | 文档称共用 settings.json，**未实测** | 未核实 |
+
+## 决策
+
+- **fail-open**：守门脚本崩溃、超时、输入异常都放行，并写日志。
+  理由：Claude Code 2.1.293 不支持 `onFailure: block`（需 2.1.295+），且守门卡死会影响全部工作。
+- 规则放 `rules.toml`，用标准库 `tomllib` 读取（Python 3.14）。
+- Hermes 审批不通过 `hooks_auto_accept` 绕过，由用户在 TTY 确认一次。
+
+## 步骤与状态
+
+| # | 内容 | 状态 |
+|---|---|---|
+| 1 | `guard.py` 核心判定（超大 Read 拦截、分段放行、fail-open） | 完成（自检通过） |
+| 2 | Claude Code 接入 `settings.json`（matcher `Read`，保留 Orca hook） | 完成（已备份 `.pre-guard.bak`） |
+| 3 | Hermes 适配：工具名映射 `read_file`，参数 `path`（TDD，10 个用例通过） | 完成 |
+| 4 | Hermes 接入 `config.yaml` 顶层 `hooks:`（已备份 `config.yaml.pre-guard.bak`，YAML 解析通过） | 完成，首次运行需审批 |
+| 5 | Claude Code 端到端验证：`claude -p` 新进程读 1000 行文件，被 `Read` 拦截（日志 10:09:59），模型改为分段读取 | 完成 |
+| 6 | Claude Code 桌面版实测 | 未完成，需用户在桌面应用里操作一次 |
+| 7 | Bash 绕过：`cat`/`type`/`Get-Content`（及 Hermes `terminal`）无管道整文件输出时拦截（TDD，16 个用例通过） | 完成 |
+| 8 | 提交 git | 未完成，等用户确认范围后提交 |
+
+日志隔离（TDD，18 个用例通过）：`TOKEN_GUARD_LOG` 环境变量可覆盖日志路径，测试模块默认指向临时文件，正式日志不再被测试写入。
+
+### 未完成（需要用户操作，助手无法代为完成）
+
+- 步骤 6 桌面版实测：需在 Claude Code 桌面应用里读一个超过 400 行的文件。
+- 步骤 8 提交 git：需确认提交范围。涉及 `NumDesTools/tools/token-guard/`，以及仓库外的 `~/.claude/settings.json`、Hermes `config.yaml`（后两者不应入库，仅作记录）。
+- Hermes 端到端：首次运行需用户在 TTY 审批 `pre_tool_call` 的 hook，之后才能验证。
+
+## 验证方法
+
+- 单元测试：`python3 -I -m unittest`（TDD，先写失败用例再实现）。
+- 协议测试：模拟各 harness 的 stdin JSON，断言 exit code。
+- 端到端：Claude Code 新会话读超大文件应被拦；Hermes 需用户审批后实测。
+
+## 已知风险
+
+1. 当前会话不会加载新 hook，端到端必须开新会话。
+2. Bash `cat`、`terminal` 里的 `cat`/`sed` 可绕过 Read 守门。
+3. 桌面版是否加载同一配置未验证。
+4. 每次调用都启动一个 Python 进程，有启动开销。

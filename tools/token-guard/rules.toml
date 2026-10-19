@@ -1,0 +1,13 @@
+# token-guard 规则。改阈值只改这里，不改代码。
+
+# 超过这个行数的文件，不带 offset/limit 的整文件读取会被拦截
+max_lines = 400
+
+# 视为"读文件"的工具名：Claude Code 的 Read，Hermes 的 read_file
+read_tools = ["Read", "read_file"]
+
+# 视为"命令"的工具名，其中 cat/type 等整文件输出也会被检查：Claude Code 的 Bash，Hermes 的 terminal
+bash_tools = ["Bash", "terminal"]
+
+# 拦截时给模型的建议读取行数
+suggest_lines = 200
