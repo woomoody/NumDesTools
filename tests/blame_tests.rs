@@ -859,3 +859,49 @@ fn multiline_and_long_values_are_flattened_and_truncated() {
         "提交标题应可见"
     );
 }
+
+#[test]
+fn bubble_can_be_panned_left_and_right() {
+    let f = LuaFixture::new();
+    let long_name = "超长值".repeat(40);
+    std::fs::write(
+        &f.lua,
+        format!(
+            "-- 测试表\nlocal t = {{\n\t[1001] = {{ id = 1001, name = \"{long_name}\" }},\n}}\nreturn t\n"
+        ),
+    )
+    .expect("write lua");
+    write_book(&f.book, &book_xml(&long_name, None));
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "改成长值"]);
+
+    let report = blame(&f.book, "Sheet1", 3, 3, None, 2, Some(&f.cache)).expect("blame");
+    let mut app = panel_app(&f.book);
+    app.cursor = CellAddress { row: 2, col: 2 };
+    app.start_blame().expect("start");
+    app.apply_blame(Ok(report));
+
+    let before = compact(&render(&app));
+    assert!(before.contains('…'), "首屏应是被截断的：{before}");
+    assert!(app.blame_content_width() > 40, "内容宽度应反映长值");
+
+    app.blame_scroll_h(24);
+    let after = compact(&render(&app));
+    assert_ne!(before, after, "←/→ 平移后内容应变化");
+    assert!(after.contains('‹'), "平移后应提示左侧还有内容：{after}");
+
+    // 左移回去 + 越界夹紧
+    app.blame_scroll_h(-24);
+    let back = compact(&render(&app));
+    assert!(!back.contains('‹'), "回到最左不该再有 ‹");
+    app.blame_scroll_h(-9999);
+    assert_eq!(
+        app.blame_panel.as_ref().map(|panel| panel.h_scroll),
+        Some(0),
+        "左移到头应夹在 0"
+    );
+    app.blame_scroll_h(99_999);
+    let end = compact(&render(&app));
+    assert!(end.contains('‹'), "右移到头仍应提示左侧有内容");
+    let _ = render(&app); // 不 panic 即可
+}

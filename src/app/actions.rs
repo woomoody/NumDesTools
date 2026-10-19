@@ -223,6 +223,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
                 app.blame_move(delta);
             }
         }
+        AppAction::BlameScrollH(delta) if app.mode == Mode::Blame => app.blame_scroll_h(delta),
         AppAction::BlameToggleScope if app.mode == Mode::Blame => app.blame_toggle_scope(),
         AppAction::BlameClose if app.mode == Mode::Blame => app.close_blame(),
         AppAction::BlameOpenVersion if app.mode == Mode::Blame => {

@@ -1,4 +1,6 @@
-use crate::app::{column_label, one_line, App, BlamePart, BlameScope, BlameState, Mode};
+use crate::app::{
+    column_label, one_line, App, BlamePart, BlameParts, BlameRow, BlameScope, BlameState, Mode,
+};
 use crate::input::GridGeometry;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -214,39 +216,35 @@ fn bubble_rect(area: Rect, anchor: Option<Rect>, width: u16, height: u16) -> Rec
 }
 
 /// 「谁的锅」：贴着光标格的**悬浮气泡**（不遮整屏、不给背景加遮罩，表和标签都还看得见）。
-/// `j/k` 选择、`Enter` 打开那一版、`a` 切整行/单列、`Esc` 关闭。
+/// `j/k` 选择、`←/→` 左右平移看长值、`Enter` 打开那一版、`a` 切整行/单列、`Esc` 关闭。
 fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry, app: &App) {
     let Some(panel) = app.blame_panel.as_ref() else {
         return;
     };
     let cell_text = format!("{}{}", column_label(panel.cell.col), panel.cell.row + 1);
-    // 每行 = (是否选中, 分片列表)；宽度算完后统一按显示宽度截断
-    let mut rows: Vec<(bool, Vec<(String, BlamePart)>)> = Vec::new();
-    match &panel.state {
-        BlameState::Loading => {
-            rows.push((
-                false,
-                vec![
-                    (
-                        format!("正在追溯 {cell_text} 的 git 历史…"),
-                        BlamePart::Field,
-                    ),
-                    (
-                        String::from("（lua 索引优先，通常 1~3 秒）"),
-                        BlamePart::Dim,
-                    ),
-                ],
-            ));
-        }
-        BlameState::Failed(message) => {
-            rows.push((
-                false,
-                vec![
-                    (String::from("追溯失败："), BlamePart::Before),
-                    (one_line(message), BlamePart::Before),
-                ],
-            ));
-        }
+
+    // 头部行固定显示；正文才滚动（否则选中项会把「行键/当前值」顶出气泡）
+    let (head_row, body): (Option<BlameParts>, Vec<BlameRow>) = match &panel.state {
+        BlameState::Loading => (
+            Some(vec![
+                (
+                    format!("正在追溯 {cell_text} 的 git 历史…"),
+                    BlamePart::Field,
+                ),
+                (
+                    String::from("（lua 索引优先，通常 1~3 秒）"),
+                    BlamePart::Dim,
+                ),
+            ]),
+            Vec::new(),
+        ),
+        BlameState::Failed(message) => (
+            Some(vec![(
+                format!("追溯失败：{}", one_line(message)),
+                BlamePart::Before,
+            )]),
+            Vec::new(),
+        ),
         BlameState::Ready(report) => {
             let mut head = vec![
                 (
@@ -274,106 +272,18 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
                 head.push((String::from(" · "), BlamePart::Dim));
                 head.push((format!("@{}", report.branch), BlamePart::Branch));
             }
-            rows.push((false, head));
-
-            match panel.scope {
-                BlameScope::Column => {
-                    if report.changes.is_empty() {
-                        rows.push((
-                            false,
-                            vec![(
-                                if report.row_commits > 0 {
-                                    format!(
-                                        "这列没改过；这一行改过 {} 次 —— 按 a 看整行",
-                                        report.row_commits
-                                    )
-                                } else {
-                                    String::from("这一段历史里这格没被改过")
-                                },
-                                BlamePart::Dim,
-                            )],
-                        ));
-                    }
-                    let cap = bubble_list_cap(area);
-                    let window = report.changes.len().min(cap).max(1);
-                    let selected = panel.selected.min(report.changes.len().saturating_sub(1));
-                    let start = selected.saturating_sub(window.saturating_sub(1));
-                    for (offset, entry) in
-                        report.changes.iter().skip(start).take(window).enumerate()
-                    {
-                        let index = start + offset;
-                        let is_selected = index == selected;
-                        let mut parts = vec![
-                            (
-                                if is_selected {
-                                    String::from("▸")
-                                } else {
-                                    String::from(" ")
-                                },
-                                BlamePart::Sha,
-                            ),
-                            (entry.short.clone(), BlamePart::Sha),
-                            (String::from(" "), BlamePart::Dim),
-                            (
-                                entry.date.get(..10).unwrap_or(&entry.date).to_string(),
-                                BlamePart::Date,
-                            ),
-                            (String::from(" "), BlamePart::Dim),
-                            (entry.author.clone(), BlamePart::Author),
-                        ];
-                        if entry.sha == "worktree" {
-                            parts.push((String::from("(未提交)"), BlamePart::Count));
-                        } else if !entry.branch.is_empty() {
-                            parts.push((String::from(" "), BlamePart::Dim));
-                            parts.push((format!("@{}", entry.branch), BlamePart::Branch));
-                        }
-                        parts.push((String::from(" "), BlamePart::Dim));
-                        parts.push((
-                            one_line(entry.before.as_deref().unwrap_or("(还没这行)")),
-                            BlamePart::Before,
-                        ));
-                        parts.push((String::from(" → "), BlamePart::Arrow));
-                        parts.push((
-                            one_line(entry.after.as_deref().unwrap_or("(删掉了)")),
-                            BlamePart::After,
-                        ));
-                        rows.push((is_selected, parts));
-                    }
-                    if let Some(first) = report.changes.get(selected) {
-                        rows.push((
-                            false,
-                            vec![(format!("  {}", one_line(&first.subject)), BlamePart::Dim)],
-                        ));
-                    }
-                }
-                BlameScope::Row => {
-                    if report.row_view.is_empty() {
-                        rows.push((
-                            false,
-                            vec![(
-                                String::from("整行视角需要导出产物（lua）索引"),
-                                BlamePart::Dim,
-                            )],
-                        ));
-                    } else {
-                        let lines = app.blame_row_lines();
-                        let cap = bubble_list_cap(area);
-                        let first = lines
-                            .iter()
-                            .position(|(group, _)| *group == panel.row_selected)
-                            .unwrap_or(0);
-                        let window = lines.len().min(cap).max(1);
-                        let start = first.min(lines.len().saturating_sub(1));
-                        for (group, parts) in lines.iter().skip(start).take(window) {
-                            rows.push((*group == panel.row_selected, parts.clone()));
-                        }
-                    }
-                }
-            }
+            (Some(head), app.blame_lines())
         }
-    }
-    // 底行：来源/分支 + 操作提示
-    let footer = match &panel.state {
+    };
+
+    let width_of = |parts: &[(String, BlamePart)]| -> usize {
+        parts
+            .iter()
+            .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+            .sum()
+    };
+    let footer_keys = "←/→ 左右 · j/k 选择 · Enter 看那一版 · a 整行/单列 · Esc 关";
+    let footer_meta = match &panel.state {
         BlameState::Ready(report) => {
             let tail = if report.partial {
                 " · 补扫中…"
@@ -387,63 +297,143 @@ fn draw_blame_overlay(frame: &mut Frame<'_>, area: Rect, geometry: &GridGeometry
             } else {
                 format!(" · 分支 {}", report.branch)
             };
-            format!(
-                "来源 {}{branch}{tail} · a 整行/单列 · Enter 看那一版 · Esc 关",
-                report.source
-            )
+            format!("来源 {}{branch}{tail}", report.source)
         }
         _ => String::from("Esc 关闭"),
     };
-    rows.push((false, vec![(footer, BlamePart::Dim)]));
-
-    // 宽度：按内容（CJK 按显示宽度）算，封顶半屏且不超过 60 列
-    let natural = rows
+    // 宽度：内容自适应，最多 4/5 屏且不超过 100 列（放不下就 ←/→ 平移）
+    let natural = body
         .iter()
-        .map(|(_, parts)| {
-            parts
-                .iter()
-                .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
-                .sum::<usize>()
-        })
+        .map(|(_, parts)| width_of(parts))
+        .chain(head_row.iter().map(|parts| width_of(parts)))
+        .chain([UnicodeWidthStr::width(footer_keys)])
         .max()
         .unwrap_or(24);
-    let width = (natural as u16 + 4).min(area.width / 2).clamp(24, 60);
+    let width = (natural as u16 + 4)
+        .min(area.width.saturating_mul(4) / 5)
+        .clamp(24, 100);
     let inner = width.saturating_sub(2) as usize;
-    let text: Vec<Line<'_>> = rows
-        .into_iter()
-        .map(|(selected, parts)| {
-            if selected {
-                let flat: String = parts.iter().map(|(text, _)| text.as_str()).collect();
-                Line::from(truncate_display(&flat, inner))
-                    .style(Style::default().fg(Color::Black).bg(Color::Cyan))
-            } else {
-                Line::from(parts_to_spans(&parts, inner))
-            }
-        })
-        .collect();
-    let height = (text.len() as u16 + 2).max(3);
+    let skip = panel.h_scroll;
+
+    let mut text: Vec<Line<'_>> = Vec::new();
+    if let Some(head) = head_row {
+        text.push(render_row(head, false, skip, inner));
+    }
+    let list_cap = bubble_list_cap(area).saturating_sub(if text.is_empty() { 0 } else { 1 });
+    let (visible, more_top, more_bottom, start) = window_rows(&body, list_cap);
+    if more_top {
+        text.push(Line::from(Span::styled(
+            "  ↑ 上面还有",
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    for (is_selected, parts) in visible {
+        text.push(render_row(parts, is_selected, skip, inner));
+    }
+    if more_bottom {
+        text.push(Line::from(Span::styled(
+            "  ↓ 下面还有",
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    let _ = start;
+    // 底栏两行：元信息 + 快捷键（分开写，避免挤一起被截断）
+    text.push(Line::from(parts_to_spans(
+        &[(footer_meta, BlamePart::Dim)],
+        skip,
+        inner,
+    )));
+    text.push(Line::from(parts_to_spans(
+        &[(String::from(footer_keys), BlamePart::Dim)],
+        skip,
+        inner,
+    )));
+
+    let height = (text.len() as u16 + 2).clamp(3, area.height.saturating_sub(1));
     let popup = bubble_rect(area, cursor_cell_rect(geometry, app), width, height);
     let scope = match panel.scope {
         BlameScope::Column => "单列",
         BlameScope::Row => "整行",
     };
-    let title = format!(" 谁的锅 {cell_text} · {scope} ");
+    let scroll_hint = if panel.h_scroll > 0 { " ‹" } else { "" };
+    let title = format!(" 谁的锅 {cell_text} · {scope}{scroll_hint} ");
     let block = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title(title))
         .style(Style::default().fg(Color::White).bg(Color::Black));
     frame.render_widget(block, popup);
 }
 
-/// 分片 → 带色 spans，并整体截断到 `budget` 显示宽度（超长补 …）。
-fn parts_to_spans(parts: &[(String, BlamePart)], budget: usize) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::new();
+/// 垂直窗口：把选中项所在的那一段放进可视区。
+/// 返回 `(可见行, 上方还有, 下方还有, 起始下标)`。
+#[allow(clippy::type_complexity)]
+fn window_rows(
+    rows: &[(bool, Vec<(String, BlamePart)>)],
+    cap: usize,
+) -> (Vec<BlameRow>, bool, bool, usize) {
+    if rows.is_empty() {
+        return (Vec::new(), false, false, 0);
+    }
+    let cap = cap.max(1);
+    // 选中条目的第一条选中行：它就是窗口锚点
+    let anchor = rows
+        .iter()
+        .position(|(is_selected, _)| *is_selected)
+        .unwrap_or(0);
+    let start = anchor.min(rows.len().saturating_sub(1));
+    let visible: Vec<_> = rows.iter().skip(start).take(cap).cloned().collect();
+    let more_top = start > 0;
+    let more_bottom = start + visible.len() < rows.len();
+    (visible, more_top, more_bottom, start)
+}
+
+/// 渲染一行：按水平偏移 `skip` 跳过后截断到 `inner`；选中行整行反显。
+fn render_row<'a>(
+    parts: Vec<(String, BlamePart)>,
+    is_selected: bool,
+    skip: usize,
+    inner: usize,
+) -> Line<'a> {
+    if is_selected {
+        let flat: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+        let shifted = skip_display(&flat, skip);
+        return Line::from(truncate_display(&shifted, inner))
+            .style(Style::default().fg(Color::Black).bg(Color::Cyan));
+    }
+    Line::from(parts_to_spans(&parts, skip, inner))
+}
+
+/// 按显示宽度跳过前 `skip` 列（水平平移用）。
+fn skip_display(text: &str, skip: usize) -> String {
+    if skip == 0 {
+        return text.to_string();
+    }
     let mut used = 0usize;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let char_width = UnicodeWidthStr::width(ch.to_string().as_str());
+        if used + char_width > skip {
+            out.push(ch);
+        }
+        used += char_width;
+    }
+    out
+}
+
+/// 分片 → 带色 spans，并整体截断到 `budget` 显示宽度（超长补 …）。
+fn parts_to_spans(parts: &[(String, BlamePart)], skip: usize, budget: usize) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize; // 已「消费」的显示宽度（含被平移跳过的）
+    let overflow_left = skip > 0;
     'outer: for (text, part) in parts {
         let style = part_style(*part);
         let mut piece = String::new();
         for ch in text.chars() {
             let char_width = UnicodeWidthStr::width(ch.to_string().as_str());
-            if used + char_width > budget.saturating_sub(1) {
+            if used + char_width <= skip {
+                used += char_width;
+                continue; // 这一格被平移到左边了
+            }
+            if used >= skip + budget.saturating_sub(1) {
                 if !piece.is_empty() {
                     out.push(Span::styled(piece, style));
                 }
@@ -454,6 +444,11 @@ fn parts_to_spans(parts: &[(String, BlamePart)], budget: usize) -> Vec<Span<'sta
             used += char_width;
         }
         out.push(Span::styled(piece, style));
+    }
+    if overflow_left && !out.is_empty() {
+        let mut with_mark = vec![Span::styled("‹", Style::default().fg(Color::DarkGray))];
+        with_mark.extend(out);
+        return with_mark;
     }
     out
 }
@@ -945,7 +940,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Mode::Sheets => String::from("↑/↓ 或 j/k 选择 | Enter 切换 | Home/End 首尾 | Esc 取消"),
         Mode::Health => String::from("j/k 选择 | Enter 跳到该位置 | y 复制报告 | Esc 关闭"),
-        Mode::Blame => String::from("j/k 选择 | Enter 打开这一版 | a 整行/单列 | Esc 关闭"),
+        Mode::Blame => {
+            String::from("j/k 选择 | ←/→ 左右平移 | Enter 打开这一版 | a 整行/单列 | Esc 关闭")
+        }
         Mode::Help => String::from("Esc 或 ? 关闭帮助"),
         Mode::QuitConfirm => String::from("s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消"),
         Mode::OpenPath => String::from("输入路径 | Enter 打开 | Esc 取消"),

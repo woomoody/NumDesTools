@@ -198,7 +198,7 @@ pub const GROUPS: &[Group] = &[
             },
             Binding {
                 keys: "B",
-                what: "谁的锅：追溯本格的 git 值变化链（面板里 a 切整行/单列、Enter 打开那一版）",
+                what: "谁的锅：追溯本格的 git 值变化链（面板里 ←/→ 左右平移、a 切整行/单列、Enter 打开那一版）",
                 hot: None,
             },
         ],

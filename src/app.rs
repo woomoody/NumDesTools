@@ -108,6 +108,11 @@ pub enum BlameState {
     Failed(String),
 }
 
+/// 气泡里一行 = 若干分片。
+pub type BlameParts = Vec<(String, BlamePart)>;
+/// 气泡里的一行：`(是否选中, 分片)`。
+pub type BlameRow = (bool, BlameParts);
+
 /// 气泡里一个文本片段的语义（视图据此上色）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlamePart {
@@ -156,6 +161,8 @@ pub struct BlamePanel {
     pub scope: BlameScope,
     /// 当前高亮的提交下标（整行视角）
     pub row_selected: usize,
+    /// 气泡内容的水平偏移（←/→ 左右平移，看被截断的部分）
+    pub h_scroll: usize,
 }
 
 /// 交给 TUI 层去后台线程执行的追溯请求（App 不自己开线程，便于测试注入）。
@@ -172,6 +179,7 @@ pub enum AppAction {
     /// 「谁的锅」：追溯光标所在格的值变化链
     StartBlame,
     BlameMove(isize),
+    BlameScrollH(isize),
     BlameToggleScope,
     BlameClose,
     BlameOpenVersion,
@@ -1532,6 +1540,7 @@ impl App {
             selected: 0,
             scope: BlameScope::Column,
             row_selected: 0,
+            h_scroll: 0,
         });
         self.blame_request = Some(BlameRequest {
             path,
@@ -1682,66 +1691,167 @@ impl App {
             BlameScope::Column => BlameScope::Row,
             BlameScope::Row => BlameScope::Column,
         };
+        panel.h_scroll = 0;
         self.status = match panel.scope {
             BlameScope::Column => format!("「谁的锅」：单列视角（{}）", panel.column_name),
             BlameScope::Row => String::from("「谁的锅」：整行视角（这一行被改过的字段）"),
         };
     }
 
-    /// 整行视角的行文：`(提交下标, 分片)`，同一提交的续行共用下标（选中高亮用）。
-    /// 视图按 `BlamePart` 上色，测试取纯文本 —— 文案只有这一份。
-    pub fn blame_row_lines(&self) -> Vec<(usize, Vec<(String, BlamePart)>)> {
+    /// 气泡内容水平平移（←/→）。夹在 [0, 内容宽度] 内，视图再按内宽截断。
+    pub fn blame_scroll_h(&mut self, delta: isize) {
+        let content = self.blame_content_width() as isize;
+        if let Some(panel) = self.blame_panel.as_mut() {
+            panel.h_scroll = (panel.h_scroll as isize + delta).clamp(0, content.max(0)) as usize;
+        }
+    }
+
+    /// 气泡内容的显示宽度（最长一行的显示宽度），用于水平平移的边界。
+    pub fn blame_content_width(&self) -> usize {
+        self.blame_lines()
+            .iter()
+            .map(|(_, parts)| {
+                parts
+                    .iter()
+                    .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 气泡要显示的所有行：`(是否选中, 分片)`。列/整行两种视角都在这里出，
+    /// 视图只负责上色与平移；测试取纯文本 —— 文案只有这一份。
+    pub fn blame_lines(&self) -> Vec<BlameRow> {
         let Some(BlameState::Ready(report)) = self.blame_panel.as_ref().map(|panel| &panel.state)
         else {
             return Vec::new();
         };
-        let mut out: Vec<(usize, Vec<(String, BlamePart)>)> = Vec::new();
-        for (index, commit) in report.row_view.iter().enumerate() {
-            let mut head = vec![
-                (short8(&commit.sha), BlamePart::Sha),
-                (String::from(" "), BlamePart::Dim),
-                (
-                    commit.date.get(..10).unwrap_or(&commit.date).to_string(),
-                    BlamePart::Date,
-                ),
-                (String::from(" "), BlamePart::Dim),
-                (commit.author.clone(), BlamePart::Author),
-            ];
-            if !commit.branch.is_empty() {
-                head.push((String::from(" "), BlamePart::Dim));
-                head.push((format!("@{}", commit.branch), BlamePart::Branch));
-            }
-            head.push((String::from(" | 改了 "), BlamePart::Dim));
-            head.push((commit.fields.len().to_string(), BlamePart::Count));
-            head.push((String::from(" 个字段"), BlamePart::Dim));
-            out.push((index, head));
-            for change in commit.fields.iter().take(3) {
-                out.push((
-                    index,
-                    vec![
-                        (format!("      {}: ", change.field), BlamePart::Field),
+        let panel = self.blame_panel.as_ref().expect("panel");
+        let mut out: Vec<BlameRow> = Vec::new();
+        match panel.scope {
+            BlameScope::Column => {
+                if report.changes.is_empty() {
+                    out.push((
+                        false,
+                        vec![(
+                            if report.row_commits > 0 {
+                                format!(
+                                    "这列没改过；这一行改过 {} 次 —— 按 a 看整行",
+                                    report.row_commits
+                                )
+                            } else {
+                                String::from("这一段历史里这格没被改过")
+                            },
+                            BlamePart::Dim,
+                        )],
+                    ));
+                }
+                for (index, entry) in report.changes.iter().enumerate() {
+                    let is_selected = index == panel.selected;
+                    let mut parts = vec![
                         (
-                            one_line(change.before.as_deref().unwrap_or("(无)")).to_string(),
-                            BlamePart::Before,
+                            if is_selected {
+                                String::from("▸")
+                            } else {
+                                String::from(" ")
+                            },
+                            BlamePart::Sha,
                         ),
-                        (String::from(" → "), BlamePart::Arrow),
+                        (entry.short.clone(), BlamePart::Sha),
+                        (String::from(" "), BlamePart::Dim),
                         (
-                            one_line(change.after.as_deref().unwrap_or("(删除)")).to_string(),
-                            BlamePart::After,
+                            entry.date.get(..10).unwrap_or(&entry.date).to_string(),
+                            BlamePart::Date,
                         ),
-                    ],
-                ));
+                        (String::from(" "), BlamePart::Dim),
+                        (entry.author.clone(), BlamePart::Author),
+                    ];
+                    if entry.sha == "worktree" {
+                        parts.push((String::from("(未提交)"), BlamePart::Count));
+                    } else if !entry.branch.is_empty() {
+                        parts.push((String::from(" "), BlamePart::Dim));
+                        parts.push((format!("@{}", entry.branch), BlamePart::Branch));
+                    }
+                    parts.push((String::from(" "), BlamePart::Dim));
+                    parts.push((
+                        one_line(entry.before.as_deref().unwrap_or("(还没这行)")),
+                        BlamePart::Before,
+                    ));
+                    parts.push((String::from(" → "), BlamePart::Arrow));
+                    parts.push((
+                        one_line(entry.after.as_deref().unwrap_or("(删掉了)")),
+                        BlamePart::After,
+                    ));
+                    out.push((is_selected, parts));
+                    out.push((
+                        false,
+                        vec![(format!("  {}", one_line(&entry.subject)), BlamePart::Dim)],
+                    ));
+                }
             }
-            if commit.fields.len() > 3 {
-                out.push((
-                    index,
-                    vec![(
-                        format!("      …还有 {} 个字段", commit.fields.len() - 3),
-                        BlamePart::Dim,
-                    )],
-                ));
+            BlameScope::Row => {
+                if report.row_view.is_empty() {
+                    out.push((
+                        false,
+                        vec![(
+                            String::from("整行视角需要导出产物（lua）索引"),
+                            BlamePart::Dim,
+                        )],
+                    ));
+                }
+                for (index, commit) in report.row_view.iter().enumerate() {
+                    let is_selected = index == panel.row_selected;
+                    let mut head = vec![
+                        (short8(&commit.sha), BlamePart::Sha),
+                        (String::from(" "), BlamePart::Dim),
+                        (
+                            commit.date.get(..10).unwrap_or(&commit.date).to_string(),
+                            BlamePart::Date,
+                        ),
+                        (String::from(" "), BlamePart::Dim),
+                        (commit.author.clone(), BlamePart::Author),
+                    ];
+                    if !commit.branch.is_empty() {
+                        head.push((String::from(" "), BlamePart::Dim));
+                        head.push((format!("@{}", commit.branch), BlamePart::Branch));
+                    }
+                    head.push((String::from(" | 改了 "), BlamePart::Dim));
+                    head.push((commit.fields.len().to_string(), BlamePart::Count));
+                    head.push((String::from(" 个字段"), BlamePart::Dim));
+                    out.push((is_selected, head));
+                    const FIELD_ROWS: usize = 6;
+                    for change in commit.fields.iter().take(FIELD_ROWS) {
+                        out.push((
+                            false,
+                            vec![
+                                (format!("    {}: ", change.field), BlamePart::Field),
+                                (
+                                    one_line(change.before.as_deref().unwrap_or("(无)")),
+                                    BlamePart::Before,
+                                ),
+                                (String::from(" → "), BlamePart::Arrow),
+                                (
+                                    one_line(change.after.as_deref().unwrap_or("(删除)")),
+                                    BlamePart::After,
+                                ),
+                            ],
+                        ));
+                    }
+                    if commit.fields.len() > FIELD_ROWS {
+                        out.push((
+                            false,
+                            vec![(
+                                format!(
+                                    "    …还有 {} 个字段（查具体列用单列视角）",
+                                    commit.fields.len() - FIELD_ROWS
+                                ),
+                                BlamePart::Dim,
+                            )],
+                        ));
+                    }
+                }
             }
-            out.push((index, vec![(String::new(), BlamePart::Dim)]));
         }
         out
     }
@@ -1760,6 +1870,7 @@ impl App {
         }
         if let Some(panel) = self.blame_panel.as_mut() {
             panel.row_selected = (panel.row_selected as isize + delta).clamp(0, len - 1) as usize;
+            panel.h_scroll = 0;
         }
     }
 
