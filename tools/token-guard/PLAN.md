@@ -46,7 +46,13 @@
 
 ### 未完成（需要用户实测，助手无法代为完成）
 
-- **步骤 6 Claude Code 桌面版**：在桌面应用里读 `C:/Users/cent/Documents/tmp/tg-e2e-big.txt`（1000 行）。若被拦，正式日志出现 `BLOCK Read`；若没拦，说明桌面版未加载 `settings.json` 的 hook，记为"未加载"。
+- **步骤 6 Claude Code 桌面版**：本轮按你的指示暂缓，改做 CLI。桌面版仍未验证。
+
+### CLI 运行时验证（已完成）
+
+- Read：`claude -p` 新进程读 1000 行文件，日志 `BLOCK Read`。
+- Bash：修正配置缺口后（`settings.json` 的 token-guard matcher 由 `Read` 改为 `Read|Bash`，备份 `settings.json.pre-bash-guard.bak`），新进程执行 `cat` 大文件，日志 `BLOCK Bash`，模型改用 Read 分段读取。
+- 缺口原因：之前只改了脚本的 Bash 判定，没把 matcher 接入 `settings.json`，导致 Bash 永远不会进入脚本。
 - **Hermes 端到端**：
   - 已验证：Hermes 自带加载器能解析出该 hook（`pre_tool_call` / `read_file` / timeout 10 / fail_closed false）。
   - 未验证：运行时是否执行。需用户在 TTY 确认首次审批，然后让 Hermes 读大文件，看日志是否出现 `BLOCK read_file`。
