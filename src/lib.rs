@@ -1,4 +1,5 @@
 pub mod app;
+pub mod blame;
 pub mod clipboard;
 pub mod dump;
 pub mod editor;

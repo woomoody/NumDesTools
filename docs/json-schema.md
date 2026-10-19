@@ -38,7 +38,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `schema_version` | string | 本 schema 版本，当前 `"1.0"`；**消费者应按主版本兼容解析、忽略未知字段** |
-| `command` | string | `inspect` / `read` / `check` |
+| `command` | string | `inspect` / `read` / `check` / `blame` |
 | `file.path` | string | 目标文件路径（git 版本则是取出的缓存副本路径） |
 | `file.format` | string | `xlsx` / `unknown` |
 | `file.bytes` | number | 文件字节数（取不到为 0） |
@@ -54,10 +54,9 @@
 | 2 | 参数/用法错误、文件不存在、不是合法工作簿、sheet 不存在、git 版本解析失败 |
 
 错误 `code` 取值：`invalid_args` · `not_found` · `invalid_workbook` · `sheet_not_found` · `read_failed` · `git_error` · `internal`。
-
 ## 命令
 
-命令行：`lazyxlsx --json <inspect|read|check> <file.xlsx[@版本]> [选项]`
+命令行：`lazyxlsx --json <inspect|read|check|blame> <file.xlsx[@版本]> [选项]`
 
 | 选项 | 适用 | 说明 |
 |---|---|---|
@@ -125,6 +124,43 @@
 - `notices` 是**提示**（不是问题，不影响退出码），目前只有「未检测到明确表头」这一种。
 - `severity` 取值：`错误` / `警告`；`findings` 里不会出现提示级条目。
 
+
+### `blame`（谁的锅）
+
+`lazyxlsx --json blame <file.xlsx> --sheet <表名> --cell <A1> [--key-col N] [--depth N]`
+
+追溯某个单元格的**值变化链**（移植自 NumDesTools 的「谁的锅」Phase 1）：
+
+- 第 2 行是字段名行、第 3 行起才是数据；目标列的字段名不能为空、不能以 `#` 开头（否则 `invalid_args`）
+- 行按「**行键**」跨历史跟踪 = 第 2 行里第一个非空且不以 `#` 开头的列的取值（`--key-col N` 可显式指定 1 基列号）——
+  这样中间插入/删除行也能对上（不能按行号找）
+- 逐提交取该表的 blob（复用 `%LOCALAPPDATA%\lazyxlsx\git` 缓存），流式读目标 sheet、**命中行键即停**；
+  `--depth`（默认 100）限制扫描多少个「改动过该表」的提交；内部多取一个更旧的提交只作参照，
+  所以 `--depth 1` 也能判断最新那次改动（参照版本本身不出现在 `changes` 里）
+- `changes` 按**新 → 旧**排列；每条归因给**引入该值的那个提交**；工作区里还没提交的改动记为 `sha: "worktree"`
+- `truncated: true` 表示窗口被 `--depth` 截断、还有更早的历史没扫
+
+```json
+{
+  "schema_version": "1.0",
+  "command": "blame",
+  "file": { "path": "C:\\...\\Table.xlsx", "format": "xlsx", "bytes": 12345 },
+  "data": {
+    "sheet": "Sheet1", "cell": "C5", "row": 5, "col": 3,
+    "column_name": "name", "key_column": "id", "row_key": "1001",
+    "current": "新", "worktree_dirty": false,
+    "commits_scanned": 12, "truncated": false,
+    "changes": [
+      { "sha": "0123abcd...", "short": "0123abcd", "author": "tester", "date": "2026-10-18",
+        "subject": "改名字", "before": "旧", "after": "新" }
+    ]
+  },
+  "error": null
+}
+```
+
+错误：文件不在 git 仓内 / git 命令失败 → `git_error`；目标行是表头、列名带 `#`、行键为空 → `invalid_args`。
+
 ## 消费者注意事项
 
 1. **JSON 对象的键序不保证**（实现按字典序输出，视觉与本文档示例不同属正常）；按 key 取值，不要按下标。
@@ -141,4 +177,5 @@ lazyxlsx --json read ActivityClientData.xlsx --range A1:D10
 lazyxlsx --json read Item.xlsx --sheet Sheet1 --skip 100 --limit 20
 lazyxlsx --json check "LTE【设计】表.xlsx" --sheet "LTE【设计】"
 lazyxlsx --json read Item.xlsx@HEAD~1 --limit 5      # 看历史版本
+lazyxlsx --json blame "FindTargetTemplateData.xlsx" --sheet Sheet1 --cell H30 --depth 50   # 谁的锅（H=findTargets 数据列）
 ```

@@ -19,6 +19,7 @@ usage: lazyxlsx <path-to-xlsx> [@版本] [--goto \"表名!A1\"] [--find 文本]
        lazyxlsx --header <path-to-xlsx>
        lazyxlsx --check <path-to-xlsx>
        lazyxlsx --json inspect|read|check <path-to-xlsx> [--sheet S] [--range A1:C9] [--skip N] [--limit N] [@版本]
+       lazyxlsx --json blame <path-to-xlsx> --sheet S --cell C5 [--key-col N] [--depth N]（谁的锅：该格的值变化链）
        lazyxlsx --help
 
 @版本：@HEAD / @HEAD~2 / @<commit>（读 git 历史里的那一版，不动工作区）

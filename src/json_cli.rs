@@ -71,6 +71,12 @@ pub struct JsonOptions {
     pub range: Option<String>,
     pub skip: usize,
     pub limit: Option<usize>,
+    /// `blame`：目标单元格（A1 形式，如 `C5`）
+    pub cell: Option<String>,
+    /// `blame`：行键列（1 基）；None = 按规则自动找（第 2 行第一个非 # 字段）
+    pub key_col: Option<usize>,
+    /// `blame`：最多扫描多少个改动过该表的提交
+    pub depth: Option<usize>,
 }
 
 impl JsonOptions {
@@ -129,9 +135,10 @@ pub fn run(command: &str, path: &Path, options: &JsonOptions) -> Result<JsonOutc
         "inspect" => inspect(path, &probe, options),
         "read" => read(path, &probe, options),
         "check" => check(path, &probe, options),
+        "blame" => blame_command(path, options),
         other => Err(JsonCliError::new(
             ErrorCode::InvalidArgs,
-            format!("未知的 JSON 命令「{other}」（可用：inspect / read / check）"),
+            format!("未知的 JSON 命令「{other}」（可用：inspect / read / check / blame）"),
         )),
     }
 }
@@ -423,6 +430,86 @@ fn check(
     })
 }
 
+/// `--json blame`：某格的「谁的锅」变更链。
+fn blame_command(path: &Path, options: &JsonOptions) -> Result<JsonOutcome, JsonCliError> {
+    let sheet = options.sheet.as_deref().ok_or_else(|| {
+        JsonCliError::new(ErrorCode::InvalidArgs, "--json blame 需要 --sheet <表名>")
+    })?;
+    let cell_text = options.cell.as_deref().ok_or_else(|| {
+        JsonCliError::new(
+            ErrorCode::InvalidArgs,
+            "--json blame 需要 --cell <A1 地址>（如 --cell C5）",
+        )
+    })?;
+    let address = CellAddress::from_a1(cell_text.trim()).ok_or_else(|| {
+        JsonCliError::new(
+            ErrorCode::InvalidArgs,
+            format!("单元格地址无法解析：「{cell_text}」（要 A1 形式，如 C5）"),
+        )
+    })?;
+    let depth = options.depth.unwrap_or(crate::blame::DEFAULT_DEPTH);
+    let report = crate::blame::blame(
+        path,
+        sheet,
+        address.row + 1,
+        address.col + 1,
+        options.key_col,
+        depth,
+        None,
+    )
+    .map_err(|err| {
+        let message = err.to_string();
+        match err {
+            crate::blame::BlameError::Git(crate::git_version::GitError::NotARepo(where_)) => {
+                JsonCliError::new(
+                    ErrorCode::GitError,
+                    format!("不在 git 仓库里（{}），无法追溯", where_.display()),
+                )
+            }
+            crate::blame::BlameError::Git(_) | crate::blame::BlameError::GitFailed { .. } => {
+                JsonCliError::new(ErrorCode::GitError, message)
+            }
+            crate::blame::BlameError::Read(_) => JsonCliError::new(ErrorCode::ReadFailed, message),
+            crate::blame::BlameError::Io(_) => JsonCliError::new(ErrorCode::Internal, message),
+            _ => JsonCliError::new(ErrorCode::InvalidArgs, message),
+        }
+    })?;
+
+    let changes = report
+        .changes
+        .iter()
+        .map(|entry| {
+            json!({
+                "sha": entry.sha,
+                "short": entry.short,
+                "author": entry.author,
+                "date": entry.date,
+                "subject": entry.subject,
+                "before": entry.before,
+                "after": entry.after,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    Ok(JsonOutcome {
+        data: json!({
+            "sheet": report.sheet,
+            "cell": report.cell,
+            "row": report.row,
+            "col": report.col,
+            "column_name": report.column_name,
+            "key_column": report.key_column,
+            "row_key": report.row_key,
+            "current": report.current,
+            "worktree_dirty": report.worktree_dirty,
+            "commits_scanned": report.commits_scanned,
+            "truncated": report.truncated,
+            "changes": changes,
+        }),
+        findings: false,
+    })
+}
+
 fn round2(value: f32) -> f64 {
     ((f64::from(value) * 100.0).round()) / 100.0
 }
@@ -441,7 +528,7 @@ pub fn parse_args(
         let arg = args[index].as_str();
         match arg {
             "--json" => {}
-            "--sheet" | "--range" | "--skip" | "--limit" => {
+            "--sheet" | "--range" | "--skip" | "--limit" | "--cell" | "--key-col" | "--depth" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
                     JsonCliError::new(ErrorCode::InvalidArgs, format!("{arg} 需要一个取值"))
@@ -462,6 +549,23 @@ pub fn parse_args(
                             JsonCliError::new(
                                 ErrorCode::InvalidArgs,
                                 format!("--limit 需要正整数，收到「{value}」"),
+                            )
+                        })?)
+                    }
+                    "--cell" => options.cell = Some(value.clone()),
+                    "--key-col" => {
+                        options.key_col = Some(value.parse::<usize>().map_err(|_| {
+                            JsonCliError::new(
+                                ErrorCode::InvalidArgs,
+                                format!("--key-col 需要正整数（1 基列号），收到「{value}」"),
+                            )
+                        })?)
+                    }
+                    "--depth" => {
+                        options.depth = Some(value.parse::<usize>().map_err(|_| {
+                            JsonCliError::new(
+                                ErrorCode::InvalidArgs,
+                                format!("--depth 需要正整数，收到「{value}」"),
                             )
                         })?)
                     }
