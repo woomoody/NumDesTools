@@ -151,33 +151,7 @@ impl Backend {
     }
 
     pub fn get_json(&self, path: &str) -> Result<serde_json::Value, String> {
-        let body = self.get_raw(path)?;
-        serde_json::from_str(&body).map_err(|e| {
-            format!(
-                "JSON 解析失败: {e} :: {}",
-                body.chars().take(160).collect::<String>()
-            )
-        })
-    }
-
-    fn get_raw(&self, path: &str) -> Result<String, String> {
-        let mut s =
-            TcpStream::connect(("127.0.0.1", self.port)).map_err(|e| format!("连后端失败: {e}"))?;
-        let _ = s.set_read_timeout(Some(Duration::from_secs(90)));
-        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-        s.write_all(req.as_bytes())
-            .map_err(|e| format!("请求失败: {e}"))?;
-        let mut buf = Vec::new();
-        s.read_to_end(&mut buf)
-            .map_err(|e| format!("读响应失败: {e}"))?;
-        let text = String::from_utf8_lossy(&buf);
-        match text.split_once("\r\n\r\n") {
-            Some((_, body)) => Ok(body.to_string()),
-            None => Err(format!(
-                "响应异常: {}",
-                text.chars().take(160).collect::<String>()
-            )),
-        }
+        fetch_json(self.port, path)
     }
 
     /// 拉歌曲列表（/list/<id> 或 /search）
@@ -230,6 +204,50 @@ impl Backend {
     pub fn login_status(&self) -> Result<serde_json::Value, String> {
         self.get_json("/login/status")
     }
+}
+
+/// 只依赖端口号的请求实现——后台线程可以自己造一个，不必共享 &Backend
+pub fn get_raw_on(port: u16, path: &str) -> Result<String, String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("连后端失败: {e}"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(90)));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("请求失败: {e}"))?;
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf)
+        .map_err(|e| format!("读响应失败: {e}"))?;
+    let text = String::from_utf8_lossy(&buf);
+    match text.split_once("\r\n\r\n") {
+        Some((_, body)) => Ok(body.to_string()),
+        None => Err(format!(
+            "响应异常: {}",
+            text.chars().take(160).collect::<String>()
+        )),
+    }
+}
+
+/// 后台线程可用的 JSON 请求
+pub fn fetch_json(port: u16, path: &str) -> Result<serde_json::Value, String> {
+    let body = get_raw_on(port, path)?;
+    serde_json::from_str(&body).map_err(|e| {
+        format!(
+            "JSON 解析失败: {e} :: {}",
+            body.chars().take(160).collect::<String>()
+        )
+    })
+}
+
+/// 后台线程可用的歌曲列表请求
+pub fn fetch_songs(port: u16, path: &str) -> Result<Vec<Song>, String> {
+    let v = fetch_json(port, path)?;
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(err.to_string());
+    }
+    let arr = v
+        .get("songs")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(vec![]));
+    serde_json::from_value(arr).map_err(|e| format!("歌曲解析失败: {e}"))
 }
 
 impl Drop for Backend {

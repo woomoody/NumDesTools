@@ -13,7 +13,9 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use std::collections::HashMap;
 use std::io::stdout;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -47,13 +49,38 @@ struct Ctl {
     last_login_poll: Instant,
     /// 左栏最后一次移动的时间（选来源后防抖 350ms 再拉右侧列表）
     moved_at: Instant,
+    /// 后台加载：子线程 → 主循环
+    load_tx: mpsc::Sender<LoadMsg>,
+    load_rx: mpsc::Receiver<LoadMsg>,
+    /// 正在加载的节点 id（防止重复发起）
+    loading: Option<String>,
+    /// 节点 → 歌曲缓存（避免来回切换时重复请求）
+    cache: HashMap<String, (Vec<crate::backend::Song>, Instant)>,
+}
+
+/// 后台加载的结果
+enum LoadMsg {
+    /// 节点 id、歌曲
+    Songs(String, Result<Vec<crate::backend::Song>, String>),
+    /// 节点 id、标题、子节点
+    Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut quality = "auto".to_string();
+    let mut dump = false;
+    let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--dump" => {
+                dump = true;
+                continue;
+            }
+            _ if a.starts_with("--node=") => {
+                dump_node = Some(a["--node=".len()..].to_string());
+                continue;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -91,15 +118,77 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if dump {
+        // 无头验收：不起 TUI、不接管终端，结果直接打 stdout
+        if let Err(e) = run_dump(dump_node) {
+            eprintln!("lazymusic: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run(quality) {
         eprintln!("lazymusic: {e}");
         std::process::exit(1);
     }
 }
 
+/// 无头模式：打印来源树；给了 --node=<id> 就打印该节点的内容（folder 打子项，songs 打歌曲）
+fn run_dump(node: Option<String>) -> Result<(), String> {
+    let be = backend::Backend::start()?;
+    let tree = be.get_json("/tree")?;
+    let items = parse_items(&tree);
+    println!("来源树（{} 项）", items.len());
+    for it in &items {
+        let kind = if it.kind == app::Kind::Folder {
+            "folder"
+        } else {
+            "songs "
+        };
+        let group = it.group.clone().unwrap_or_default();
+        let count = it.count.map(|c| format!(" ({c})")).unwrap_or_default();
+        println!("  [{kind}] {group:<8} {}{count}", it.name);
+    }
+    let Some(id) = node.or_else(|| {
+        items
+            .iter()
+            .find(|i| i.kind == app::Kind::Songs)
+            .map(|i| i.id.clone())
+    }) else {
+        return Ok(());
+    };
+    if id.starts_with("folder:") {
+        let ch = be.get_json(&format!("/children?node={id}"))?;
+        let kids = parse_items(&ch["items"]);
+        println!("\n{id} → {} 项", kids.len());
+        for (i, it) in kids.iter().enumerate() {
+            println!(
+                "  {:>3}. {}{}",
+                i + 1,
+                it.name,
+                it.count.map(|c| format!(" ({c})")).unwrap_or_default()
+            );
+        }
+    } else {
+        let songs = backend::fetch_songs(be.port(), &format!("/list/{id}?limit=60"))?;
+        println!("\n{id} → {} 首", songs.len());
+        for (i, s) in songs.iter().enumerate() {
+            println!(
+                "  {:>3}. {} — {} [{}] {}",
+                i + 1,
+                s.name,
+                s.singer,
+                backend::fmt_time(s.duration as f64),
+                s.mid
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run(quality: String) -> Result<(), String> {
     let be = backend::Backend::start()?;
     let mpv = mpv::Mpv::spawn()?;
+    let (tx, rx) = mpsc::channel();
     let mut ctl = Ctl {
         be,
         mpv,
@@ -109,6 +198,10 @@ fn run(quality: String) -> Result<(), String> {
         last_poll: Instant::now(),
         last_login_poll: Instant::now(),
         moved_at: Instant::now(),
+        load_tx: tx,
+        load_rx: rx,
+        loading: None,
+        cache: HashMap::new(),
     };
 
     // 终端接管（异常退出也要还原）
@@ -149,7 +242,7 @@ fn event_loop(
             if app.logged_in {
                 app.status = format!("已登录 · 后端:{}", ctl.be.port());
                 load_root(ctl, &mut app);
-                load_source(ctl, &mut app);
+                request_songs(ctl, &mut app, false);
             } else {
                 app.status = "未登录：按 L 扫码登录".into();
             }
@@ -178,16 +271,67 @@ fn event_loop(
             }
         }
 
-        // 左栏换来源 → 右栏自动刷新（防抖 350ms，避免连按 ↑↓ 反复请求）
+        // 收后台加载结果（非阻塞，界面不会因为取数据卡住）
+        while let Ok(msg) = ctl.load_rx.try_recv() {
+            match msg {
+                LoadMsg::Songs(node, res) => {
+                    if ctl.loading.as_deref() == Some(node.as_str()) {
+                        ctl.loading = None;
+                    }
+                    match res {
+                        Ok(songs) => {
+                            ctl.cache
+                                .insert(node.clone(), (songs.clone(), Instant::now()));
+                            if app.cur_source_id() == node {
+                                let n = songs.len();
+                                app.loaded_source_id = node.clone();
+                                app.set_songs(songs);
+                                app.status = if n == 0 {
+                                    format!("{}：这个来源暂时没有歌", app.cur_source_name())
+                                } else {
+                                    format!("{}：{n} 首", app.cur_source_name())
+                                };
+                            }
+                        }
+                        Err(e) => {
+                            if app.cur_source_id() == node {
+                                app.loaded_source_id = node.clone();
+                                app.status = format!("加载失败: {e}");
+                            }
+                        }
+                    }
+                }
+                LoadMsg::Menu(node, title, res) => {
+                    if ctl.loading.as_deref() == Some(node.as_str()) {
+                        ctl.loading = None;
+                    }
+                    match res {
+                        Ok(items) => {
+                            let n = items.len();
+                            if n == 0 {
+                                app.status = format!("{title}：没有内容");
+                            } else {
+                                app.status = format!("{title}：{n} 项");
+                                app.push_level(title, items);
+                            }
+                        }
+                        Err(e) => app.status = format!("展开失败: {e}"),
+                    }
+                }
+            }
+        }
+
+        // 左栏换来源 → 右栏自动加载（防抖 350ms；命中缓存立即出，不抢焦点）
         if app.logged_in
             && app.input.is_none()
             && !app.help
             && app.view == View::Main
             && app.focus == Focus::Sources
             && app.needs_reload()
+            && ctl.loading.is_none()
             && ctl.moved_at.elapsed() >= Duration::from_millis(350)
         {
-            load_source(ctl, &mut app);
+            request_songs(ctl, &mut app, false);
         }
 
         // 每秒向 mpv 问一次进度 + 检查是否播完（自动连播）
@@ -223,7 +367,7 @@ fn event_loop(
                             app.status = "登录成功".into();
                             ctl.login_pending = None;
                             load_root(ctl, &mut app);
-                            load_source(ctl, &mut app);
+                            request_songs(ctl, &mut app, false);
                         }
                         "expired" | "error" => {
                             app.qr_data = None;
@@ -336,7 +480,11 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         KeyCode::Char('r') => {
             load_root(ctl, app);
-            load_source(ctl, app);
+            let id = app.cur_source_id();
+            ctl.cache.remove(&id);
+            if app.cur_kind() == Some(app::Kind::Songs) {
+                request_songs(ctl, app, false);
+            }
         }
         KeyCode::Char('L') => start_login(ctl, app),
         KeyCode::Char('l') => {
@@ -417,29 +565,56 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
 }
 
-fn load_source(ctl: &Ctl, app: &mut App) {
+/// 要歌：命中缓存就直接出，否则丢给后台线程（不阻塞、不抢焦点）
+fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
     if app.cur_kind() != Some(app::Kind::Songs) {
         return; // 文件夹节点没有歌，内容在下一层
     }
     let id = app.cur_source_id();
+    let ttl = if id == "songs:daily" {
+        Duration::from_secs(60) // 每日30首每天变，别缓存太久
+    } else {
+        Duration::from_secs(600)
+    };
+    if let Some((songs, at)) = ctl.cache.get(&id) {
+        if at.elapsed() < ttl {
+            let songs = songs.clone();
+            let n = songs.len();
+            app.loaded_source_id = id;
+            app.set_songs(songs);
+            app.status = format!("{}：{n} 首", app.cur_source_name());
+            if focus_songs {
+                app.focus = Focus::Songs;
+            }
+            return;
+        }
+    }
     let name = app.cur_source_name();
     app.status = format!("加载 {name}…");
-    let res = ctl.be.songs(&format!("/list/{id}?limit=50"));
-    // 成败都记账：避免"每帧重试"把后端打爆
-    app.loaded_source_id = id;
-    match res {
-        Ok(songs) => {
-            let n = songs.len();
-            app.set_songs(songs);
-            app.focus = Focus::Songs;
-            app.status = if n == 0 {
-                format!("{name}：暂无内容（可能该来源暂不可用）")
-            } else {
-                format!("{name}：{n} 首")
-            };
-        }
-        Err(e) => app.status = format!("加载失败: {e}"),
+    if focus_songs {
+        app.focus = Focus::Songs;
     }
+    ctl.loading = Some(id.clone());
+    let tx = ctl.load_tx.clone();
+    let port = ctl.be.port();
+    let path = format!("/list/{id}?limit=50");
+    std::thread::spawn(move || {
+        let res = backend::fetch_songs(port, &path);
+        let _ = tx.send(LoadMsg::Songs(id, res));
+    });
+}
+
+/// 展开文件夹（同样走后台线程）
+fn request_menu(ctl: &mut Ctl, app: &mut App, node: String, title: String) {
+    app.status = format!("展开 {title}…");
+    ctl.loading = Some(node.clone());
+    let tx = ctl.load_tx.clone();
+    let port = ctl.be.port();
+    std::thread::spawn(move || {
+        let res = backend::fetch_json(port, &format!("/children?node={node}"))
+            .map(|v| parse_items(&v["items"]));
+        let _ = tx.send(LoadMsg::Menu(node, title, res));
+    });
 }
 
 fn play_selected(ctl: &mut Ctl, app: &mut App) {
@@ -494,7 +669,9 @@ fn toggle_like(ctl: &mut Ctl, app: &mut App) {
                 format!("收藏未成功：{}", song.name)
             };
             if app.cur_source_id() == "songs:favs" || app.cur_source_id() == "pl:3892963" {
-                load_source(ctl, app); // 正在看「我喜欢」就刷新
+                let id = app.cur_source_id();
+                ctl.cache.remove(&id); // 正在看「我喜欢」就清缓存重拉
+                request_songs(ctl, app, false);
             }
         }
         Err(e) => app.status = format!("收藏失败: {e}"),
@@ -618,23 +795,8 @@ fn enter_item(ctl: &mut Ctl, app: &mut App) {
     };
     let (id, name, kind) = (item.id.clone(), item.name.clone(), item.kind);
     match kind {
-        app::Kind::Folder => {
-            app.status = format!("展开 {name}…");
-            match ctl.be.get_json(&format!("/children?node={id}")) {
-                Ok(v) => {
-                    let items = parse_items(&v["items"]);
-                    let n = items.len();
-                    if n == 0 {
-                        app.status = format!("{name}：没有内容（可能是空的）");
-                    } else {
-                        app.status = format!("{name}：{n} 项");
-                        app.push_level(name, items);
-                    }
-                }
-                Err(e) => app.status = format!("展开失败: {e}"),
-            }
-        }
-        app::Kind::Songs => load_source(ctl, app),
+        app::Kind::Folder => request_menu(ctl, app, id, name),
+        app::Kind::Songs => request_songs(ctl, app, true),
     }
 }
 

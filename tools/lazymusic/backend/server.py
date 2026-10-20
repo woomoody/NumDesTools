@@ -16,6 +16,7 @@ TUI 通过它取歌单/播放地址/歌词/二维码；**播放地址每次实�
   /play?mid=..&quality=auto   {quality, url}          auto=sq优先, sq=只要无损, hq=320, std=128
   /lyric?mid=..               {text}
   /like?id=..&type=1&on=1|0   收藏/取消收藏到「我喜欢」
+  songs:daily = 首页 feed 的每日30首卡片歌单；songs:radar = 私人雷达（两者不同）
 """
 
 from __future__ import annotations
@@ -165,6 +166,7 @@ async def api_tree() -> list[dict]:
         {"id": "songs:guess", "name": "猜你喜欢", "kind": "songs", "group": "推荐"},
         {"id": "songs:daily", "name": "每日30首", "kind": "songs", "group": "推荐"},
         {"id": "songs:newsong", "name": "推荐新歌", "kind": "songs", "group": "推荐"},
+        {"id": "songs:radar", "name": "私人雷达", "kind": "songs", "group": "推荐"},
         {"id": "songs:favs", "name": "我喜欢", "kind": "songs", "group": "我的音乐"},
         {"id": "folder:mylists", "name": "自建歌单", "kind": "folder", "group": "我的音乐"},
         {"id": "folder:favlists", "name": "收藏的歌单", "kind": "folder", "group": "我的音乐"},
@@ -177,6 +179,49 @@ async def api_tree() -> list[dict]:
 
 
 _LIKE_DIRID = 201  # 「我喜欢」在自建歌单里会重复出现，单独作为固定项
+
+
+_DAILY_CACHE: dict[str, object] = {}  # {"id": 歌单id, "day": 日期}
+
+
+async def _daily_playlist_id(c) -> str:
+    """「每日30首」在 QQ 里是一张每天更新的卡片，卡片 id 就是歌单 id。
+
+    首页 feed 里 title=每日30首 的那张卡（trace 含 daily30）才是它；
+    recommend.get_radar_recommend 是「私人雷达」，两码事。
+    """
+    import time as _t
+
+    today = _t.strftime("%Y-%m-%d")
+    if _DAILY_CACHE.get("day") == today and _DAILY_CACHE.get("id"):
+        return str(_DAILY_CACHE["id"])
+    feed = await c.recommend.get_home_feed(page=1)
+    d = feed.model_dump() if hasattr(feed, "model_dump") else {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            title = (o.get("title") or "").strip()
+            trace = str(o.get("trace") or "")
+            if title == "每日30首" and o.get("id"):
+                return str(o["id"])
+            if "daily30" in trace and o.get("id"):
+                return str(o["id"])
+            for v in o.values():
+                r = walk(v)
+                if r:
+                    return r
+        elif isinstance(o, list):
+            for v in o:
+                r = walk(v)
+                if r:
+                    return r
+        return None
+
+    pid = walk(d)
+    if not pid:
+        raise RuntimeError("首页 feed 里没找到「每日30首」卡片")
+    _DAILY_CACHE.update({"id": pid, "day": today})
+    return pid
 
 
 async def api_children(node: str) -> dict:
@@ -259,6 +304,10 @@ async def api_list(which: str, limit: int) -> list[dict]:
             res = await c.recommend.get_recommend_newsong(type=5)
             items = _pick_list(res)
         elif which == "songs:daily":
+            pid = await _daily_playlist_id(c)
+            res = await c.songlist.get_detail(int(pid), num=30, page=1)
+            items = list(getattr(res, "songs", None) or [])
+        elif which == "songs:radar":
             songs: list = []
             for pg in (1, 2, 3):
                 r = await c.recommend.get_radar_recommend(page=pg)
