@@ -77,6 +77,13 @@ def save_cred(cred: Credential) -> None:
     log("[cred] 登录态已保存")
 
 
+def _cleanup_port_file() -> None:
+    try:
+        (HOME / "backend.port").unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def client(cred: Credential | None = None) -> Client:
     return Client(cred, device_path=str(DEVICE))
 
@@ -309,6 +316,12 @@ def main() -> None:
 
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     port = srv.server_address[1]
+    # 双通道就绪信号：stdout（可能被管道/缓冲坑）+ 端口文件（TUI 也会看它）
+    port_file = HOME / "backend.port"
+    try:
+        port_file.write_text(str(port), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        log(f"写端口文件失败: {e}")
     log(f"lazymusic backend 就绪，监听 {a.host}:{port}")
     print(f"LAZYMUSIC_BACKEND_READY port={port}", flush=True)
     if not CRED.exists():
@@ -317,6 +330,8 @@ def main() -> None:
         srv.serve_forever()
     except KeyboardInterrupt:
         log("退出")
+    finally:
+        _cleanup_port_file()
         sys.exit(0)
 
 

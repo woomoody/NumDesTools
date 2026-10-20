@@ -60,9 +60,16 @@ fn main() {
                 println!("lazymusic {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
+            big if big.starts_with("--quality=") => {
+                quality = big["--quality=".len()..].to_string();
+            }
             "-q" | "--quality" => {
                 if let Some(v) = args.next() {
-                    quality = v;
+                    // 容忍有人写成 -q -sq / -q=sq
+                    quality = v
+                        .trim_start_matches('-')
+                        .trim_start_matches('=')
+                        .to_string();
                 }
             }
             "--port" => {
@@ -75,6 +82,12 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+    if !matches!(quality.as_str(), "auto" | "sq" | "hq" | "std") {
+        eprintln!(
+            "音质取值不对: {quality:?}\n可选: auto（默认，SQ 优先）| sq（只要无损）| hq（320）| std（128）\n写法: -q sq  或  --quality=sq"
+        );
+        std::process::exit(2);
     }
     if let Err(e) = run(quality) {
         eprintln!("lazymusic: {e}");

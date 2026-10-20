@@ -2,6 +2,7 @@
 //! 极简 HTTP/1.1 GET，只连 127.0.0.1 —— 不引第三方 HTTP 库（本地无 TLS 需求）。
 
 use serde::Deserialize;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -48,36 +49,93 @@ impl Backend {
                 python.display()
             ));
         }
+        // 后端 stderr 落日志：起不来时这是唯一线索（以前丢掉了，吃了大亏）
+        let log_path = std::env::var("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("lazymusic").join("backend.log"))
+            .unwrap_or_else(|_| std::env::temp_dir().join("lazymusic-backend.log"));
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let log = File::create(&log_path).map_err(|e| format!("建后端日志失败: {e}"))?;
+
         let mut child = Command::new(&python)
             .arg(dir.join("backend/server.py"))
             .args(["--port", "0"])
             .current_dir(&dir)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::from(log))
             .spawn()
-            .map_err(|e| format!("启动后端失败: {e}"))?;
+            .map_err(|e| format!("启动后端失败({}): {e}", python.display()))?;
 
         let stdout = child.stdout.take().ok_or("拿不到后端 stdout")?;
-        let mut reader = BufReader::new(stdout);
+        let port_file = log_path.with_file_name("backend.port");
+        let _ = std::fs::remove_file(&port_file);
+
+        // 通道 1：后台线程逐行读 stdout（顺带把管道读走，避免写满阻塞后端），就绪行经 channel 送回
+        let (tx, rx) = std::sync::mpsc::channel::<u16>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some(rest) =
+                            line.trim().strip_prefix("LAZYMUSIC_BACKEND_READY port=")
+                        {
+                            if let Ok(p) = rest.trim().parse::<u16>() {
+                                let _ = tx.send(p);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // 通道 2：轮询端口文件。两个通道都不阻塞主线程。
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut port: Option<u16> = None;
-        let mut line = String::new();
         while Instant::now() < deadline {
-            line.clear();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            if let Ok(p) = rx.try_recv() {
+                port = Some(p);
                 break;
             }
-            if let Some(rest) = line.trim().strip_prefix("LAZYMUSIC_BACKEND_READY port=") {
-                port = rest.trim().parse::<u16>().ok();
-                break;
+            if let Ok(txt) = std::fs::read_to_string(&port_file) {
+                if let Ok(p) = txt.trim().parse::<u16>() {
+                    port = Some(p);
+                    break;
+                }
             }
+            if let Ok(Some(st)) = child.try_wait() {
+                let tail = std::fs::read_to_string(&log_path)
+                    .map(|t| t.lines().rev().take(6).collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "后端启动即退出（{st}）。\n  日志: {}\n  尾部: {}\n  常见原因: venv 缺依赖 → cd {} && uv pip install -r backend/requirements.txt",
+                    log_path.display(),
+                    if tail.trim().is_empty() { "(空)".to_string() } else { tail },
+                    dir.display()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(150));
         }
-        let port = port.ok_or_else(|| "后端未在 30 秒内就绪".to_string())?;
-        // 继续读走剩余输出，避免管道写满把后端卡死
-        std::thread::spawn(move || {
-            let mut sink = Vec::new();
-            let _ = reader.read_to_end(&mut sink);
-        });
+        let port = match port {
+            Some(p) => p,
+            None => {
+                let tail = std::fs::read_to_string(&log_path)
+                    .map(|t| t.lines().rev().take(6).collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default();
+                let _ = child.kill();
+                return Err(format!(
+                    "后端未在 30 秒内就绪。\n  日志: {}\n  尾部: {}\n  自查: {}\n  （常见原因：venv 缺依赖 → cd {} && uv pip install -r backend/requirements.txt）",
+                    log_path.display(),
+                    if tail.trim().is_empty() { "(空)".to_string() } else { tail },
+                    python.display(),
+                    dir.display()
+                ));
+            }
+        };
         Ok(Backend {
             port,
             child: Some(child),
