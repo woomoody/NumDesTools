@@ -8,7 +8,7 @@ TUI 通过它取歌单/播放地址/歌词/二维码；**播放地址每次实�
 
 接口（全部 GET，JSON）:
   /state                      {logged_in, musicid, vip{...}}
-  /login/qr                   {qr_data, qr_png}      二维码内容串 + 落盘 PNG 路径
+  /login/qr                   {qr_text, qr_png}      二维码内容串 + 落盘 PNG 路径
   /login/status               {status: waiting|done|expired|error, musicid?}
   /lists                      [{id, name}]            猜你喜欢 / 红心 / 每日30首
   /list/<id>?limit=N          [{mid, name, singer, album, duration}]
@@ -58,7 +58,7 @@ QUALITY_CHAIN = {
 # ---------------------------------------------------------------- 凭据
 
 _cred_lock = threading.Lock()
-_login_state: dict = {"status": "idle", "qr_data": None, "qr_png": None}
+_login_state: dict = {"status": "idle", "qr_text": None, "qr_png": None}
 
 
 def load_cred() -> Credential | None:
@@ -75,6 +75,25 @@ def save_cred(cred: Credential) -> None:
     with _cred_lock:
         CRED.write_text(cred.model_dump_json(indent=2), encoding="utf-8")
     log("[cred] 登录态已保存")
+
+
+def qr_text_from_png(data: bytes) -> str:
+    """把 QQ 返回的二维码 PNG 解回内容串（用 zxing 解码，最稳）。
+
+    QQ 的二维码是图片字节，库里不给内容串；TUI 需要内容串才能自己重画。
+    """
+    import io
+
+    from PIL import Image
+    import zxingcpp
+
+    img = Image.open(io.BytesIO(data))
+    res = zxingcpp.read_barcode(img)
+    if res is None:
+        # 小图偶尔需要放大后再解
+        big = img.convert("L").resize((img.width * 4, img.height * 4), Image.NEAREST)
+        res = zxingcpp.read_barcode(big)
+    return res.text if res else ""
 
 
 def _cleanup_port_file() -> None:
@@ -133,11 +152,32 @@ async def api_state() -> dict:
 
 
 async def api_lists() -> list[dict]:
-    return [
+    """来源清单：三个固定来源 + 我创建/收藏的歌单（歌单 id 形如 pl:<id>）。"""
+    items: list[dict] = [
         {"id": "guess", "name": "猜你喜欢"},
-        {"id": "favs", "name": "我喜欢的红心"},
+        {"id": "favs", "name": "我喜欢"},
         {"id": "daily", "name": "每日30首"},
     ]
+    cred = load_cred()
+    if not cred:
+        return items
+    try:
+        async with client(cred) as c:
+            await asyncio.sleep(COOLDOWN)
+            r = await c.user.get_created_songlist(cred.musicid, credential=cred)
+            playlists = getattr(r, "playlists", None) or []
+            for pl in playlists[:30]:
+                d = pl.model_dump() if hasattr(pl, "model_dump") else {}
+                pid = d.get("id")
+                title = (d.get("title") or "").strip()
+                num = d.get("songnum")
+                if not pid or not title:
+                    continue
+                # 歌单名一律用 QQ 音乐自己的叫法，不加前缀、不加工
+                items.append({"id": f"pl:{pid}", "name": title, "count": num})
+    except Exception as e:  # noqa: BLE001
+        log(f"[lists] 歌单拉取失败: {type(e).__name__}: {e}")
+    return items
 
 
 async def api_list(which: str, limit: int) -> list[dict]:
@@ -153,16 +193,27 @@ async def api_list(which: str, limit: int) -> list[dict]:
             page = await c.user.get_fav_song(euin, page=1, num=max(limit, 10), credential=cred)
             items = _pick_list(page)
         elif which == "daily":
-            # 首页推荐流里通常含“每日30首”卡片；取不到就返回空并说明
-            page = await c.recommend.get_home_feed(page=1)
-            items = _pick_list(page)
-            if items is None:
-                cards = getattr(page, "data", None) or getattr(page, "cards", None)
-                items = []
-                for card in cards or []:
-                    songs = getattr(card, "songs", None) or getattr(card, "song", None)
-                    if songs:
-                        items.extend(songs)
+            # “每日30首” = 雷达推荐，每页 10 首，翻 3 页凑 30
+            picked: list = []
+            for page_no in (1, 2, 3):
+                await asyncio.sleep(COOLDOWN)
+                res = await c.recommend.get_radar_recommend(page=page_no)
+                songs = getattr(res, "songs", None) or []
+                if not songs:
+                    break
+                picked.extend(songs)
+                if len(picked) >= 30 or not getattr(res, "has_more", False):
+                    break
+            items = picked
+        elif which.startswith("pl:"):
+            try:
+                pl_id = int(which[3:])
+            except ValueError as e:
+                raise RuntimeError(f"歌单 id 不合法: {which}") from e
+            await asyncio.sleep(COOLDOWN)
+            res = await c.songlist.get_detail(pl_id, num=min(max(limit, 10), 60), page=1)
+            songs = getattr(res, "songs", None) or []
+            items = songs
         else:
             raise RuntimeError(f"未知列表 {which}")
     if items is None:
@@ -218,7 +269,14 @@ def start_qr_login(kind: str) -> None:
                 qr = await session.get_qrcode()
                 QRDIR.mkdir(exist_ok=True)
                 png = Path(qr.save(QRDIR))
-                _login_state.update(status="waiting", qr_data=getattr(qr, "data", None), qr_png=str(png))
+                # qr.data 是 bytes（QR 内容），JSON 传不出去 → 解码成字符串给 TUI 画
+                # qr.data 是 PNG 图片字节：解码出内容串给 TUI 自己画
+                text = ""
+                try:
+                    text = qr_text_from_png(bytes(qr.data))
+                except Exception as e:  # noqa: BLE001
+                    log(f"[qr] 解码失败: {type(e).__name__}: {e}")
+                _login_state.update(status="waiting", qr_text=text, qr_png=str(png))
                 log(f"[qr] 等待扫码，二维码: {png}")
                 try:
                     cred = await session.wait_qrcode_login()
@@ -238,13 +296,13 @@ def start_qr_login(kind: str) -> None:
             _login_state.update(status="error", error=f"{type(e).__name__}: {e}")
             log(f"[qr] 异常: {e}")
 
-    _login_state.update(status="starting", qr_data=None, qr_png=None, error=None)
+    _login_state.update(status="starting", qr_text=None, qr_png=None, error=None)
     threading.Thread(target=run, daemon=True).start()
 
 
 def login_status() -> dict:
     st = dict(_login_state)
-    st.pop("qr_data", None)
+    st.pop("qr_text", None)
     if st.get("status") not in ("idle", "starting", "waiting", "done", "expired", "error"):
         st["status"] = "idle"
     if load_cred() and st.get("status") in ("idle", "expired"):
@@ -285,10 +343,10 @@ class Handler(BaseHTTPRequestHandler):
                 kind = q.get("type", ["mobile"])[0]
                 start_qr_login(kind)
                 deadline = time.time() + 20
-                while _login_state.get("qr_data") is None and time.time() < deadline:
+                while not _login_state.get("qr_text") and time.time() < deadline:
                     time.sleep(0.2)
                 self._send(200, {"status": _login_state.get("status"),
-                                 "qr_data": _login_state.get("qr_data"),
+                                 "qr_text": _login_state.get("qr_text") or "",
                                  "qr_png": _login_state.get("qr_png")})
                 return
             if u.path == "/login/status":

@@ -1,2 +1,6 @@
-# lazymusic 后端依赖（PyPI 上没有这个包名，必须从 git 装；提交已固定到实测通过的那版）
+# lazymusic 后端依赖
+# 注意：QQMusicApi 在 PyPI 上没有这个包名，必须从 git 装；提交已固定到实测通过的那版
 git+https://github.com/luren-dc/QQMusicApi.git@27861e5
+# 扫码登录用：把 QQ 返回的二维码 PNG 解回内容串（TUI 再自己画到终端里）
+pillow
+zxing-cpp

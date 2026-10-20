@@ -10,9 +10,18 @@ use ratatui::Frame;
 
 const ACCENT: Color = Color::Rgb(120, 200, 160);
 const DIM: Color = Color::Rgb(130, 130, 140);
+const LYR: Color = Color::Rgb(200, 200, 120);
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+
+    // 全屏歌词视图（l 切换）
+    if app.lyric_full {
+        draw_lyric_view(f, app, area);
+        draw_status(f, app, area);
+        return;
+    }
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -34,6 +43,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     if app.help {
         draw_help(f, area);
+    }
+    if let Some(qr) = app.qr_data.clone() {
+        draw_qr_popup(f, area, &qr);
     }
 }
 
@@ -116,13 +128,15 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
         Some(s) => (
             format!("{} — {}", s.name, s.singer),
             format!(
-                "{} {}  {}/{}",
+                "{} {} [{}]  🔊{}  {}/{}",
                 if app.paused { "⏸" } else { "▶" },
                 if app.quality.is_empty() {
                     "".to_string()
                 } else {
                     format!("[{}]", app.quality)
                 },
+                app.mode.label(),
+                app.volume,
                 fmt_time(app.pos),
                 fmt_time(app.dur)
             ),
@@ -145,10 +159,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
     );
     let lyric = app.current_lyric().unwrap_or_default();
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            lyric,
-            Style::default().fg(Color::Rgb(200, 200, 120)),
-        ))),
+        Paragraph::new(Line::from(Span::styled(lyric, Style::default().fg(LYR)))),
         rows[2],
     );
 }
@@ -156,9 +167,11 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(input) = &app.input {
         format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
+    } else if app.lyric_full {
+        "歌词视图：↑↓ 微调 · [ ] 平移 · l 返回 · q 退出".to_string()
     } else {
         format!(
-            "{}   │ ↑↓ 选择 · Enter 播放 · Space 暂停 · s 停止 · Tab 切面板 · / 搜索 · L 登录 · r 刷新 · ? 帮助 · q 退出",
+            "{}   │ ↑↓ 选择 · Enter 播放 · ←→ 快进退 · Shift+←→ 大步 · n/p 切歌 · Space 暂停 · +/- 音量 · m 模式 · l 歌词 · / 搜索 · ? 帮助",
             app.status
         )
     };
@@ -187,14 +200,17 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let lines = vec![
         Line::from("lazymusic —— 终端里的 QQ 音乐播放器（流式，不落盘）"),
         Line::from(""),
-        Line::from("↑↓ / jk    选择（当前面板）"),
-        Line::from("→ / Tab    切换 来源 ↔ 歌曲"),
+        Line::from("↑↓ / jk    选择（当前面板）      Tab 切换 来源 ↔ 歌曲"),
         Line::from("Enter      播放选中歌曲"),
-        Line::from("Space      暂停 / 继续"),
-        Line::from("s          停止"),
+        Line::from("n / p      下一首 / 上一首（按播放模式）"),
+        Line::from("← / →      快退 / 快进 5 秒      Shift+←/→ 快退/快进 30 秒"),
+        Line::from("+ / -      音量 加 / 减（一次 5，范围 0~130）"),
+        Line::from("m          播放模式：连播 → 反序连播 → 随机 → 单曲循环"),
+        Line::from("Space      暂停 / 继续      s 停止"),
+        Line::from("l          全屏歌词（↑↓ 微调 · [ ] 平移）"),
         Line::from("/          搜索（Enter 执行，Esc 取消）"),
-        Line::from("L          扫码登录（二维码存在本机用户目录）"),
-        Line::from("r          重新拉取当前来源"),
+        Line::from("L          扫码登录（二维码直接画在终端里）"),
+        Line::from("r          重新拉取来源与歌曲"),
         Line::from("?          本帮助    q 退出"),
     ];
     let p = Paragraph::new(lines)
@@ -206,4 +222,121 @@ fn draw_help(f: &mut Frame, area: Rect) {
         )
         .wrap(Wrap { trim: true });
     f.render_widget(p, rect);
+}
+
+/// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
+fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(
+            " 歌词 · {} ",
+            app.now
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "未播放".into())
+        ))
+        .border_style(Style::default().fg(ACCENT));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let lines = app.lyric_lines();
+    if lines.is_empty() {
+        f.render_widget(
+            Paragraph::new("（这首歌没有歌词，或还没拉到）")
+                .style(Style::default().fg(DIM))
+                .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+    let cur = lines.iter().rposition(|(t, _)| *t <= app.pos).unwrap_or(0) as i32;
+    let cur = (cur + app.lyric_offset).clamp(0, lines.len() as i32 - 1) as usize;
+    let h = inner.height.max(1) as usize;
+    let start = cur.saturating_sub(h / 2);
+
+    let out: Vec<Line> = lines
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(h)
+        .map(|(i, (_, text))| {
+            let style = if i == cur {
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else if i < cur {
+                Style::default().fg(DIM)
+            } else {
+                Style::default().fg(Color::Rgb(170, 170, 180))
+            };
+            Line::from(Span::styled(text.clone(), style))
+        })
+        .collect();
+    f.render_widget(Paragraph::new(out), inner);
+}
+
+/// 扫码二维码弹窗：直接画在终端里（半块字符 + 白底，保证能扫）
+fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str) {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+        return;
+    };
+    let w = code.width();
+    let quiet = 2usize;
+    let total = w + quiet * 2;
+    let colors = code.to_colors();
+    let dark = |x: usize, y: usize| -> bool {
+        if x < quiet || y < quiet || x >= quiet + w || y >= quiet + w {
+            return false;
+        }
+        matches!(colors[(y - quiet) * w + (x - quiet)], qrcode::Color::Dark)
+    };
+
+    let mut lines: Vec<Line> = Vec::new();
+    let mut y = 0usize;
+    while y < total {
+        let mut spans = Vec::new();
+        for x in 0..total {
+            let top = dark(x, y);
+            let bot = if y + 1 < total { dark(x, y + 1) } else { false };
+            spans.push(Span::styled(
+                "▀",
+                Style::default()
+                    .fg(if top { Color::Black } else { Color::White })
+                    .bg(if bot { Color::Black } else { Color::White }),
+            ));
+        }
+        lines.push(Line::from(spans));
+        y += 2;
+    }
+
+    let rect = centered(area, (total as u16) + 2, (lines.len() as u16) + 2);
+    f.render_widget(Clear, rect);
+    let p = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" 扫码登录 · 手机 QQ音乐 APP ")
+            .border_style(Style::default().fg(ACCENT)),
+    );
+    f.render_widget(p, rect);
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+#[cfg(test)]
+mod qr_tests {
+    /// 登录二维码内容串必须能编成合法 QR（≥21 模块）
+    #[test]
+    fn login_url_encodes_to_valid_qr() {
+        let url = "https://c6.y.qq.com/base/fcgi-bin/u?__=0frsh4xhqAiU";
+        let code = qrcode::QrCode::new(url.as_bytes()).expect("应当能编码");
+        assert!(code.width() >= 21, "QR 至少 21 模块，实际 {}", code.width());
+        assert_eq!(code.to_colors().len(), code.width() * code.width());
+    }
 }

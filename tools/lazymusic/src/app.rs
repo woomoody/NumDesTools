@@ -31,6 +31,16 @@ pub struct App {
     pub logged_in: bool,
     pub quit: bool,
     pub help: bool,
+    /// 全屏歌词视图（l 切换）
+    pub lyric_full: bool,
+    /// 登录二维码内容（Some 时终端内弹窗显示）
+    pub qr_data: Option<String>,
+    /// 歌词视图的手动滚动偏移（相对"当前行"）
+    pub lyric_offset: i32,
+    /// 播放模式
+    pub mode: PlayMode,
+    /// 音量（0~130，跟 mpv 同步）
+    pub volume: i64,
 }
 
 impl Default for App {
@@ -76,6 +86,11 @@ impl App {
             logged_in: false,
             quit: false,
             help: false,
+            lyric_full: false,
+            qr_data: None,
+            lyric_offset: 0,
+            mode: PlayMode::LoopAll,
+            volume: 100,
         }
     }
 
@@ -101,8 +116,22 @@ impl App {
             .unwrap_or_default()
     }
 
-    pub fn selected_song(&self) -> Option<Song> {
-        self.songs.get(self.song_index()).cloned()
+    /// 用后端 /lists 的结果替换来源列表（尽量保持当前选中项）
+    pub fn set_sources(&mut self, list: Vec<(String, String)>) {
+        if list.is_empty() {
+            return;
+        }
+        let cur_id = self.cur_source_id();
+        self.sources = list
+            .into_iter()
+            .map(|(id, name)| Source { id, name })
+            .collect();
+        let idx = self
+            .sources
+            .iter()
+            .position(|s| s.id == cur_id)
+            .unwrap_or(0);
+        self.src_state.select(Some(idx));
     }
 
     pub fn set_songs(&mut self, songs: Vec<Song>) {
@@ -173,6 +202,26 @@ impl App {
         }
     }
 
+    /// 解析歌词为 (秒, 文本) 列表
+    pub fn lyric_lines(&self) -> Vec<(f64, String)> {
+        let mut out = Vec::new();
+        for line in self.lyric.lines() {
+            let Some((ts, text)) = line.split_once(']') else {
+                continue;
+            };
+            let ts = ts.trim_start_matches('[');
+            let mut parts = ts.split(':');
+            let (m, s) = (parts.next(), parts.next());
+            let (Some(m), Some(s)) = (m, s) else { continue };
+            let secs = m.parse::<f64>().unwrap_or(0.0) * 60.0 + s.parse::<f64>().unwrap_or(0.0);
+            let t = text.trim();
+            if !t.is_empty() {
+                out.push((secs, t.to_string()));
+            }
+        }
+        out
+    }
+
     /// 当前歌词行（简单按时间轴挑最后一条已过的）
     pub fn current_lyric(&self) -> Option<String> {
         if self.lyric.is_empty() {
@@ -196,9 +245,127 @@ impl App {
     }
 }
 
+/// 播放模式（沿用 QQ 音乐的口径）
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum PlayMode {
+    /// 连播：正向列表循环
+    LoopAll,
+    /// 反序连播：反向列表循环
+    LoopAllReverse,
+    /// 随机播放
+    Shuffle,
+    /// 单曲循环
+    RepeatOne,
+}
+
+impl PlayMode {
+    pub fn next(self) -> PlayMode {
+        match self {
+            PlayMode::LoopAll => PlayMode::LoopAllReverse,
+            PlayMode::LoopAllReverse => PlayMode::Shuffle,
+            PlayMode::Shuffle => PlayMode::RepeatOne,
+            PlayMode::RepeatOne => PlayMode::LoopAll,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayMode::LoopAll => "连播",
+            PlayMode::LoopAllReverse => "反序连播",
+            PlayMode::Shuffle => "随机",
+            PlayMode::RepeatOne => "单曲循环",
+        }
+    }
+}
+
+/// 下一首的下标（纯函数；随机源由调用方注入，方便测试）
+pub fn next_index(mode: PlayMode, cur: usize, len: usize, rng: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match mode {
+        PlayMode::LoopAll => (cur + 1) % len,
+        PlayMode::LoopAllReverse => (cur + len - 1) % len,
+        PlayMode::Shuffle => {
+            if len <= 1 {
+                0
+            } else {
+                let mut n = rng % len;
+                if n == cur {
+                    n = (n + 1) % len;
+                }
+                n
+            }
+        }
+        PlayMode::RepeatOne => cur.min(len - 1),
+    }
+}
+
+/// 上一首的下标
+pub fn prev_index(mode: PlayMode, cur: usize, len: usize, rng: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match mode {
+        PlayMode::LoopAll => (cur + len - 1) % len,
+        PlayMode::LoopAllReverse => (cur + 1) % len,
+        PlayMode::Shuffle => {
+            if len <= 1 {
+                0
+            } else {
+                let mut n = rng % len;
+                if n == cur {
+                    n = (n + len - 1) % len;
+                }
+                n
+            }
+        }
+        PlayMode::RepeatOne => cur.min(len - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_modes_advance_correctly() {
+        let len = 4;
+        assert_eq!(next_index(PlayMode::LoopAll, 0, len, 0), 1);
+        assert_eq!(
+            next_index(PlayMode::LoopAll, 3, len, 0),
+            0,
+            "连播应回到开头"
+        );
+        assert_eq!(
+            next_index(PlayMode::LoopAllReverse, 0, len, 0),
+            3,
+            "反序应往前"
+        );
+        assert_eq!(prev_index(PlayMode::LoopAll, 0, len, 0), 3);
+        assert_eq!(
+            next_index(PlayMode::RepeatOne, 2, len, 0),
+            2,
+            "单曲循环原地"
+        );
+        for rng in 0..32 {
+            let n = next_index(PlayMode::Shuffle, 1, len, rng);
+            assert_ne!(n, 1, "随机不应原地重复");
+            assert!(n < len);
+        }
+    }
+
+    #[test]
+    fn mode_cycles_through_all() {
+        let mut m = PlayMode::LoopAll;
+        let mut seen = vec![m];
+        for _ in 0..3 {
+            m = m.next();
+            seen.push(m);
+        }
+        assert_eq!(seen.len(), 4);
+        assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
 
     #[test]
     fn move_wraps_around() {

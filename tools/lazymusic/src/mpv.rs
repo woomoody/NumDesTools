@@ -151,6 +151,33 @@ impl Mpv {
             .map(|_| ())
     }
 
+    /// 音量（0~130）
+    pub fn set_volume(&mut self, v: f64) -> Result<(), String> {
+        let v = v.clamp(0.0, 130.0);
+        self.send(json!({"command": ["set_property", "volume", v]}))
+            .map(|_| ())
+    }
+
+    pub fn add_volume(&mut self, delta: f64) -> Result<(), String> {
+        let cur = self.get_f64("volume").unwrap_or(100.0);
+        self.set_volume(cur + delta)
+    }
+
+    pub fn get_volume(&mut self) -> f64 {
+        self.get_f64("volume").unwrap_or(100.0)
+    }
+
+    /// 相对跳转（正数快进，负数快退）
+    pub fn seek(&mut self, secs: f64) -> Result<(), String> {
+        self.send(json!({"command": ["seek", secs, "relative"]}))
+            .map(|_| ())
+    }
+
+    /// 是否已播完（用于自动下一首）
+    pub fn eof_reached(&mut self) -> bool {
+        self.get_bool("eof-reached").unwrap_or(false)
+    }
+
     pub fn toggle_pause(&mut self) -> Result<(), String> {
         self.send(json!({"command": ["cycle", "pause"]}))
             .map(|_| ())
