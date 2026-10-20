@@ -148,7 +148,7 @@ fn event_loop(
                 .unwrap_or(false);
             if app.logged_in {
                 app.status = format!("已登录 · 后端:{}", ctl.be.port());
-                load_sources(ctl, &mut app);
+                load_root(ctl, &mut app);
                 load_source(ctl, &mut app);
             } else {
                 app.status = "未登录：按 L 扫码登录".into();
@@ -222,7 +222,7 @@ fn event_loop(
                             app.qr_data = None;
                             app.status = "登录成功".into();
                             ctl.login_pending = None;
-                            load_sources(ctl, &mut app);
+                            load_root(ctl, &mut app);
                             load_source(ctl, &mut app);
                         }
                         "expired" | "error" => {
@@ -335,7 +335,7 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             app.status = "输入关键词".into();
         }
         KeyCode::Char('r') => {
-            load_sources(ctl, app);
+            load_root(ctl, app);
             load_source(ctl, app);
         }
         KeyCode::Char('L') => start_login(ctl, app),
@@ -405,12 +405,22 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             app.dur = 0.0;
             app.status = "已停止".into();
         }
-        KeyCode::Enter => play_selected(ctl, app),
+        KeyCode::Enter => {
+            if app.focus == Focus::Sources {
+                enter_item(ctl, app);
+            } else {
+                play_selected(ctl, app);
+            }
+        }
+        KeyCode::Backspace | KeyCode::Char('h') if app.focus == Focus::Sources => go_back(app),
         _ => {}
     }
 }
 
 fn load_source(ctl: &Ctl, app: &mut App) {
+    if app.cur_kind() != Some(app::Kind::Songs) {
+        return; // 文件夹节点没有歌，内容在下一层
+    }
     let id = app.cur_source_id();
     let name = app.cur_source_name();
     app.status = format!("加载 {name}…");
@@ -483,7 +493,7 @@ fn toggle_like(ctl: &mut Ctl, app: &mut App) {
             } else {
                 format!("收藏未成功：{}", song.name)
             };
-            if app.loaded_source_id.starts_with("pl:3892963") || app.cur_source_id() == "favs" {
+            if app.cur_source_id() == "songs:favs" || app.cur_source_id() == "pl:3892963" {
                 load_source(ctl, app); // 正在看「我喜欢」就刷新
             }
         }
@@ -562,28 +572,78 @@ fn volume(ctl: &mut Ctl, app: &mut App, delta: f64) {
     }
 }
 
-/// 拉取来源清单：三个固定来源 + 我创建/收藏的歌单（沿用 QQ 音乐的原始名字）
-fn load_sources(ctl: &Ctl, app: &mut App) {
-    match ctl.be.get_json("/lists") {
-        Ok(v) => {
-            let list: Vec<(String, String, Option<String>, Option<u32>)> = v
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|it| {
-                            Some((
-                                it.get("id")?.as_str()?.to_string(),
-                                it.get("name")?.as_str()?.to_string(),
-                                it.get("group")?.as_str().map(|g| g.to_string()),
-                                it.get("count").and_then(|c| c.as_u64()).map(|c| c as u32),
-                            ))
-                        })
-                        .collect()
+/// 把后端返回的节点数组解析成菜单项
+fn parse_items(v: &serde_json::Value) -> Vec<app::MenuItem> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let id = it.get("id")?.as_str()?.to_string();
+                    let name = it.get("name")?.as_str()?.to_string();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let kind = match it.get("kind").and_then(|k| k.as_str()) {
+                        Some("folder") => app::Kind::Folder,
+                        _ => app::Kind::Songs,
+                    };
+                    Some(app::MenuItem {
+                        id,
+                        name,
+                        kind,
+                        group: it
+                            .get("group")
+                            .and_then(|g| g.as_str())
+                            .map(|g| g.to_string()),
+                        count: it.get("count").and_then(|c| c.as_u64()).map(|c| c as u32),
+                    })
                 })
-                .unwrap_or_default();
-            app.set_sources(list);
-        }
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 载入根（QQ 库结构：推荐 / 我的音乐 / 排行榜 / 歌单）
+fn load_root(ctl: &Ctl, app: &mut App) {
+    match ctl.be.get_json("/tree") {
+        Ok(v) => app.set_level("来源", parse_items(&v)),
         Err(e) => app.status = format!("来源加载失败: {e}"),
+    }
+}
+
+/// Enter：文件夹进下一级，歌曲节点拉歌
+fn enter_item(ctl: &mut Ctl, app: &mut App) {
+    let Some(item) = app.cur_item() else {
+        return;
+    };
+    let (id, name, kind) = (item.id.clone(), item.name.clone(), item.kind);
+    match kind {
+        app::Kind::Folder => {
+            app.status = format!("展开 {name}…");
+            match ctl.be.get_json(&format!("/children?node={id}")) {
+                Ok(v) => {
+                    let items = parse_items(&v["items"]);
+                    let n = items.len();
+                    if n == 0 {
+                        app.status = format!("{name}：没有内容（可能是空的）");
+                    } else {
+                        app.status = format!("{name}：{n} 项");
+                        app.push_level(name, items);
+                    }
+                }
+                Err(e) => app.status = format!("展开失败: {e}"),
+            }
+        }
+        app::Kind::Songs => load_source(ctl, app),
+    }
+}
+
+/// 返回上一级（Backspace / h）
+fn go_back(app: &mut App) {
+    if app.pop_level() {
+        app.status = format!("返回：{}", app.breadcrumb());
+    } else {
+        app.status = "已在最外层".into();
     }
 }
 

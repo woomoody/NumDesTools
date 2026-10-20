@@ -20,20 +20,102 @@ pub enum View {
     Lyrics,
 }
 
-pub struct Source {
+/// 节点类型：folder 还能点进去，songs 直接是歌（对齐 QQ 库的层级）
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Kind {
+    Folder,
+    Songs,
+}
+
+pub struct MenuItem {
     pub id: String,
     pub name: String,
-    /// QQ 自己的分区名（推荐 / 我的音乐 …）；同分区的排在一起
+    pub kind: Kind,
+    /// QQ 自己的分区名（推荐 / 我的音乐 / 排行榜 …）；同分区的排在一起
     pub group: Option<String>,
     /// QQ 给的曲目数（没有就不显示）
     pub count: Option<u32>,
 }
 
+/// 菜单的一层（二级界面就是 levels 栈：根 → 我的音乐 → 自建歌单 → 歌）
+pub struct Level {
+    pub title: String,
+    pub items: Vec<MenuItem>,
+    pub state: ListState,
+    /// 显示行 → 菜单项下标（None = 分区标题行，不可选中）
+    pub rows: Vec<Option<usize>>,
+}
+
+impl Level {
+    pub fn new(title: impl Into<String>, items: Vec<MenuItem>) -> Level {
+        let mut lv = Level {
+            title: title.into(),
+            items,
+            state: ListState::default(),
+            rows: Vec::new(),
+        };
+        lv.rebuild_rows();
+        lv.state.select(Some(0));
+        lv.skip_to_selectable(1);
+        lv
+    }
+
+    pub fn rebuild_rows(&mut self) {
+        let mut rows: Vec<Option<usize>> = Vec::new();
+        let mut last: Option<String> = None;
+        for (i, it) in self.items.iter().enumerate() {
+            if it.group != last {
+                if it.group.is_some() {
+                    rows.push(None);
+                }
+                last = it.group.clone();
+            }
+            rows.push(Some(i));
+        }
+        self.rows = rows;
+    }
+
+    /// 在显示行之间移动，跳过分区标题（回绕）
+    pub fn move_cursor(&mut self, delta: isize) {
+        let n = self.rows.len();
+        if n == 0 {
+            return;
+        }
+        let mut i = self.state.selected().unwrap_or(0) as isize;
+        for _ in 0..n {
+            i = (i + delta).rem_euclid(n as isize);
+            if self.rows[i as usize].is_some() {
+                break;
+            }
+        }
+        self.state.select(Some(i as usize));
+    }
+
+    /// 若当前停在标题行，就往给定方向挪到真实项
+    fn skip_to_selectable(&mut self, delta: isize) {
+        let row = self.state.selected().unwrap_or(0);
+        if self.rows.get(row).map(|r| r.is_none()).unwrap_or(true) {
+            self.move_cursor(delta);
+        }
+    }
+
+    /// 当前选中项在 items 里的下标
+    pub fn index(&self) -> usize {
+        let row = self.state.selected().unwrap_or(0);
+        self.rows
+            .get(row)
+            .and_then(|r| *r)
+            .unwrap_or_else(|| self.rows.iter().find_map(|r| *r).unwrap_or(0))
+    }
+
+    pub fn cur(&self) -> Option<&MenuItem> {
+        self.items.get(self.index())
+    }
+}
+
 pub struct App {
-    pub sources: Vec<Source>,
-    pub src_state: ListState,
-    /// 显示行 → 来源下标的映射（None = 分区标题行，不可选中）
-    pub src_rows: Vec<Option<usize>>,
+    /// 菜单层级栈（根在最前；二级界面就是往里 push）
+    pub levels: Vec<Level>,
     pub songs: Vec<Song>,
     pub song_state: TableState,
     pub focus: Focus,
@@ -75,28 +157,29 @@ impl Default for App {
 
 impl App {
     pub fn new() -> App {
-        let sources = vec![
-            Source {
-                id: "guess".into(),
-                name: "猜你喜欢".into(),
-                group: Some("推荐".into()),
-                count: None,
-            },
-            Source {
-                id: "daily".into(),
-                name: "每日30首".into(),
-                group: Some("推荐".into()),
-                count: None,
-            },
-        ];
-        let mut src_state = ListState::default();
-        src_state.select(Some(0));
+        let levels = vec![Level::new(
+            "来源",
+            vec![
+                MenuItem {
+                    id: "songs:guess".into(),
+                    name: "猜你喜欢".into(),
+                    kind: Kind::Songs,
+                    group: Some("推荐".into()),
+                    count: None,
+                },
+                MenuItem {
+                    id: "songs:daily".into(),
+                    name: "每日30首".into(),
+                    kind: Kind::Songs,
+                    group: Some("推荐".into()),
+                    count: None,
+                },
+            ],
+        )];
         let mut song_state = TableState::default();
         song_state.select(Some(0));
-        let mut app = App {
-            sources,
-            src_state,
-            src_rows: Vec::new(),
+        App {
+            levels,
             songs: Vec::new(),
             song_state,
             focus: Focus::Songs,
@@ -120,59 +203,84 @@ impl App {
             queue_pos: 0,
             queue_state: TableState::default(),
             view: View::Main,
-        };
-        app.rebuild_src_rows();
-        app
+        }
     }
 
-    /// 按分区把来源摊平成显示行（分区标题插在每组前面）
-    pub fn rebuild_src_rows(&mut self) {
-        let mut rows: Vec<Option<usize>> = Vec::new();
-        let mut last: Option<String> = None;
-        for (i, src) in self.sources.iter().enumerate() {
-            if src.group != last {
-                if src.group.is_some() {
-                    rows.push(None); // 分区标题
-                }
-                last = src.group.clone();
+    /// 当前层（栈顶）
+    pub fn level(&self) -> Option<&Level> {
+        self.levels.last()
+    }
+
+    pub fn level_mut(&mut self) -> Option<&mut Level> {
+        self.levels.last_mut()
+    }
+
+    /// 替换栈顶这一层（首次加载 / 刷新根）
+    pub fn set_level(&mut self, title: impl Into<String>, items: Vec<MenuItem>) {
+        if self.levels.is_empty() {
+            self.levels.push(Level::new(title, items));
+        } else {
+            let keep = self.cur_source_id();
+            let lv = Level::new(title, items);
+            let row = lv
+                .rows
+                .iter()
+                .position(|r| {
+                    *r == Some(
+                        lv.items
+                            .iter()
+                            .position(|i| i.id == keep)
+                            .unwrap_or(usize::MAX),
+                    )
+                })
+                .or_else(|| lv.rows.iter().position(|r| r.is_some()));
+            let mut lv = lv;
+            if let Some(row) = row {
+                lv.state.select(Some(row));
             }
-            rows.push(Some(i));
-        }
-        self.src_rows = rows;
-        // 选中行必须落在可选中的行上
-        let cur = self
-            .src_state
-            .selected()
-            .unwrap_or(0)
-            .min(self.src_rows.len().saturating_sub(1));
-        self.src_state.select(Some(cur));
-        if self.src_rows.get(cur).map(|r| r.is_none()).unwrap_or(true) {
-            self.move_src(1);
+            *self.levels.last_mut().expect("levels 非空") = lv;
         }
     }
 
-    /// 在显示行之间移动，跳过分区标题（到达边界回绕）
-    pub fn move_src(&mut self, delta: isize) {
-        let n = self.src_rows.len();
-        if n == 0 {
-            return;
-        }
-        let mut i = self.src_state.selected().unwrap_or(0) as isize;
-        for _ in 0..n {
-            i = (i + delta).rem_euclid(n as isize);
-            if self.src_rows[i as usize].is_some() {
-                break;
-            }
-        }
-        self.src_state.select(Some(i as usize));
+    /// 进下一级
+    pub fn push_level(&mut self, title: impl Into<String>, items: Vec<MenuItem>) {
+        self.levels.push(Level::new(title, items));
     }
 
-    pub fn src_index(&self) -> usize {
-        let row = self.src_state.selected().unwrap_or(0);
-        self.src_rows
-            .get(row)
-            .and_then(|r| *r)
-            .unwrap_or_else(|| self.src_rows.iter().find_map(|r| *r).unwrap_or(0))
+    /// 返回上一级（已在根则返回 false）
+    pub fn pop_level(&mut self) -> bool {
+        if self.levels.len() > 1 {
+            self.levels.pop();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 面包屑（来源 › 我的音乐 › 自建歌单）
+    pub fn breadcrumb(&self) -> String {
+        self.levels
+            .iter()
+            .map(|l| l.title.clone())
+            .collect::<Vec<_>>()
+            .join(" › ")
+    }
+
+    /// 当前选中项
+    pub fn cur_item(&self) -> Option<&MenuItem> {
+        self.level().and_then(|l| l.cur())
+    }
+
+    /// 当前选中项的类型
+    pub fn cur_kind(&self) -> Option<Kind> {
+        self.cur_item().map(|i| i.kind)
+    }
+
+    /// 在栈顶这一层移动
+    pub fn move_cursor(&mut self, delta: isize) {
+        if let Some(l) = self.level_mut() {
+            l.move_cursor(delta);
+        }
     }
 
     pub fn song_index(&self) -> usize {
@@ -180,17 +288,11 @@ impl App {
     }
 
     pub fn cur_source_name(&self) -> String {
-        self.sources
-            .get(self.src_index())
-            .map(|s| s.name.clone())
-            .unwrap_or_default()
+        self.cur_item().map(|s| s.name.clone()).unwrap_or_default()
     }
 
     pub fn cur_source_id(&self) -> String {
-        self.sources
-            .get(self.src_index())
-            .map(|s| s.id.clone())
-            .unwrap_or_default()
+        self.cur_item().map(|s| s.id.clone()).unwrap_or_default()
     }
 
     /// 用一首歌建立队列（从它在列表里的位置开始播）
@@ -246,39 +348,8 @@ impl App {
 
     /// 当前来源是否还没加载（左栏移动后要自动拉右侧列表）
     pub fn needs_reload(&self) -> bool {
-        self.cur_source_id() != self.loaded_source_id
-    }
-
-    /// 用后端 /lists 的结果替换来源列表（尽量保持当前选中项）
-    pub fn set_sources(&mut self, list: Vec<(String, String, Option<String>, Option<u32>)>) {
-        if list.is_empty() {
-            return;
-        }
-        let cur_id = self.cur_source_id();
-        self.sources = list
-            .into_iter()
-            .map(|(id, name, group, count)| Source {
-                id,
-                name,
-                group,
-                count,
-            })
-            .collect();
-        let idx = self
-            .sources
-            .iter()
-            .position(|s| s.id == cur_id)
-            .unwrap_or(0);
-        self.rebuild_src_rows();
-        // 尽量保持当前选中的来源；否则落到第一个可选项
-        let row = self
-            .src_rows
-            .iter()
-            .position(|r| *r == Some(idx))
-            .or_else(|| self.src_rows.iter().position(|r| r.is_some()));
-        if let Some(row) = row {
-            self.src_state.select(Some(row));
-        }
+        // 文件夹节点不拉歌（它的内容在下一层）
+        self.cur_kind() == Some(Kind::Songs) && self.cur_source_id() != self.loaded_source_id
     }
 
     pub fn set_songs(&mut self, songs: Vec<Song>) {
@@ -292,7 +363,7 @@ impl App {
     /// ↑/k：在当前面板上移
     pub fn move_up(&mut self) {
         match self.focus {
-            Focus::Sources => self.move_src(-1),
+            Focus::Sources => self.move_cursor(-1),
             Focus::Songs => {
                 let i = self.song_index();
                 if self.songs.is_empty() {
@@ -307,7 +378,7 @@ impl App {
     /// ↓/j：在当前面板下移
     pub fn move_down(&mut self) {
         match self.focus {
-            Focus::Sources => self.move_src(1),
+            Focus::Sources => self.move_cursor(1),
             Focus::Songs => {
                 let i = self.song_index();
                 if self.songs.is_empty() {
@@ -506,37 +577,85 @@ mod tests {
         assert!(app.needs_reload(), "一开始就该加载");
         app.loaded_source_id = app.cur_source_id();
         assert!(!app.needs_reload());
+        app.set_level(
+            "来源",
+            vec![
+                mk("songs:guess", "猜你喜欢", Kind::Songs, Some("推荐")),
+                mk("songs:daily", "每日30首", Kind::Songs, Some("推荐")),
+            ],
+        );
+        app.loaded_source_id = app.cur_source_id();
+        assert!(!app.needs_reload());
         app.focus = Focus::Sources; // 默认焦点在歌曲栏，切来源得先把焦点放左栏
         app.move_down();
         assert!(app.needs_reload(), "换来源后必须重新加载");
     }
 
+    fn mk(id: &str, name: &str, kind: Kind, group: Option<&str>) -> MenuItem {
+        MenuItem {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            group: group.map(|g| g.into()),
+            count: None,
+        }
+    }
+
     #[test]
-    fn source_rows_group_and_skip_headers() {
+    fn level_groups_and_skips_headers() {
         let mut app = App::new();
-        app.set_sources(vec![
-            ("guess".into(), "猜你喜欢".into(), Some("推荐".into()), None),
-            ("daily".into(), "每日30首".into(), Some("推荐".into()), None),
-            (
-                "pl:1".into(),
-                "RE-cent-Sound".into(),
-                Some("我的音乐".into()),
-                Some(22),
-            ),
-        ]);
-        // 2 个区标题 + 3 个来源
-        assert_eq!(app.src_rows.len(), 5);
-        assert_eq!(app.src_rows.iter().filter(|r| r.is_none()).count(), 2);
-        // 移动必须落在真实来源上，不会停在标题行
+        app.set_level(
+            "来源",
+            vec![
+                mk("songs:guess", "猜你喜欢", Kind::Songs, Some("推荐")),
+                mk("songs:daily", "每日30首", Kind::Songs, Some("推荐")),
+                mk("folder:mylists", "自建歌单", Kind::Folder, Some("我的音乐")),
+            ],
+        );
+        // 2 个分区标题 + 3 个菜单项
+        let lv = app.level().unwrap();
+        assert_eq!(lv.rows.len(), 5);
+        assert_eq!(lv.rows.iter().filter(|r| r.is_none()).count(), 2);
         for _ in 0..6 {
-            app.move_src(1);
+            app.move_cursor(1);
+            let lv = app.level().unwrap();
             assert!(
-                app.src_rows[app.src_state.selected().unwrap()].is_some(),
+                lv.rows[lv.state.selected().unwrap()].is_some(),
                 "不能停在分区标题"
             );
         }
-        // 名称/ID 取的是真实来源
         assert!(!app.cur_source_name().is_empty());
+    }
+
+    #[test]
+    fn two_level_navigation_and_reload_rule() {
+        let mut app = App::new();
+        app.set_level(
+            "来源",
+            vec![
+                mk("songs:guess", "猜你喜欢", Kind::Songs, Some("推荐")),
+                mk("folder:mylists", "自建歌单", Kind::Folder, Some("我的音乐")),
+            ],
+        );
+        // 把光标放到 folder 节点上
+        {
+            let lv = app.level_mut().unwrap();
+            let row = lv.rows.iter().position(|r| *r == Some(1)).unwrap();
+            lv.state.select(Some(row));
+        }
+        assert_eq!(app.cur_kind(), Some(Kind::Folder));
+        assert!(!app.needs_reload(), "文件夹节点不去拉歌");
+        // 进下一级 → 返回
+        app.push_level(
+            "自建歌单",
+            vec![mk("pl:1", "RE-cent-Sound", Kind::Songs, None)],
+        );
+        assert_eq!(app.breadcrumb(), "来源 › 自建歌单");
+        assert_eq!(app.cur_source_id(), "pl:1");
+        assert!(app.needs_reload(), "歌曲节点才需要拉歌");
+        assert!(app.pop_level());
+        assert_eq!(app.breadcrumb(), "来源");
+        assert!(!app.pop_level(), "根层不能再返回");
     }
 
     #[test]
@@ -587,9 +706,10 @@ mod tests {
         let mut app = App::new();
         app.focus = Focus::Sources;
         app.move_up();
-        assert_eq!(app.src_index(), app.sources.len() - 1);
+        let last = app.levels[0].items.len() - 1;
+        assert_eq!(app.level().unwrap().index(), last);
         app.move_down();
-        assert_eq!(app.src_index(), 0);
+        assert_eq!(app.level().unwrap().index(), 0);
     }
 
     #[test]

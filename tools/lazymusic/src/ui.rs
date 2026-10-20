@@ -121,37 +121,42 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
-    // 按 QQ 自己的分区显示（推荐 / 我的音乐…），分区标题行只做标题、不可选中
+    // 二级界面：只画栈顶这一层，标题用面包屑（来源 › 我的音乐 › 自建歌单）
     let mut items: Vec<ListItem> = Vec::new();
     let mut last_group: Option<String> = None;
-    for row in app.src_rows.clone() {
-        let Some(i) = row else { continue };
-        let Some(s) = app.sources.get(i) else {
-            continue;
-        };
-        if s.group != last_group {
-            if let Some(g) = s.group.clone() {
-                items.push(ListItem::new(Line::from(Span::styled(
-                    format!("  {g}"),
-                    Style::default().fg(DIM).add_modifier(Modifier::BOLD),
-                ))));
+    let title = format!(" {} ", app.breadcrumb());
+    if let Some(lv) = app.level() {
+        for row in lv.rows.clone() {
+            let Some(i) = row else { continue };
+            let Some(it) = lv.items.get(i) else { continue };
+            if it.group != last_group {
+                if let Some(g) = it.group.clone() {
+                    items.push(ListItem::new(Line::from(Span::styled(
+                        format!("  {g}"),
+                        Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+                    ))));
+                }
+                last_group = it.group.clone();
             }
-            last_group = s.group.clone();
+            let mark = if it.kind == crate::app::Kind::Folder {
+                "›"
+            } else {
+                " "
+            };
+            let mut spans = vec![Span::raw(format!("  {mark} {}", it.name))];
+            if let Some(c) = it.count {
+                spans.push(Span::styled(format!("  ({c})"), Style::default().fg(DIM)));
+            }
+            items.push(ListItem::new(Line::from(spans)));
         }
-        let mut spans = vec![Span::raw(format!("  {}", s.name))];
-        if let Some(c) = s.count {
-            spans.push(Span::styled(format!("  ({c})"), Style::default().fg(DIM)));
-        }
-        items.push(ListItem::new(Line::from(spans)));
     }
     let focused = app.focus == Focus::Sources;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(Style::default().fg(if focused { ACCENT } else { DIM }));
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" 来源 ")
-                .border_style(Style::default().fg(if focused { ACCENT } else { DIM })),
-        )
+        .block(block)
         .highlight_style(
             Style::default()
                 .fg(Color::Black)
@@ -159,7 +164,11 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("▶ ");
-    f.render_stateful_widget(list, area, &mut app.src_state);
+    if let Some(lv) = app.level_mut() {
+        f.render_stateful_widget(list, area, &mut lv.state);
+    } else {
+        f.render_widget(list, area);
+    }
 }
 
 fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {

@@ -156,37 +156,94 @@ async def api_state() -> dict:
     return out
 
 
-async def api_lists() -> list[dict]:
-    """来源清单：三个固定来源 + 我创建/收藏的歌单（歌单 id 形如 pl:<id>）。"""
-    # 分区沿用 QQ 音乐自己的叫法（推荐 / 我的音乐），名称一律照搬 QQ，不自造
-    items: list[dict] = [
-        {"id": "guess", "name": "猜你喜欢", "group": "推荐"},
-        {"id": "daily", "name": "每日30首", "group": "推荐"},
+async def api_tree() -> list[dict]:
+    """QQ 音乐库的根结构（分区与名称照搬 QQ，不自造）。
+
+    kind=folder 的节点点进去还有一层；kind=songs 直接是歌。
+    """
+    return [
+        {"id": "songs:guess", "name": "猜你喜欢", "kind": "songs", "group": "推荐"},
+        {"id": "songs:daily", "name": "每日30首", "kind": "songs", "group": "推荐"},
+        {"id": "songs:newsong", "name": "推荐新歌", "kind": "songs", "group": "推荐"},
+        {"id": "songs:favs", "name": "我喜欢", "kind": "songs", "group": "我的音乐"},
+        {"id": "folder:mylists", "name": "自建歌单", "kind": "folder", "group": "我的音乐"},
+        {"id": "folder:favlists", "name": "收藏的歌单", "kind": "folder", "group": "我的音乐"},
+        # 注：「收藏的专辑」接口在库里对不上真实返回（UserFavAlbumResponse 校验失败），
+        # 与其放个点了报错的节点，不如不放。
+        {"id": "folder:singers", "name": "关注的歌手", "kind": "folder", "group": "我的音乐"},
+        {"id": "folder:top", "name": "排行榜", "kind": "folder", "group": "排行榜"},
+        {"id": "folder:reclists", "name": "推荐歌单", "kind": "folder", "group": "歌单"},
     ]
-    seen_names = {i["name"] for i in items}
+
+
+_LIKE_DIRID = 201  # 「我喜欢」在自建歌单里会重复出现，单独作为固定项
+
+
+async def api_children(node: str) -> dict:
+    """展开一级：folder:* → 子节点列表；其它 → 歌曲列表。"""
+    if not node.startswith("folder:"):
+        return {"kind": "songs", "items": await api_list(node, 50)}
+
     cred = load_cred()
     if not cred:
-        return items
-    try:
-        async with client(cred) as c:
-            await asyncio.sleep(COOLDOWN)
+        raise RuntimeError("未登录")
+    euin = str(getattr(cred, "str_musicid", None) or cred.musicid)
+    enc_u = str(getattr(cred, "encrypt_uin", None) or euin)
+    items: list[dict] = []
+    async with client(cred) as c:
+        await asyncio.sleep(COOLDOWN)
+        if node == "folder:mylists":
             r = await c.user.get_created_songlist(cred.musicid, credential=cred)
-            playlists = getattr(r, "playlists", None) or []
-            for pl in playlists[:30]:
+            for pl in (getattr(r, "playlists", None) or [])[:60]:
                 d = pl.model_dump() if hasattr(pl, "model_dump") else {}
-                pid = d.get("id")
-                title = (d.get("title") or "").strip()
-                num = d.get("songnum")
-                if not pid or not title or title in seen_names:
+                if d.get("dirid") == _LIKE_DIRID:  # 我喜欢 已有固定项
                     continue
-                # 歌单名一律用 QQ 音乐自己的叫法，不加前缀、不加工；同名只留一个
-                seen_names.add(title)
-                items.append(
-                    {"id": f"pl:{pid}", "name": title, "count": num, "group": "我的音乐"}
-                )
-    except Exception as e:  # noqa: BLE001
-        log(f"[lists] 歌单拉取失败: {type(e).__name__}: {e}")
-    return items
+                items.append({
+                    "id": f"pl:{d.get('id')}", "name": (d.get("title") or "").strip(),
+                    "kind": "songs", "count": d.get("songnum"),
+                })
+        elif node == "folder:favlists":
+            # 收藏类接口要的是加密 uin（encrypt_uin），不是 musicid
+            page = await c.user.get_fav_songlist(enc_u, page=1, num=60, credential=cred)
+            for pl in (getattr(page, "songlists", None) or []):
+                d = pl.model_dump() if hasattr(pl, "model_dump") else {}
+                items.append({
+                    "id": f"pl:{d.get('id')}",
+                    "name": (d.get("title") or "").strip(),
+                    "kind": "songs", "count": d.get("songnum"),
+                })
+        elif node == "folder:singers":
+            page = await c.user.get_follow_singers(enc_u, page=1, num=60, credential=cred)
+            for sg in (getattr(page, "users", None) or []):
+                d = sg.model_dump() if hasattr(sg, "model_dump") else {}
+                mid = d.get("mid")
+                items.append({
+                    "id": f"singer:{mid}",
+                    "name": (d.get("name") or "").strip(),
+                    "kind": "songs",
+                })
+        elif node == "folder:top":
+            cat = await c.top.get_category()
+            d = cat.model_dump() if hasattr(cat, "model_dump") else {}
+            for group in d.get("group") or []:
+                for it in group.get("toplist") or []:
+                    items.append({
+                        "id": f"top:{it.get('id')}",
+                        "name": (it.get("name") or "").strip(),
+                        "kind": "songs",
+                    })
+        elif node == "folder:reclists":
+            r = await c.recommend.get_recommend_songlist(page=1, num=30)
+            for pl in (getattr(r, "songlists", None) or []):
+                d = pl.model_dump() if hasattr(pl, "model_dump") else {}
+                items.append({
+                    "id": f"pl:{d.get('id')}",
+                    "name": (d.get("title") or "").strip(),
+                    "kind": "songs", "count": d.get("songnum"),
+                })
+    # 过滤空名/空 id，名字保持 QQ 原样
+    items = [i for i in items if i.get("name") and i.get("id") and not i["id"].endswith("None")]
+    return {"kind": "folder", "items": items}
 
 
 async def api_list(which: str, limit: int) -> list[dict]:
@@ -195,10 +252,28 @@ async def api_list(which: str, limit: int) -> list[dict]:
         raise RuntimeError("未登录")
     euin = str(getattr(cred, "str_musicid", None) or cred.musicid)
     async with client(cred) as c:
-        if which == "guess":
+        if which in ("songs:guess", "guess"):
             res = await c.recommend.get_guess_recommend(credential=cred)
             items = _pick_list(res)
-        elif which == "favs":
+        elif which == "songs:newsong":
+            res = await c.recommend.get_recommend_newsong(type=5)
+            items = _pick_list(res)
+        elif which == "songs:daily":
+            songs: list = []
+            for pg in (1, 2, 3):
+                r = await c.recommend.get_radar_recommend(page=pg)
+                songs.extend(_pick_list(r))
+            items = songs
+        elif which.startswith("album:"):
+            res = await c.album.get_song(which.split(":", 1)[1], num=max(limit, 30), page=1)
+            items = _pick_list(res)
+        elif which.startswith("singer:"):
+            res = await c.singer.get_songs_list(which.split(":", 1)[1], num=max(limit, 30), page=1)
+            items = list(getattr(res, "song_list", None) or [])  # 歌手页字段叫 song_list
+        elif which.startswith("top:"):
+            res = await c.top.get_detail(int(which.split(":", 1)[1]), num=max(limit, 30), page=1)
+            items = _pick_list(res)
+        elif which in ("songs:favs", "favs"):
             page = await c.user.get_fav_song(euin, page=1, num=max(limit, 10), credential=cred)
             items = _pick_list(page)
         elif which == "daily":
@@ -351,7 +426,8 @@ def login_status() -> dict:
 
 ROUTES = {
     "/state": lambda q: api_state(),
-    "/lists": lambda q: api_lists(),
+    "/tree": lambda q: api_tree(),
+    "/children": lambda q: api_children(q["node"][0]),
     "/search": lambda q: api_search(q["q"][0], int(q.get("limit", ["30"])[0])),
     "/play": lambda q: api_play(q["mid"][0], q.get("quality", ["auto"])[0]),
     "/lyric": lambda q: api_lyric(q["mid"][0]),
