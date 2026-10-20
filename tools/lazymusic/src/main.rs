@@ -45,6 +45,8 @@ struct Ctl {
     login_pending: Option<Instant>,
     last_poll: Instant,
     last_login_poll: Instant,
+    /// 左栏最后一次移动的时间（选来源后防抖 350ms 再拉右侧列表）
+    moved_at: Instant,
 }
 
 fn main() {
@@ -106,6 +108,7 @@ fn run(quality: String) -> Result<(), String> {
         login_pending: None,
         last_poll: Instant::now(),
         last_login_poll: Instant::now(),
+        moved_at: Instant::now(),
     };
 
     // 终端接管（异常退出也要还原）
@@ -173,6 +176,17 @@ fn event_loop(
                 Ok(t) => app.lyric = t,
                 Err(e) => app.status = format!("歌词拉取失败: {e}"),
             }
+        }
+
+        // 左栏换来源 → 右栏自动刷新（防抖 350ms，避免连按 ↑↓ 反复请求）
+        if app.logged_in
+            && app.input.is_none()
+            && !app.help
+            && app.focus == Focus::Sources
+            && app.needs_reload()
+            && ctl.moved_at.elapsed() >= Duration::from_millis(350)
+        {
+            load_source(ctl, &mut app);
         }
 
         // 每秒向 mpv 问一次进度 + 检查是否播完（自动连播）
@@ -288,6 +302,9 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
                 app.lyric_offset -= 1;
             } else {
                 app.move_up();
+                if app.focus == Focus::Sources {
+                    ctl.moved_at = Instant::now();
+                }
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
@@ -295,6 +312,9 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
                 app.lyric_offset += 1;
             } else {
                 app.move_down();
+                if app.focus == Focus::Sources {
+                    ctl.moved_at = Instant::now();
+                }
             }
         }
         KeyCode::Left => seek(ctl, app, if shift { -30.0 } else { -5.0 }),
@@ -362,7 +382,10 @@ fn load_source(ctl: &Ctl, app: &mut App) {
     let id = app.cur_source_id();
     let name = app.cur_source_name();
     app.status = format!("加载 {name}…");
-    match ctl.be.songs(&format!("/list/{id}?limit=50")) {
+    let res = ctl.be.songs(&format!("/list/{id}?limit=50"));
+    // 成败都记账：避免"每帧重试"把后端打爆
+    app.loaded_source_id = id;
+    match res {
         Ok(songs) => {
             let n = songs.len();
             app.set_songs(songs);

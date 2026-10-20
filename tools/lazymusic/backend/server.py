@@ -153,11 +153,12 @@ async def api_state() -> dict:
 
 async def api_lists() -> list[dict]:
     """来源清单：三个固定来源 + 我创建/收藏的歌单（歌单 id 形如 pl:<id>）。"""
+    # 只保留 QQ 音乐自有推荐位；「我喜欢」由用户歌单提供（避免同名重复）
     items: list[dict] = [
         {"id": "guess", "name": "猜你喜欢"},
-        {"id": "favs", "name": "我喜欢"},
         {"id": "daily", "name": "每日30首"},
     ]
+    seen_names = {i["name"] for i in items}
     cred = load_cred()
     if not cred:
         return items
@@ -171,9 +172,10 @@ async def api_lists() -> list[dict]:
                 pid = d.get("id")
                 title = (d.get("title") or "").strip()
                 num = d.get("songnum")
-                if not pid or not title:
+                if not pid or not title or title in seen_names:
                     continue
-                # 歌单名一律用 QQ 音乐自己的叫法，不加前缀、不加工
+                # 歌单名一律用 QQ 音乐自己的叫法，不加前缀、不加工；同名只留一个
+                seen_names.add(title)
                 items.append({"id": f"pl:{pid}", "name": title, "count": num})
     except Exception as e:  # noqa: BLE001
         log(f"[lists] 歌单拉取失败: {type(e).__name__}: {e}")

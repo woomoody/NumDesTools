@@ -5,7 +5,9 @@ use crate::backend::fmt_time;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, Gauge, List, ListItem, Paragraph, Row, Table, Wrap,
+};
 use ratatui::Frame;
 
 const ACCENT: Color = Color::Rgb(120, 200, 160);
@@ -75,39 +77,75 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     let playing_mid = app.now.as_ref().map(|s| s.mid.clone()).unwrap_or_default();
-    let items: Vec<ListItem> = app
+    // 窄终端收起"专辑"列（成熟播放器都这么做）
+    let show_album = area.width >= 88;
+    let mut header_cells = vec!["#".to_string(), "标题".to_string(), "歌手".to_string()];
+    if show_album {
+        header_cells.push("专辑".to_string());
+    }
+    header_cells.push("时长".to_string());
+    let header =
+        Row::new(header_cells).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
+
+    let rows: Vec<Row> = app
         .songs
         .iter()
-        .map(|s| {
-            let mark = if s.mid == playing_mid && !playing_mid.is_empty() {
-                "♪ "
+        .enumerate()
+        .map(|(i, s)| {
+            let playing = s.mid == playing_mid && !playing_mid.is_empty();
+            let idx = if playing {
+                format!("♪{}", i + 1)
             } else {
-                "  "
+                format!("{}", i + 1)
             };
-            ListItem::new(Line::from(vec![
-                Span::styled(mark, Style::default().fg(ACCENT)),
-                Span::raw(s.name.clone()),
-                Span::styled(format!(" — {}", s.singer), Style::default().fg(DIM)),
-            ]))
+            let mut cells = vec![
+                Cell::from(idx),
+                Cell::from(s.name.clone()),
+                Cell::from(s.singer.clone()),
+            ];
+            if show_album {
+                cells.push(Cell::from(s.album.clone()));
+            }
+            cells.push(Cell::from(fmt_time(s.duration as f64)));
+            Row::new(cells)
         })
         .collect();
+
     let focused = app.focus == Focus::Songs;
     let title = format!(" {} ({}) ", app.cur_source_name(), app.songs.len());
-    let list = List::new(items)
+    let widths: Vec<Constraint> = if show_album {
+        vec![
+            Constraint::Length(6),
+            Constraint::Min(16),
+            Constraint::Length(18),
+            Constraint::Length(16),
+            Constraint::Length(6),
+        ]
+    } else {
+        vec![
+            Constraint::Length(6),
+            Constraint::Min(16),
+            Constraint::Length(18),
+            Constraint::Length(6),
+        ]
+    };
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(title)
                 .border_style(Style::default().fg(if focused { ACCENT } else { DIM })),
         )
-        .highlight_style(
+        .row_highlight_style(
             Style::default()
                 .fg(Color::Black)
                 .bg(ACCENT)
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("▶ ");
-    f.render_stateful_widget(list, area, &mut app.song_state);
+    f.render_stateful_widget(table, area, &mut app.song_state);
 }
 
 fn draw_player(f: &mut Frame, app: &App, area: Rect) {

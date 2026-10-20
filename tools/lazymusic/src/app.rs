@@ -1,7 +1,7 @@
 //! 界面状态（纯数据，方便测）。
 
 use crate::backend::Song;
-use ratatui::widgets::ListState;
+use ratatui::widgets::{ListState, TableState};
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Focus {
@@ -18,7 +18,7 @@ pub struct App {
     pub sources: Vec<Source>,
     pub src_state: ListState,
     pub songs: Vec<Song>,
-    pub song_state: ListState,
+    pub song_state: TableState,
     pub focus: Focus,
     pub status: String,
     pub now: Option<Song>,
@@ -41,6 +41,8 @@ pub struct App {
     pub mode: PlayMode,
     /// 音量（0~130，跟 mpv 同步）
     pub volume: i64,
+    /// 已经加载过歌曲的来源 id（用于"左栏一换、右栏自动刷新"）
+    pub loaded_source_id: String,
 }
 
 impl Default for App {
@@ -67,7 +69,7 @@ impl App {
         ];
         let mut src_state = ListState::default();
         src_state.select(Some(0));
-        let mut song_state = ListState::default();
+        let mut song_state = TableState::default();
         song_state.select(Some(0));
         App {
             sources,
@@ -91,6 +93,7 @@ impl App {
             lyric_offset: 0,
             mode: PlayMode::LoopAll,
             volume: 100,
+            loaded_source_id: String::new(),
         }
     }
 
@@ -114,6 +117,11 @@ impl App {
             .get(self.src_index())
             .map(|s| s.id.clone())
             .unwrap_or_default()
+    }
+
+    /// 当前来源是否还没加载（左栏移动后要自动拉右侧列表）
+    pub fn needs_reload(&self) -> bool {
+        self.cur_source_id() != self.loaded_source_id
     }
 
     /// 用后端 /lists 的结果替换来源列表（尽量保持当前选中项）
@@ -365,6 +373,17 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn needs_reload_tracks_selected_source() {
+        let mut app = App::new();
+        assert!(app.needs_reload(), "一开始就该加载");
+        app.loaded_source_id = app.cur_source_id();
+        assert!(!app.needs_reload());
+        app.focus = Focus::Sources; // 默认焦点在歌曲栏，切来源得先把焦点放左栏
+        app.move_down();
+        assert!(app.needs_reload(), "换来源后必须重新加载");
     }
 
     #[test]
