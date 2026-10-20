@@ -1,0 +1,337 @@
+//! lazymusic —— 终端里的 QQ 音乐播放器（流式播放，不落盘）。
+
+mod app;
+mod backend;
+mod mpv;
+mod ui;
+
+use app::{App, Focus};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use std::io::stdout;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+lazymusic —— 终端里的 QQ 音乐播放器
+
+用法:
+  lazymusic [选项]
+
+选项:
+  -q, --quality <auto|sq|hq|std>  音质（默认 auto：SQ 优先，取不到退 320/128）
+      --port <n>                  复用已在监听的后端端口（调试用）
+  -h, --help                      显示帮助
+  -V, --version                   显示版本
+
+按键:
+  ↑↓/jk 选择 · Enter 播放 · Space 暂停 · s 停止 · Tab 切面板
+  / 搜索 · L 扫码登录 · r 刷新 · ? 帮助 · q 退出
+
+说明:
+  播放地址每次实时向后端索取，不缓存、不落盘；请求串行且有冷却。
+  登录态与设备指纹存放在 %LOCALAPPDATA%\\lazymusic\\，不进仓库。
+";
+
+struct Ctl {
+    be: backend::Backend,
+    mpv: mpv::Mpv,
+    quality: String,
+    pending_lyric: Option<String>,
+    login_pending: Option<Instant>,
+    last_poll: Instant,
+    last_login_poll: Instant,
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut quality = "auto".to_string();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
+            "-V" | "--version" => {
+                println!("lazymusic {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "-q" | "--quality" => {
+                if let Some(v) = args.next() {
+                    quality = v;
+                }
+            }
+            "--port" => {
+                if let Some(v) = args.next() {
+                    std::env::set_var("LAZYMUSIC_PORT", v);
+                }
+            }
+            other => {
+                eprintln!("未知参数: {other}\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+    }
+    if let Err(e) = run(quality) {
+        eprintln!("lazymusic: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(quality: String) -> Result<(), String> {
+    let be = backend::Backend::start()?;
+    let mpv = mpv::Mpv::spawn()?;
+    let mut ctl = Ctl {
+        be,
+        mpv,
+        quality,
+        pending_lyric: None,
+        login_pending: None,
+        last_poll: Instant::now(),
+        last_login_poll: Instant::now(),
+    };
+
+    // 终端接管（异常退出也要还原）
+    enable_raw_mode().map_err(|e| e.to_string())?;
+    let mut out = stdout();
+    execute!(out, EnterAlternateScreen).map_err(|e| e.to_string())?;
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let mut o = stdout();
+        let _ = execute!(o, LeaveAlternateScreen);
+        default_hook(info);
+    }));
+
+    let mut terminal = Terminal::new(CrosstermBackend::new(out)).map_err(|e| e.to_string())?;
+    let res = event_loop(&mut terminal, &mut ctl);
+
+    let _ = disable_raw_mode();
+    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+    let _ = terminal.show_cursor();
+    res
+}
+
+fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    ctl: &mut Ctl,
+) -> Result<(), String> {
+    let mut app = App::new();
+
+    // 初始状态 + 首屏数据
+    match ctl.be.get_json("/state") {
+        Ok(v) => {
+            app.logged_in = v
+                .get("logged_in")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if app.logged_in {
+                app.status = format!("已登录 · 后端:{}", ctl.be.port());
+                load_source(ctl, &mut app);
+            } else {
+                app.status = "未登录：按 L 扫码登录".into();
+            }
+        }
+        Err(e) => app.status = format!("后端异常: {e}"),
+    }
+
+    while !app.quit {
+        terminal
+            .draw(|f| ui::draw(f, &mut app))
+            .map_err(|e| e.to_string())?;
+
+        if event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
+            if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
+                if k.kind == KeyEventKind::Press {
+                    handle_key(ctl, &mut app, k.code, k.modifiers);
+                }
+            }
+        }
+
+        // 延迟取歌词，避免卡住 UI
+        if let Some(mid) = ctl.pending_lyric.take() {
+            match ctl.be.lyric(&mid) {
+                Ok(t) => app.lyric = t,
+                Err(e) => app.status = format!("歌词拉取失败: {e}"),
+            }
+        }
+
+        // 每秒向 mpv 问一次进度
+        if ctl.last_poll.elapsed() >= Duration::from_secs(1) {
+            ctl.last_poll = Instant::now();
+            if app.now.is_some() {
+                if let Some(p) = ctl.mpv.get_f64("time-pos") {
+                    app.pos = p;
+                }
+                if let Some(d) = ctl.mpv.get_f64("duration") {
+                    app.dur = d;
+                }
+                if let Some(paused) = ctl.mpv.get_bool("pause") {
+                    app.paused = paused;
+                }
+            }
+        }
+
+        // 登录中：每 2 秒问一次状态
+        if ctl.login_pending.is_some() && ctl.last_login_poll.elapsed() >= Duration::from_secs(2) {
+            ctl.last_login_poll = Instant::now();
+            match ctl.be.login_status() {
+                Ok(v) => {
+                    let st = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                    match st {
+                        "done" => {
+                            app.logged_in = true;
+                            app.status = "登录成功".into();
+                            ctl.login_pending = None;
+                            load_source(ctl, &mut app);
+                        }
+                        "expired" | "error" => {
+                            app.status = format!("登录失败/超时（{st}）：按 L 重试");
+                            ctl.login_pending = None;
+                        }
+                        _ => {
+                            app.status =
+                                "等待扫码…（二维码见 %LOCALAPPDATA%\\lazymusic\\qrcode\\）".into()
+                        }
+                    }
+                }
+                Err(e) => app.status = format!("登录状态查询失败: {e}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // 搜索输入模式
+    if let Some(buf) = app.input.clone() {
+        match code {
+            KeyCode::Esc => {
+                app.input = None;
+                app.status = "已取消搜索".into();
+            }
+            KeyCode::Enter => {
+                app.input = None;
+                let q = buf.trim().to_string();
+                if q.is_empty() {
+                    return;
+                }
+                app.status = format!("搜索 {q}…");
+                match ctl
+                    .be
+                    .songs(&format!("/search?q={}&limit=30", backend::pct(&q)))
+                {
+                    Ok(songs) => {
+                        let n = songs.len();
+                        app.set_songs(songs);
+                        app.focus = Focus::Songs;
+                        app.status = format!("搜索 \"{q}\"：{n} 首");
+                    }
+                    Err(e) => app.status = format!("搜索失败: {e}"),
+                }
+            }
+            KeyCode::Backspace => {
+                let mut b = buf;
+                b.pop();
+                app.input = Some(b);
+            }
+            KeyCode::Char(c) => {
+                let mut b = buf;
+                b.push(c);
+                app.input = Some(b);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    match code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => app.quit = true,
+        KeyCode::Up | KeyCode::Char('k') => app.move_up(),
+        KeyCode::Down | KeyCode::Char('j') => app.move_down(),
+        KeyCode::Tab | KeyCode::Right | KeyCode::Left => app.toggle_focus(),
+        KeyCode::Char('?') => app.help = !app.help,
+        KeyCode::Esc => app.help = false,
+        KeyCode::Char('/') => {
+            app.input = Some(String::new());
+            app.status = "输入关键词".into();
+        }
+        KeyCode::Char('r') => load_source(ctl, app),
+        KeyCode::Char('L') => start_login(ctl, app),
+        KeyCode::Char(' ') => match ctl.mpv.toggle_pause() {
+            Ok(_) => app.status = "暂停/继续".into(),
+            Err(e) => app.status = format!("播放控制失败: {e}"),
+        },
+        KeyCode::Char('s') => {
+            let _ = ctl.mpv.stop();
+            app.now = None;
+            app.lyric.clear();
+            app.pos = 0.0;
+            app.dur = 0.0;
+            app.status = "已停止".into();
+        }
+        KeyCode::Enter => play_selected(ctl, app),
+        _ => {}
+    }
+}
+
+fn load_source(ctl: &Ctl, app: &mut App) {
+    let id = app.cur_source_id();
+    let name = app.cur_source_name();
+    app.status = format!("加载 {name}…");
+    match ctl.be.songs(&format!("/list/{id}?limit=50")) {
+        Ok(songs) => {
+            let n = songs.len();
+            app.set_songs(songs);
+            app.focus = Focus::Songs;
+            app.status = if n == 0 {
+                format!("{name}：暂无内容（可能该来源暂不可用）")
+            } else {
+                format!("{name}：{n} 首")
+            };
+        }
+        Err(e) => app.status = format!("加载失败: {e}"),
+    }
+}
+
+fn play_selected(ctl: &mut Ctl, app: &mut App) {
+    let Some(song) = app.selected_song() else {
+        app.status = "没有可播放的歌".into();
+        return;
+    };
+    app.status = format!("取播放地址: {} …", song.name);
+    match ctl.be.play_url(&song.mid, &ctl.quality) {
+        Ok((q, url)) => match ctl.mpv.load(&url) {
+            Ok(_) => {
+                app.quality = q;
+                app.lyric.clear();
+                app.pos = 0.0;
+                app.dur = song.duration as f64;
+                app.paused = false;
+                app.now = Some(song.clone());
+                ctl.pending_lyric = Some(song.mid.clone());
+                app.status = "播放中".into();
+            }
+            Err(e) => app.status = format!("播放失败: {e}"),
+        },
+        Err(e) => app.status = format!("取地址失败: {e}"),
+    }
+}
+
+fn start_login(ctl: &mut Ctl, app: &mut App) {
+    app.status = "正在获取二维码…".into();
+    match ctl.be.login_qr() {
+        Ok(v) => {
+            let png = v.get("qr_png").and_then(|x| x.as_str()).unwrap_or("");
+            app.status = format!("请用手机 QQ音乐 APP 扫: {png}");
+            ctl.login_pending = Some(Instant::now());
+            ctl.last_login_poll = Instant::now();
+        }
+        Err(e) => app.status = format!("获取二维码失败: {e}"),
+    }
+}

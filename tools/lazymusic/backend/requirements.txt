@@ -1,0 +1,2 @@
+# lazymusic 后端依赖（PyPI 上没有这个包名，必须从 git 装；提交已固定到实测通过的那版）
+git+https://github.com/luren-dc/QQMusicApi.git@27861e5

@@ -1,0 +1,12 @@
+# 运行产物不进仓库（源码可版本管理，登录态/缓存/构建产物一律忽略）
+.venv/
+__pycache__/
+*.pyc
+
+# 登录态与设备指纹（只在本机 %LOCALAPPDATA%\lazymusic\，这里兜底防止误提交）
+credential.json
+device.json
+qrcode/
+
+# Rust 构建产物
+target/
