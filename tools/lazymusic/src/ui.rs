@@ -1,6 +1,6 @@
 //! 渲染：左侧来源 / 中间歌曲 / 底部播放条 + 状态行。
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, View};
 use crate::backend::fmt_time;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -17,9 +17,16 @@ const LYR: Color = Color::Rgb(200, 200, 120);
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
-    // 全屏歌词视图（l 切换）
-    if app.lyric_full {
+    // 全屏歌词视图（l / 3 切换）
+    if app.view == View::Lyrics {
         draw_lyric_view(f, app, area);
+        draw_status(f, app, area);
+        return;
+    }
+
+    // 播放列表视图（2）：QQ 就叫「播放列表」
+    if app.view == View::Queue {
+        draw_queue(f, app, area);
         draw_status(f, app, area);
         return;
     }
@@ -51,12 +58,92 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
-    let items: Vec<ListItem> = app
-        .sources
+/// 播放列表（QQ 的术语）：当前队列 + 正在播放位置
+fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
+    let playing_mid = app.now.as_ref().map(|s| s.mid.clone()).unwrap_or_default();
+    let header = Row::new(vec!["#", "标题", "歌手", "时长"])
+        .style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
+    let rows: Vec<Row> = app
+        .queue
         .iter()
-        .map(|s| ListItem::new(Line::from(s.name.clone())))
+        .enumerate()
+        .map(|(i, s)| {
+            let cur = i == app.queue_pos;
+            let idx = if cur {
+                format!("♪{}", i + 1)
+            } else {
+                format!("{}", i + 1)
+            };
+            let _ = &playing_mid;
+            Row::new(vec![
+                Cell::from(idx),
+                Cell::from(s.name.clone()),
+                Cell::from(s.singer.clone()),
+                Cell::from(fmt_time(s.duration as f64)),
+            ])
+            .style(if cur {
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            })
+        })
         .collect();
+    let title = format!(
+        " 播放列表 ({}) · 第 {} 首 ",
+        app.queue.len(),
+        app.queue_pos + 1
+    );
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(6),
+            Constraint::Min(16),
+            Constraint::Length(18),
+            Constraint::Length(6),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .border_style(Style::default().fg(ACCENT)),
+    )
+    .row_highlight_style(
+        Style::default()
+            .fg(Color::Black)
+            .bg(ACCENT)
+            .add_modifier(Modifier::BOLD),
+    )
+    .highlight_symbol("▶ ");
+    f.render_stateful_widget(table, area, &mut app.queue_state);
+}
+
+fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
+    // 按 QQ 自己的分区显示（推荐 / 我的音乐…），分区标题行只做标题、不可选中
+    let mut items: Vec<ListItem> = Vec::new();
+    let mut last_group: Option<String> = None;
+    for row in app.src_rows.clone() {
+        let Some(i) = row else { continue };
+        let Some(s) = app.sources.get(i) else {
+            continue;
+        };
+        if s.group != last_group {
+            if let Some(g) = s.group.clone() {
+                items.push(ListItem::new(Line::from(Span::styled(
+                    format!("  {g}"),
+                    Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+                ))));
+            }
+            last_group = s.group.clone();
+        }
+        let mut spans = vec![Span::raw(format!("  {}", s.name))];
+        if let Some(c) = s.count {
+            spans.push(Span::styled(format!("  ({c})"), Style::default().fg(DIM)));
+        }
+        items.push(ListItem::new(Line::from(spans)));
+    }
     let focused = app.focus == Focus::Sources;
     let list = List::new(items)
         .block(
@@ -205,12 +292,16 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let text = if let Some(input) = &app.input {
         format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
-    } else if app.lyric_full {
-        "歌词视图：↑↓ 微调 · [ ] 平移 · l 返回 · q 退出".to_string()
+    } else if app.view == View::Lyrics {
+        "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
+    } else if app.view == View::Queue {
+        "播放列表：↑↓ 选择 · Enter 播放 · d 移除 · f 收藏 · 2 留在本页 · 1 回主视图 · q 退出"
+            .to_string()
     } else {
         format!(
-            "{}   │ ↑↓ 选择 · Enter 播放 · ←→ 快进退 · Shift+←→ 大步 · n/p 切歌 · Space 暂停 · +/- 音量 · m 模式 · l 歌词 · / 搜索 · ? 帮助",
-            app.status
+            "{}   │ ↑↓ 选择 · Tab 切面板 · Enter 播放 · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 收藏 · 1/2/3 视图 · / 搜索 · ? 帮助",
+            app.status,
+            app.mode.label()
         )
     };
     let style = if app.input.is_some() {

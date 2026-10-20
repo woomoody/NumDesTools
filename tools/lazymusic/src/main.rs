@@ -5,7 +5,7 @@ mod backend;
 mod mpv;
 mod ui;
 
-use app::{App, Focus};
+use app::{App, Focus, View};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -182,6 +182,7 @@ fn event_loop(
         if app.logged_in
             && app.input.is_none()
             && !app.help
+            && app.view == View::Main
             && app.focus == Focus::Sources
             && app.needs_reload()
             && ctl.moved_at.elapsed() >= Duration::from_millis(350)
@@ -202,18 +203,9 @@ fn event_loop(
                 if let Some(paused) = ctl.mpv.get_bool("pause") {
                     app.paused = paused;
                 }
-                // 播完 → 按播放模式续播（连播/反序/随机/单曲）
+                // 播完 → 按播放模式续播（连播/反序/随机/单曲；单曲由 next_index 原地重播）
                 if ctl.mpv.eof_reached() {
-                    let len = app.songs.len();
-                    if len > 0 {
-                        let cur = app.song_index();
-                        let rng = rand_u64() as usize;
-                        let idx = match app.mode {
-                            app::PlayMode::RepeatOne => cur.min(len - 1),
-                            _ => app::next_index(app.mode, cur, len, rng),
-                        };
-                        play_at(ctl, &mut app, idx);
-                    }
+                    next_track(ctl, &mut app, true);
                 }
             }
         }
@@ -298,8 +290,14 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Up | KeyCode::Char('k') => {
-            if app.lyric_full {
+            if app.view == View::Lyrics {
                 app.lyric_offset -= 1;
+            } else if app.view == View::Queue {
+                let i = app.queue_state.selected().unwrap_or(0);
+                let n = app.queue.len();
+                if n > 0 {
+                    app.queue_state.select(Some((i + n - 1) % n));
+                }
             } else {
                 app.move_up();
                 if app.focus == Focus::Sources {
@@ -308,8 +306,14 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if app.lyric_full {
+            if app.view == View::Lyrics {
                 app.lyric_offset += 1;
+            } else if app.view == View::Queue {
+                let i = app.queue_state.selected().unwrap_or(0);
+                let n = app.queue.len();
+                if n > 0 {
+                    app.queue_state.select(Some((i + 1) % n));
+                }
             } else {
                 app.move_down();
                 if app.focus == Focus::Sources {
@@ -323,7 +327,7 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => {
             app.help = false;
-            app.lyric_full = false;
+            app.view = View::Main;
             app.qr_data = None;
         }
         KeyCode::Char('/') => {
@@ -336,9 +340,37 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         KeyCode::Char('L') => start_login(ctl, app),
         KeyCode::Char('l') => {
-            app.lyric_full = !app.lyric_full;
+            app.view = if app.view == View::Lyrics {
+                View::Main
+            } else {
+                View::Lyrics
+            };
             app.lyric_offset = 0;
         }
+        KeyCode::Char('1') => app.view = View::Main,
+        KeyCode::Char('2') => app.view = View::Queue,
+        KeyCode::Char('3') => app.view = View::Lyrics,
+        KeyCode::Char('a') => {
+            // 把歌曲表里选中的歌加到队列末尾
+            if let Some(song) = app.songs.get(app.song_index()).cloned() {
+                let name = song.name.clone();
+                app.queue_push(song);
+                app.status = format!("已加入播放列表：{name}（共 {} 首）", app.queue.len());
+            } else {
+                app.status = "没有可加入的歌".into();
+            }
+        }
+        KeyCode::Char('d') => {
+            if app.view == View::Queue {
+                match app.queue_remove() {
+                    Some(s) => app.status = format!("已从播放列表移除：{}", s.name),
+                    None => app.status = "播放列表是空的".into(),
+                }
+            } else {
+                app.status = "d 只在播放列表视图（2）里生效".into();
+            }
+        }
+        KeyCode::Char('f') => toggle_like(ctl, app),
         KeyCode::Char('m') => {
             app.mode = app.mode.next();
             app.status = format!("播放模式：{}", app.mode.label());
@@ -346,14 +378,14 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('n') => next_track(ctl, app, true),
         KeyCode::Char('p') => next_track(ctl, app, false),
         KeyCode::Char(']') => {
-            if app.lyric_full {
+            if app.view == View::Lyrics {
                 app.lyric_offset = app.lyric_offset.saturating_add(5);
             } else {
                 next_track(ctl, app, true);
             }
         }
         KeyCode::Char('[') => {
-            if app.lyric_full {
+            if app.view == View::Lyrics {
                 app.lyric_offset = app.lyric_offset.saturating_sub(5);
             } else {
                 next_track(ctl, app, false);
@@ -404,17 +436,8 @@ fn play_selected(ctl: &mut Ctl, app: &mut App) {
     play_at(ctl, app, app.song_index());
 }
 
-/// 播放列表里的第 idx 首
-fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
-    if app.songs.is_empty() {
-        app.status = "列表是空的".into();
-        return;
-    }
-    let idx = idx.min(app.songs.len() - 1);
-    app.song_state.select(Some(idx));
-    let Some(song) = app.songs.get(idx).cloned() else {
-        return;
-    };
+/// 真正取地址并交给 mpv（队列/列表都走这里）
+fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
     app.status = format!("取播放地址: {} …", song.name);
     match ctl.be.play_url(&song.mid, &ctl.quality) {
         Ok((q, url)) => match ctl.mpv.load(&url) {
@@ -434,20 +457,79 @@ fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
     }
 }
 
-/// 下一首 / 上一首（按播放模式）
-fn next_track(ctl: &mut Ctl, app: &mut App, forward: bool) {
-    let len = app.songs.len();
-    if len == 0 {
+/// 收藏 / 取消收藏（f）
+fn toggle_like(ctl: &mut Ctl, app: &mut App) {
+    let song = if app.view == View::Queue {
+        app.queue
+            .get(app.queue_state.selected().unwrap_or(0))
+            .cloned()
+    } else {
+        app.songs.get(app.song_index()).cloned()
+    };
+    let Some(song) = song else {
+        app.status = "没有选中的歌".into();
+        return;
+    };
+    // 已经是我喜欢的 → 取消；否则收藏（状态栏显示结果）
+    match ctl.be.get_json(&format!(
+        "/like?id={}&type={}&on=1",
+        song.id,
+        song.song_type.max(1)
+    )) {
+        Ok(v) => {
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            app.status = if ok {
+                format!("已收藏到「我喜欢」：{}", song.name)
+            } else {
+                format!("收藏未成功：{}", song.name)
+            };
+            if app.loaded_source_id.starts_with("pl:3892963") || app.cur_source_id() == "favs" {
+                load_source(ctl, app); // 正在看「我喜欢」就刷新
+            }
+        }
+        Err(e) => app.status = format!("收藏失败: {e}"),
+    }
+}
+
+/// 播放列表里的第 idx 首
+fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
+    if app.songs.is_empty() {
+        app.status = "列表是空的".into();
         return;
     }
-    let cur = app.song_index();
+    let idx = idx.min(app.songs.len() - 1);
+    app.song_state.select(Some(idx));
+    let Some(song) = app.songs.get(idx).cloned() else {
+        return;
+    };
+    // 从列表里点播 = 用整个列表建队列，当前位置就是刚点的这首
+    let songs = app.songs.clone();
+    app.queue_from(&songs, idx);
+    play_song(ctl, app, song);
+}
+
+/// 下一首 / 上一首（按播放模式）
+fn next_track(ctl: &mut Ctl, app: &mut App, forward: bool) {
+    // 有队列就以队列为准（播放模式的推进作用在队列上）
+    let (list, cur) = {
+        let (l, c) = app.playing_list();
+        (l.to_vec(), c)
+    };
+    if list.is_empty() {
+        return;
+    }
     let rng = rand_u64() as usize;
     let idx = if forward {
-        app::next_index(app.mode, cur, len, rng)
+        app::next_index(app.mode, cur, list.len(), rng)
     } else {
-        app::prev_index(app.mode, cur, len, rng)
+        app::prev_index(app.mode, cur, list.len(), rng)
     };
-    play_at(ctl, app, idx);
+    let song = list[idx].clone();
+    if app.has_queue() {
+        app.queue_pos = idx;
+        app.sync_queue_cursor();
+    }
+    play_song(ctl, app, song);
 }
 
 /// 快进 / 快退（相对秒数）
@@ -484,7 +566,7 @@ fn volume(ctl: &mut Ctl, app: &mut App, delta: f64) {
 fn load_sources(ctl: &Ctl, app: &mut App) {
     match ctl.be.get_json("/lists") {
         Ok(v) => {
-            let list: Vec<(String, String)> = v
+            let list: Vec<(String, String, Option<String>, Option<u32>)> = v
                 .as_array()
                 .map(|arr| {
                     arr.iter()
@@ -492,6 +574,8 @@ fn load_sources(ctl: &Ctl, app: &mut App) {
                             Some((
                                 it.get("id")?.as_str()?.to_string(),
                                 it.get("name")?.as_str()?.to_string(),
+                                it.get("group")?.as_str().map(|g| g.to_string()),
+                                it.get("count").and_then(|c| c.as_u64()).map(|c| c as u32),
                             ))
                         })
                         .collect()

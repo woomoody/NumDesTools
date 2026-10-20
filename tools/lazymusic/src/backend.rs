@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct Song {
     #[serde(default)]
+    pub id: u64,
+    #[serde(default, rename = "type")]
+    pub song_type: u32,
+    #[serde(default)]
     pub mid: String,
     #[serde(default)]
     pub name: String,

@@ -15,6 +15,7 @@ TUI 通过它取歌单/播放地址/歌词/二维码；**播放地址每次实�
   /search?q=..&limit=N        [{mid, name, singer, album, duration}]
   /play?mid=..&quality=auto   {quality, url}          auto=sq优先, sq=只要无损, hq=320, std=128
   /lyric?mid=..               {text}
+  /like?id=..&type=1&on=1|0   收藏/取消收藏到「我喜欢」
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ DEVICE = HOME / "device.json"
 QRDIR = HOME / "qrcode"
 
 COOLDOWN = 0.8  # 秒：请求间隔下限（低风控形态）
+
+LIKE_DIRID = 201  # 「我喜欢」的 dirid（实测取消收藏要走这个）
 
 QUALITY_CHAIN = {
     "auto": [SongFileType.FLAC, SongFileType.MP3_320, SongFileType.MP3_128],
@@ -121,11 +124,13 @@ def _song_dict(s) -> dict:
         who = str(getattr(singers, "name", "")) if singers else ""
     album = getattr(s, "album", None)
     return {
+        "id": int(getattr(s, "id", 0) or 0),
         "mid": getattr(s, "mid", None) or getattr(s, "songmid", None) or "",
         "name": getattr(s, "name", None) or getattr(s, "title", None) or "?",
         "singer": who,
         "album": getattr(album, "name", "") if album else (getattr(s, "album_name", "") or ""),
         "duration": int(getattr(s, "interval", 0) or getattr(s, "duration", 0) or 0),
+        "type": int(getattr(s, "type", 1) or 1),
     }
 
 
@@ -153,10 +158,10 @@ async def api_state() -> dict:
 
 async def api_lists() -> list[dict]:
     """来源清单：三个固定来源 + 我创建/收藏的歌单（歌单 id 形如 pl:<id>）。"""
-    # 只保留 QQ 音乐自有推荐位；「我喜欢」由用户歌单提供（避免同名重复）
+    # 分区沿用 QQ 音乐自己的叫法（推荐 / 我的音乐），名称一律照搬 QQ，不自造
     items: list[dict] = [
-        {"id": "guess", "name": "猜你喜欢"},
-        {"id": "daily", "name": "每日30首"},
+        {"id": "guess", "name": "猜你喜欢", "group": "推荐"},
+        {"id": "daily", "name": "每日30首", "group": "推荐"},
     ]
     seen_names = {i["name"] for i in items}
     cred = load_cred()
@@ -176,7 +181,9 @@ async def api_lists() -> list[dict]:
                     continue
                 # 歌单名一律用 QQ 音乐自己的叫法，不加前缀、不加工；同名只留一个
                 seen_names.add(title)
-                items.append({"id": f"pl:{pid}", "name": title, "count": num})
+                items.append(
+                    {"id": f"pl:{pid}", "name": title, "count": num, "group": "我的音乐"}
+                )
     except Exception as e:  # noqa: BLE001
         log(f"[lists] 歌单拉取失败: {type(e).__name__}: {e}")
     return items
@@ -221,6 +228,34 @@ async def api_list(which: str, limit: int) -> list[dict]:
     if items is None:
         return []
     return [_song_dict(s) for s in items[:limit]]
+
+
+async def api_like(song_id: int, song_type: int, on: bool) -> dict:
+    """收藏/取消收藏到「我喜欢」。"""
+    cred = load_cred()
+    if not cred:
+        raise RuntimeError("未登录")
+    if song_id <= 0:
+        raise RuntimeError("缺少歌曲 id（列表数据里没带 id）")
+    async with client(cred) as c:
+        await asyncio.sleep(COOLDOWN)
+        info = [(song_id, song_type or 1)]
+        if on:
+            ok = await c.songlist.like_song(info, credential=cred)
+        else:
+            # 取消收藏：del_songs(dirid=201) 是实测有效的那条；unlike_song 作为兜底
+            ok = False
+            try:
+                ok = await c.songlist.del_songs(LIKE_DIRID, info, credential=cred)
+            except Exception as e:  # noqa: BLE001
+                log(f"[like] del_songs 失败: {type(e).__name__}: {e}")
+            if not ok:
+                try:
+                    ok = await c.songlist.unlike_song(info, credential=cred)
+                except Exception as e:  # noqa: BLE001
+                    log(f"[like] unlike_song 失败: {type(e).__name__}: {e}")
+    return {"ok": bool(ok), "liked": on, "song_id": song_id}
+
 
 
 async def api_search(q: str, limit: int) -> list[dict]:
@@ -320,6 +355,11 @@ ROUTES = {
     "/search": lambda q: api_search(q["q"][0], int(q.get("limit", ["30"])[0])),
     "/play": lambda q: api_play(q["mid"][0], q.get("quality", ["auto"])[0]),
     "/lyric": lambda q: api_lyric(q["mid"][0]),
+    "/like": lambda q: api_like(
+        int(q.get("id", ["0"])[0]),
+        int(q.get("type", ["1"])[0]),
+        q.get("on", ["1"])[0] not in ("0", "false", "no"),
+    ),
 }
 
 

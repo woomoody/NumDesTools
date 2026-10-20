@@ -9,14 +9,31 @@ pub enum Focus {
     Songs,
 }
 
+/// 顶层视图（数字键 1/2/3 切换，跟 ncspot 的多面板一致）
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum View {
+    /// 主视图：来源 + 歌曲表
+    Main,
+    /// 待播队列
+    Queue,
+    /// 全屏歌词
+    Lyrics,
+}
+
 pub struct Source {
     pub id: String,
     pub name: String,
+    /// QQ 自己的分区名（推荐 / 我的音乐 …）；同分区的排在一起
+    pub group: Option<String>,
+    /// QQ 给的曲目数（没有就不显示）
+    pub count: Option<u32>,
 }
 
 pub struct App {
     pub sources: Vec<Source>,
     pub src_state: ListState,
+    /// 显示行 → 来源下标的映射（None = 分区标题行，不可选中）
+    pub src_rows: Vec<Option<usize>>,
     pub songs: Vec<Song>,
     pub song_state: TableState,
     pub focus: Focus,
@@ -31,8 +48,6 @@ pub struct App {
     pub logged_in: bool,
     pub quit: bool,
     pub help: bool,
-    /// 全屏歌词视图（l 切换）
-    pub lyric_full: bool,
     /// 登录二维码内容（Some 时终端内弹窗显示）
     pub qr_data: Option<String>,
     /// 歌词视图的手动滚动偏移（相对"当前行"）
@@ -43,6 +58,13 @@ pub struct App {
     pub volume: i64,
     /// 已经加载过歌曲的来源 id（用于"左栏一换、右栏自动刷新"）
     pub loaded_source_id: String,
+    /// 待播队列 + 当前播放位置
+    pub queue: Vec<Song>,
+    pub queue_pos: usize,
+    /// 队列视图里的游标
+    pub queue_state: TableState,
+    /// 当前顶层视图
+    pub view: View,
 }
 
 impl Default for App {
@@ -57,23 +79,24 @@ impl App {
             Source {
                 id: "guess".into(),
                 name: "猜你喜欢".into(),
-            },
-            Source {
-                id: "favs".into(),
-                name: "我喜欢的红心".into(),
+                group: Some("推荐".into()),
+                count: None,
             },
             Source {
                 id: "daily".into(),
                 name: "每日30首".into(),
+                group: Some("推荐".into()),
+                count: None,
             },
         ];
         let mut src_state = ListState::default();
         src_state.select(Some(0));
         let mut song_state = TableState::default();
         song_state.select(Some(0));
-        App {
+        let mut app = App {
             sources,
             src_state,
+            src_rows: Vec::new(),
             songs: Vec::new(),
             song_state,
             focus: Focus::Songs,
@@ -88,17 +111,68 @@ impl App {
             logged_in: false,
             quit: false,
             help: false,
-            lyric_full: false,
             qr_data: None,
             lyric_offset: 0,
             mode: PlayMode::LoopAll,
             volume: 100,
             loaded_source_id: String::new(),
+            queue: Vec::new(),
+            queue_pos: 0,
+            queue_state: TableState::default(),
+            view: View::Main,
+        };
+        app.rebuild_src_rows();
+        app
+    }
+
+    /// 按分区把来源摊平成显示行（分区标题插在每组前面）
+    pub fn rebuild_src_rows(&mut self) {
+        let mut rows: Vec<Option<usize>> = Vec::new();
+        let mut last: Option<String> = None;
+        for (i, src) in self.sources.iter().enumerate() {
+            if src.group != last {
+                if src.group.is_some() {
+                    rows.push(None); // 分区标题
+                }
+                last = src.group.clone();
+            }
+            rows.push(Some(i));
+        }
+        self.src_rows = rows;
+        // 选中行必须落在可选中的行上
+        let cur = self
+            .src_state
+            .selected()
+            .unwrap_or(0)
+            .min(self.src_rows.len().saturating_sub(1));
+        self.src_state.select(Some(cur));
+        if self.src_rows.get(cur).map(|r| r.is_none()).unwrap_or(true) {
+            self.move_src(1);
         }
     }
 
+    /// 在显示行之间移动，跳过分区标题（到达边界回绕）
+    pub fn move_src(&mut self, delta: isize) {
+        let n = self.src_rows.len();
+        if n == 0 {
+            return;
+        }
+        let mut i = self.src_state.selected().unwrap_or(0) as isize;
+        for _ in 0..n {
+            i = (i + delta).rem_euclid(n as isize);
+            if self.src_rows[i as usize].is_some() {
+                break;
+            }
+        }
+        self.src_state.select(Some(i as usize));
+    }
+
     pub fn src_index(&self) -> usize {
-        self.src_state.selected().unwrap_or(0)
+        let row = self.src_state.selected().unwrap_or(0);
+        self.src_rows
+            .get(row)
+            .and_then(|r| *r)
+            .unwrap_or_else(|| self.src_rows.iter().find_map(|r| *r).unwrap_or(0))
     }
 
     pub fn song_index(&self) -> usize {
@@ -119,27 +193,92 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// 用一首歌建立队列（从它在列表里的位置开始播）
+    pub fn queue_from(&mut self, songs: &[Song], at: usize) {
+        self.queue = songs.to_vec();
+        self.queue_pos = at.min(self.queue.len().saturating_sub(1));
+        self.sync_queue_cursor();
+    }
+
+    /// 追加到队列末尾
+    pub fn queue_push(&mut self, song: Song) {
+        self.queue.push(song);
+        self.sync_queue_cursor();
+    }
+
+    /// 从队列里移除游标处的一首（注意维护正在播放的位置）
+    pub fn queue_remove(&mut self) -> Option<Song> {
+        let i = self.queue_state.selected().unwrap_or(0);
+        if i >= self.queue.len() {
+            return None;
+        }
+        let removed = self.queue.remove(i);
+        if i < self.queue_pos {
+            self.queue_pos = self.queue_pos.saturating_sub(1);
+        }
+        self.queue_pos = self.queue_pos.min(self.queue.len().saturating_sub(1));
+        self.queue_state
+            .select(Some(i.min(self.queue.len().saturating_sub(1))));
+        Some(removed)
+    }
+
+    /// 队列游标跟随正在播放的位置
+    pub fn sync_queue_cursor(&mut self) {
+        if !self.queue.is_empty() {
+            self.queue_state
+                .select(Some(self.queue_pos.min(self.queue.len() - 1)));
+        }
+    }
+
+    /// 队列可用且非空时以队列为准（播放模式的推进都作用在队列上）
+    pub fn playing_list(&self) -> (&[Song], usize) {
+        if self.queue.is_empty() {
+            (&self.songs, self.song_index())
+        } else {
+            (&self.queue, self.queue_pos)
+        }
+    }
+
+    /// 队列是否已经有内容
+    pub fn has_queue(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// 当前来源是否还没加载（左栏移动后要自动拉右侧列表）
     pub fn needs_reload(&self) -> bool {
         self.cur_source_id() != self.loaded_source_id
     }
 
     /// 用后端 /lists 的结果替换来源列表（尽量保持当前选中项）
-    pub fn set_sources(&mut self, list: Vec<(String, String)>) {
+    pub fn set_sources(&mut self, list: Vec<(String, String, Option<String>, Option<u32>)>) {
         if list.is_empty() {
             return;
         }
         let cur_id = self.cur_source_id();
         self.sources = list
             .into_iter()
-            .map(|(id, name)| Source { id, name })
+            .map(|(id, name, group, count)| Source {
+                id,
+                name,
+                group,
+                count,
+            })
             .collect();
         let idx = self
             .sources
             .iter()
             .position(|s| s.id == cur_id)
             .unwrap_or(0);
-        self.src_state.select(Some(idx));
+        self.rebuild_src_rows();
+        // 尽量保持当前选中的来源；否则落到第一个可选项
+        let row = self
+            .src_rows
+            .iter()
+            .position(|r| *r == Some(idx))
+            .or_else(|| self.src_rows.iter().position(|r| r.is_some()));
+        if let Some(row) = row {
+            self.src_state.select(Some(row));
+        }
     }
 
     pub fn set_songs(&mut self, songs: Vec<Song>) {
@@ -153,14 +292,7 @@ impl App {
     /// ↑/k：在当前面板上移
     pub fn move_up(&mut self) {
         match self.focus {
-            Focus::Sources => {
-                let i = self.src_index();
-                if self.sources.is_empty() {
-                    return;
-                }
-                let n = self.sources.len();
-                self.src_state.select(Some((i + n - 1) % n));
-            }
+            Focus::Sources => self.move_src(-1),
             Focus::Songs => {
                 let i = self.song_index();
                 if self.songs.is_empty() {
@@ -175,14 +307,7 @@ impl App {
     /// ↓/j：在当前面板下移
     pub fn move_down(&mut self) {
         match self.focus {
-            Focus::Sources => {
-                let i = self.src_index();
-                if self.sources.is_empty() {
-                    return;
-                }
-                let n = self.sources.len();
-                self.src_state.select(Some((i + 1) % n));
-            }
+            Focus::Sources => self.move_src(1),
             Focus::Songs => {
                 let i = self.song_index();
                 if self.songs.is_empty() {
@@ -384,6 +509,77 @@ mod tests {
         app.focus = Focus::Sources; // 默认焦点在歌曲栏，切来源得先把焦点放左栏
         app.move_down();
         assert!(app.needs_reload(), "换来源后必须重新加载");
+    }
+
+    #[test]
+    fn source_rows_group_and_skip_headers() {
+        let mut app = App::new();
+        app.set_sources(vec![
+            ("guess".into(), "猜你喜欢".into(), Some("推荐".into()), None),
+            ("daily".into(), "每日30首".into(), Some("推荐".into()), None),
+            (
+                "pl:1".into(),
+                "RE-cent-Sound".into(),
+                Some("我的音乐".into()),
+                Some(22),
+            ),
+        ]);
+        // 2 个区标题 + 3 个来源
+        assert_eq!(app.src_rows.len(), 5);
+        assert_eq!(app.src_rows.iter().filter(|r| r.is_none()).count(), 2);
+        // 移动必须落在真实来源上，不会停在标题行
+        for _ in 0..6 {
+            app.move_src(1);
+            assert!(
+                app.src_rows[app.src_state.selected().unwrap()].is_some(),
+                "不能停在分区标题"
+            );
+        }
+        // 名称/ID 取的是真实来源
+        assert!(!app.cur_source_name().is_empty());
+    }
+
+    #[test]
+    fn queue_ops_keep_pos_consistent() {
+        let mut app = App::new();
+        let songs: Vec<Song> = (0..3)
+            .map(|i| Song {
+                mid: format!("m{i}"),
+                ..Song::default()
+            })
+            .collect();
+        app.queue_from(&songs, 1);
+        assert_eq!(app.queue.len(), 3);
+        assert_eq!(app.queue_pos, 1);
+        app.queue_push(Song {
+            mid: "extra".into(),
+            ..Song::default()
+        });
+        assert_eq!(app.queue.len(), 4);
+        // 删掉游标处（第 1 首）→ 正在播放位置要跟着前移
+        app.queue_state.select(Some(0));
+        app.queue_remove();
+        assert_eq!(app.queue.len(), 3);
+        assert_eq!(app.queue_pos, 0, "删掉前面的歌后播放位置要前移");
+        // 删到空也不能越界
+        app.queue_state.select(Some(0));
+        app.queue_remove();
+        app.queue_state.select(Some(0));
+        app.queue_remove();
+        app.queue_state.select(Some(0));
+        app.queue_remove();
+        assert!(app.queue.is_empty());
+        assert_eq!(app.queue_pos, 0);
+    }
+
+    #[test]
+    fn playing_list_prefers_queue() {
+        let mut app = App::new();
+        app.set_songs(vec![Song::default(); 5]);
+        assert_eq!(app.playing_list().0.len(), 5, "没队列时用歌曲列表");
+        app.queue_from(&app.songs.clone(), 2);
+        assert_eq!(app.playing_list().0.len(), 5);
+        assert_eq!(app.playing_list().1, 2);
     }
 
     #[test]
