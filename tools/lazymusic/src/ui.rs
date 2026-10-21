@@ -8,12 +8,46 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
-// 配色：主色薄荷绿、次要灰、选中是低饱和深青底（比黑底亮字耐看，也不刺眼）
-const ACCENT: Color = Color::Rgb(120, 200, 160);
-const ACCENT_SOFT: Color = Color::Rgb(88, 150, 122);
+// 配色：主色可从 config.toml 覆盖（默认薄荷绿）
+const DEF_ACCENT: (u8, u8, u8) = (120, 200, 160);
 const DIM: Color = Color::Rgb(126, 132, 140);
 const LYR: Color = Color::Rgb(198, 198, 132);
-const SEL_BG: Color = Color::Rgb(34, 52, 48);
+
+static THEME: std::sync::OnceLock<(u8, u8, u8)> = std::sync::OnceLock::new();
+
+/// 启动时调一次，把配置里的主色装进来
+pub fn set_theme(rgb: Option<(u8, u8, u8)>) {
+    let _ = THEME.set(rgb.unwrap_or(DEF_ACCENT));
+}
+
+fn accent_rgb() -> (u8, u8, u8) {
+    THEME.get().copied().unwrap_or(DEF_ACCENT)
+}
+
+fn accent() -> Color {
+    let (r, g, b) = accent_rgb();
+    Color::Rgb(r, g, b)
+}
+
+/// 主色的暗版（进度条已播段/次要强调）
+fn accent_soft() -> Color {
+    let (r, g, b) = accent_rgb();
+    Color::Rgb(
+        (r as f32 * 0.72) as u8,
+        (g as f32 * 0.75) as u8,
+        (b as f32 * 0.76) as u8,
+    )
+}
+
+/// 选中行底色：主色压暗到很低饱和
+fn sel_bg() -> Color {
+    let (r, g, b) = accent_rgb();
+    Color::Rgb(
+        (r as f32 * 0.28) as u8,
+        (g as f32 * 0.28) as u8,
+        (b as f32 * 0.30) as u8,
+    )
+}
 
 use ratatui::widgets::block::BorderType;
 
@@ -23,15 +57,15 @@ fn pane(title: impl Into<String>, focused: bool) -> Block<'static> {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .title(title.into())
-        .title_style(Style::default().fg(if focused { ACCENT } else { DIM }))
-        .border_style(Style::default().fg(if focused { ACCENT } else { DIM }))
+        .title_style(Style::default().fg(if focused { accent() } else { DIM }))
+        .border_style(Style::default().fg(if focused { accent() } else { DIM }))
 }
 
 /// 选中行：低饱和底色 + 主色字（替代黑底荧光块）
 fn sel_style() -> Style {
     Style::default()
-        .fg(ACCENT)
-        .bg(SEL_BG)
+        .fg(accent())
+        .bg(sel_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -105,7 +139,7 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(fmt_time(s.duration as f64)),
             ])
             .style(if cur {
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                Style::default().fg(accent()).add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             })
@@ -131,12 +165,12 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(ACCENT)),
+            .border_style(Style::default().fg(accent())),
     )
     .row_highlight_style(
         Style::default()
             .fg(Color::Black)
-            .bg(ACCENT)
+            .bg(accent())
             .add_modifier(Modifier::BOLD),
     )
     .highlight_symbol("▶ ");
@@ -182,13 +216,13 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .border_style(Style::default().fg(if focused { ACCENT } else { DIM }));
+        .border_style(Style::default().fg(if focused { accent() } else { DIM }));
     let list = List::new(items)
         .block(block)
         .highlight_style(
             Style::default()
                 .fg(Color::Black)
-                .bg(ACCENT)
+                .bg(accent())
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("▶ ");
@@ -211,18 +245,26 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     let header =
         Row::new(header_cells).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
 
-    let rows: Vec<Row> = app
-        .songs
+    // 过滤时只画可见行；行号用真实序号
+    let idxs: Vec<usize> = if app.filtered.is_empty() {
+        (0..app.songs.len()).collect()
+    } else {
+        app.filtered.clone()
+    };
+    let rows: Vec<Row> = idxs
         .iter()
         .enumerate()
-        .map(|(i, s)| {
+        .filter_map(|(vis, real)| app.songs.get(*real).map(|s| (vis, *real, s)))
+        .map(|(vis, real, s)| {
             let playing = s.mid == playing_mid && !playing_mid.is_empty();
             let liked = app_liked(&app.liked, &s.mid);
+            let num = real + 1;
+            let _ = vis;
             let idx = match (playing, liked) {
-                (true, true) => format!("♪{}♥", i + 1),
-                (true, false) => format!("♪{}", i + 1),
-                (false, true) => format!("{}♥", i + 1),
-                (false, false) => format!("{}", i + 1),
+                (true, true) => format!("♪{num}♥"),
+                (true, false) => format!("♪{num}"),
+                (false, true) => format!("{num}♥"),
+                (false, false) => format!("{num}"),
             };
             let mut cells = vec![
                 Cell::from(idx),
@@ -243,7 +285,15 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         app.loaded_source_name.clone()
     };
-    let title = format!(" {shown} ({}) ", app.songs.len());
+    let title = if let Some(q) = &app.filter {
+        format!(
+            " {shown} · 过滤「{q}」 {}/{} ",
+            app.vis_len(),
+            app.songs.len()
+        )
+    } else {
+        format!(" {shown} ({}) ", app.songs.len())
+    };
     let widths: Vec<Constraint> = if show_album {
         vec![
             Constraint::Length(6),
@@ -314,10 +364,10 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
                 format!("  [{}]", app.quality)
             };
             Line::from(vec![
-                Span::styled("♪ ", Style::default().fg(ACCENT_SOFT)),
+                Span::styled("♪ ", Style::default().fg(accent_soft())),
                 Span::styled(
                     s.name.clone(),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(format!("  {}", s.singer), Style::default().fg(DIM)),
                 Span::styled(
@@ -345,10 +395,10 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
     let bar = Line::from(vec![
         Span::styled(el, Style::default().fg(DIM)),
         Span::raw(" "),
-        Span::styled(played, Style::default().fg(ACCENT)),
+        Span::styled(played, Style::default().fg(accent())),
         Span::styled(
             "●",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         ),
         Span::styled(rest, Style::default().fg(Color::Rgb(70, 78, 82))),
         Span::raw(" "),
@@ -395,8 +445,8 @@ fn viz_line(app: &App, width: usize) -> Line<'static> {
         // 越高的柱子越亮，低柱偏暗，形成层次
         let color = match lvl {
             0..=2 => Color::Rgb(60, 96, 82),
-            3..=4 => ACCENT_SOFT,
-            5..=6 => ACCENT,
+            3..=4 => accent_soft(),
+            5..=6 => accent(),
             _ => Color::Rgb(190, 245, 215),
         };
         let cell: String = std::iter::repeat_n(ch, per).collect();
@@ -416,7 +466,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         app.status.clone()
     };
     let text = if let Some(input) = &app.input {
-        format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
+        if app.input_filter {
+            format!("过滤: {input}_   (Enter 应用 · 空回车清除 · Esc 取消)")
+        } else {
+            format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
+        }
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
     } else if app.view == View::Queue {
@@ -471,10 +525,12 @@ fn help_lines() -> Vec<&'static str> {
         "f          红心（加进「我喜欢」/ 再按取消）",
         "1 / 2 / 3  主视图 / 播放列表 / 全屏歌词（l 也可切歌词）",
         "l          全屏歌词（↑↓ 微调 · [ ] 平移）",
-        "/          搜索（Enter 执行，Esc 取消）",
+        "/          即时过滤当前列表（边打字边缩；空回车清除）",
+        "S          在线搜索 QQ 音乐（Enter 执行）",
         "L          扫码登录（二维码直接画在终端里）· 未登录时播放条会提示",
         "r          重新拉取来源与歌曲",
         "?          本帮助    q 退出",
+        "配置       %LOCALAPPDATA%\\lazymusic\\config.toml（主色/音质/音量/频谱）",
     ]
 }
 
@@ -495,7 +551,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     };
     let mut all: Vec<Line> = help_lines().into_iter().map(Line::from).collect();
     all.push(Line::from(""));
-    all.push(Line::from(Span::styled(who, Style::default().fg(ACCENT))));
+    all.push(Line::from(Span::styled(who, Style::default().fg(accent()))));
     let lines = all;
     // 高度按内容算，别再写死行数（写死会把「扫码登录」这种尾部条目裁掉）
     let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2).max(3));
@@ -512,7 +568,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" 帮助 ")
-                .border_style(Style::default().fg(ACCENT)),
+                .border_style(Style::default().fg(accent())),
         )
         .wrap(Wrap { trim: true });
     f.render_widget(p, rect);
@@ -555,7 +611,7 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
         .take(h)
         .map(|(i, (_, text))| {
             let style = if i == cur {
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                Style::default().fg(accent()).add_modifier(Modifier::BOLD)
             } else if i < cur {
                 Style::default().fg(DIM)
             } else {
@@ -577,7 +633,7 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, don
             Paragraph::new(vec![
                 Line::from(Span::styled(
                     "✓ 登录成功",
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
                 )),
                 Line::from("正在载入账号与歌单…"),
             ])
@@ -629,7 +685,7 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, don
         Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(ACCENT)),
+            .border_style(Style::default().fg(accent())),
     );
     f.render_widget(p, rect);
 }

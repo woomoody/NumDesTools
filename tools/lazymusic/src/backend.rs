@@ -173,29 +173,7 @@ impl Backend {
         mid: &str,
         quality: &str,
     ) -> Result<(String, String, Option<String>), String> {
-        let v = self.get_json(&format!("/play?mid={mid}&quality={quality}"))?;
-        if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-            return Err(err.to_string());
-        }
-        let q = v
-            .get("quality")
-            .and_then(|x| x.as_str())
-            .unwrap_or("?")
-            .to_string();
-        let u = v
-            .get("url")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string();
-        if u.is_empty() {
-            return Err("没有播放地址".into());
-        }
-        let note = v
-            .get("note")
-            .and_then(|x| x.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
-        Ok((q, u, note))
+        play_url_on(self.port, mid, quality)
     }
 
     pub fn lyric(&self, mid: &str) -> Result<String, String> {
@@ -287,6 +265,37 @@ pub fn pct(s: &str) -> String {
         }
     }
     out
+}
+
+/// 只依赖端口的取地址实现（后台线程用）
+pub fn play_url_on(
+    port: u16,
+    mid: &str,
+    quality: &str,
+) -> Result<(String, String, Option<String>), String> {
+    let v = fetch_json(port, &format!("/play?mid={mid}&quality={quality}"))?;
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(err.to_string());
+    }
+    let q = v
+        .get("quality")
+        .and_then(|x| x.as_str())
+        .unwrap_or("?")
+        .to_string();
+    let u = v
+        .get("url")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if u.is_empty() {
+        return Err("没有播放地址".into());
+    }
+    let note = v
+        .get("note")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    Ok((q, u, note))
 }
 
 /// 猜你喜欢：取下一批（后端保证会话内不重复）。seen = 客户端已持有的 mid 列表

@@ -181,6 +181,17 @@ impl Mpv {
     }
 
     /// 相对跳转（正数快进，负数快退）
+    /// 追加到 mpv 自己的播放列表（预排下一首 → 上一首放完直接接上，真正无缝）
+    pub fn append(&mut self, url: &str) -> Result<(), String> {
+        self.send(json!({"command": ["loadfile", url, "append"]}))
+            .map(|_| ())
+    }
+
+    /// 读整数属性（playlist-pos 之类）
+    pub fn get_i64(&mut self, prop: &str) -> Option<i64> {
+        self.get_f64(prop).map(|f| f as i64)
+    }
+
     /// 绝对定位（断点续播用）
     pub fn seek_abs(&mut self, secs: f64) -> Result<(), String> {
         self.send(json!({"command": ["seek", secs, "absolute"]}))

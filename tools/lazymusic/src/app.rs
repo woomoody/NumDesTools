@@ -168,6 +168,12 @@ pub struct App {
     pub anim_start: Instant,
     /// 频谱柱值（0.0~1.0，由 WASAPI 环回 + FFT 每帧更新）
     pub viz: Vec<f32>,
+    /// 当前列表的过滤词（本地过滤，不走网络）
+    pub filter: Option<String>,
+    /// 过滤后可见行的原始下标（空 = 不过滤，全部可见）
+    pub filtered: Vec<usize>,
+    /// 输入框当前是"本地过滤"还是"在线搜索"
+    pub input_filter: bool,
 }
 
 impl Default for App {
@@ -233,6 +239,9 @@ impl App {
             like_intent: None,
             anim_start: Instant::now(),
             viz: Vec::new(),
+            filter: None,
+            filtered: Vec::new(),
+            input_filter: false,
         }
     }
 
@@ -313,8 +322,53 @@ impl App {
         }
     }
 
+    /// 可见行数（过滤时是过滤后的行数）
+    pub fn vis_len(&self) -> usize {
+        if self.filtered.is_empty() {
+            self.songs.len()
+        } else {
+            self.filtered.len()
+        }
+    }
+
+    /// 可见第 pos 行对应的原始下标
+    pub fn vis_to_real(&self, pos: usize) -> usize {
+        if self.filtered.is_empty() {
+            pos
+        } else {
+            self.filtered.get(pos).copied().unwrap_or(0)
+        }
+    }
+
+    /// 当前选中歌在 songs 里的真实下标
     pub fn song_index(&self) -> usize {
-        self.song_state.selected().unwrap_or(0)
+        self.vis_to_real(self.song_state.selected().unwrap_or(0))
+    }
+
+    /// 重新计算过滤结果（大小写不敏感，匹配歌名/歌手/专辑）
+    pub fn reapply_filter(&mut self) {
+        let Some(q) = self.filter.clone() else {
+            self.filtered.clear();
+            return;
+        };
+        let q = q.trim().to_lowercase();
+        if q.is_empty() {
+            self.filtered.clear();
+            return;
+        }
+        self.filtered = self
+            .songs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.name.to_lowercase().contains(&q)
+                    || s.singer.to_lowercase().contains(&q)
+                    || s.album.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let n = self.filtered.len();
+        self.song_state.select(Some(if n == 0 { 0 } else { n / 2 }));
     }
 
     pub fn cur_source_name(&self) -> String {
@@ -404,6 +458,18 @@ impl App {
         }
     }
 
+    /// 预排下一首该排哪一首；None = 不该预排（猜你喜欢这批的最后一首要等新一批）
+    pub fn upcoming(&self, rng: usize) -> Option<usize> {
+        let (list, cur) = self.playing_list();
+        if list.is_empty() {
+            return None;
+        }
+        if self.cur_source_id() == "songs:guess" && cur + 1 >= list.len() {
+            return None;
+        }
+        Some(next_index(self.mode, cur, list.len(), rng))
+    }
+
     /// 队列是否已经有内容
     pub fn has_queue(&self) -> bool {
         !self.queue.is_empty()
@@ -416,6 +482,8 @@ impl App {
     }
 
     pub fn set_songs(&mut self, songs: Vec<Song>) {
+        self.filter = None;
+        self.filtered.clear();
         let keep = self.song_index();
         self.songs = songs;
         let n = self.songs.len();
@@ -925,6 +993,72 @@ mod tests {
         });
         assert_eq!(at, 1);
         assert_eq!(app.queue[1].mid, "x", "应插在当前播放之后");
+    }
+
+    #[test]
+    fn filter_maps_visible_rows_back_to_real_songs() {
+        let mut app = App::new();
+        app.set_songs(vec![
+            Song {
+                name: "晴天".into(),
+                singer: "周杰伦".into(),
+                ..Song::default()
+            },
+            Song {
+                name: "稻香".into(),
+                singer: "周杰伦".into(),
+                ..Song::default()
+            },
+            Song {
+                name: "Hotel California".into(),
+                singer: "Eagles".into(),
+                ..Song::default()
+            },
+        ]);
+        assert_eq!(app.vis_len(), 3);
+        app.filter = Some("周杰伦".into());
+        app.reapply_filter();
+        assert_eq!(app.vis_len(), 2, "按歌手过滤应有 2 首");
+        // 可见第 1 行 → 原始下标 1
+        assert_eq!(app.vis_to_real(1), 1);
+        app.song_state.select(Some(1));
+        assert_eq!(app.song_index(), 1);
+        // 大小写不敏感
+        app.filter = Some("HOTEL".into());
+        app.reapply_filter();
+        assert_eq!(app.vis_len(), 1);
+        assert_eq!(app.vis_to_real(0), 2);
+        // 清空过滤恢复全部
+        app.filter = None;
+        app.reapply_filter();
+        assert_eq!(app.vis_len(), 3);
+    }
+
+    #[test]
+    fn upcoming_follows_mode_and_stops_at_guess_batch_end() {
+        let mut app = App::new();
+        app.set_songs(
+            (0..3)
+                .map(|i| Song {
+                    mid: format!("m{i}"),
+                    ..Song::default()
+                })
+                .collect(),
+        );
+        app.loaded_source_id = "songs:favs".into();
+        app.mode = PlayMode::LoopAll;
+        assert_eq!(app.upcoming(0), Some(1), "连播应排下一首");
+        // 猜你喜欢：这批最后一首之后不预排（要等新一批）
+        app.loaded_source_id = "songs:guess".into();
+        app.song_state.select(Some(2));
+        assert_eq!(app.upcoming(0), None);
+        // 非最后一首照常预排
+        app.song_state.select(Some(0));
+        assert_eq!(app.upcoming(0), Some(1));
+        // 单曲循环：预排自己
+        app.loaded_source_id = "songs:favs".into();
+        app.mode = PlayMode::RepeatOne;
+        assert_eq!(app.upcoming(0), Some(0));
     }
 
     #[test]

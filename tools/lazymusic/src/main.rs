@@ -16,6 +16,7 @@ use ratatui::Terminal;
 use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::mpsc;
+mod config;
 mod state;
 mod visualizer;
 use std::time::{Duration, Instant};
@@ -72,6 +73,10 @@ struct Ctl {
     recheck_liked_at: Option<Instant>,
     /// 频谱（WASAPI 环回）；不可用时为 None，不影响播放
     viz: Option<visualizer::Visualizer>,
+    /// 已预排进 mpv 播放列表的下一首（歌 + 逻辑位置）
+    pending: Option<(crate::backend::Song, usize)>,
+    /// 上一次看到的 mpv 播放列表位置（用来发现"自动切歌了"）
+    last_pl_pos: i64,
 }
 
 /// 后台加载的结果
@@ -82,6 +87,8 @@ enum LoadMsg {
     Liked(Vec<String>),
     /// 猜你喜欢送来的一批（first=true 表示这是刚进这个来源的第一批）
     Guess(Vec<crate::backend::Song>, bool),
+    /// 预排下一首：歌、它在播放列表里的位置、取到的地址
+    Preload(crate::backend::Song, usize, String),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -89,6 +96,7 @@ enum LoadMsg {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut quality = "auto".to_string();
+    let mut quality_from_cli = false;
     let mut dump = false;
     let mut viz_test = false;
     let mut dump_node: Option<String> = None;
@@ -116,6 +124,7 @@ fn main() {
             }
             big if big.starts_with("--quality=") => {
                 quality = big["--quality=".len()..].to_string();
+                quality_from_cli = true;
             }
             "-q" | "--quality" => {
                 if let Some(v) = args.next() {
@@ -124,6 +133,7 @@ fn main() {
                         .trim_start_matches('-')
                         .trim_start_matches('=')
                         .to_string();
+                    quality_from_cli = true;
                 }
             }
             "--port" => {
@@ -169,6 +179,16 @@ fn main() {
         }
         return;
     }
+    // 配置：首次运行写示例，然后生效（命令行 -q 优先于配置）
+    config::ensure_sample();
+    let cfg = config::load();
+    ui::set_theme(cfg.accent);
+    let quality = if !quality_from_cli {
+        cfg.quality.clone().unwrap_or(quality)
+    } else {
+        quality
+    };
+
     if dump {
         // 无头验收：不起 TUI、不接管终端，结果直接打 stdout
         if let Err(e) = run_dump(dump_node) {
@@ -177,7 +197,7 @@ fn main() {
         }
         return;
     }
-    if let Err(e) = run(quality) {
+    if let Err(e) = run(quality, cfg) {
         eprintln!("lazymusic: {e}");
         std::process::exit(1);
     }
@@ -253,7 +273,7 @@ fn run_dump(node: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn run(quality: String) -> Result<(), String> {
+fn run(quality: String, cfg: config::Config) -> Result<(), String> {
     let be = backend::Backend::start()?;
     let mpv = mpv::Mpv::spawn()?;
     let (tx, rx) = mpsc::channel();
@@ -276,7 +296,13 @@ fn run(quality: String) -> Result<(), String> {
         last_pos: 0.0,
         last_load: None,
         recheck_liked_at: None,
-        viz: visualizer::Visualizer::start().ok(),
+        viz: if cfg.viz == Some(false) {
+            None
+        } else {
+            visualizer::Visualizer::start().ok()
+        },
+        pending: None,
+        last_pl_pos: 0,
     };
 
     // 终端接管（异常退出也要还原）
@@ -292,7 +318,7 @@ fn run(quality: String) -> Result<(), String> {
     }));
 
     let mut terminal = Terminal::new(CrosstermBackend::new(out)).map_err(|e| e.to_string())?;
-    let res = event_loop(&mut terminal, &mut ctl);
+    let res = event_loop(&mut terminal, &mut ctl, cfg);
 
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
@@ -303,11 +329,17 @@ fn run(quality: String) -> Result<(), String> {
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     ctl: &mut Ctl,
+    cfg: config::Config,
 ) -> Result<(), String> {
     let mut app = App::new();
 
     // 初始状态 + 首屏数据
-    app.volume = ctl.mpv.get_volume().round() as i64;
+    app.volume = cfg
+        .volume
+        .unwrap_or_else(|| ctl.mpv.get_volume().round() as i64);
+    if let Some(v) = cfg.volume {
+        let _ = ctl.mpv.set_volume(v as f64);
+    }
     match ctl.be.get_json("/state") {
         Ok(_) => {
             refresh_account(ctl, &mut app);
@@ -410,6 +442,15 @@ fn event_loop(
                     }
                     play_song(ctl, &mut app, first_song);
                 }
+                LoadMsg::Preload(song, idx, url) => {
+                    // 期间用户可能手动跳歌了：只有"它仍是下一首"才接上
+                    if app.upcoming(0) != Some(idx) || ctl.pending.is_some() {
+                        continue;
+                    }
+                    if ctl.mpv.append(&url).is_ok() {
+                        ctl.pending = Some((song, idx));
+                    }
+                }
                 LoadMsg::Liked(mids) => {
                     app.liked = mids.into_iter().collect();
                     // 刚做过的红心操作，服务端认了吗？没认就如实说，别让界面骗人
@@ -493,6 +534,29 @@ fn event_loop(
                 if let Some(paused) = ctl.mpv.get_bool("pause") {
                     app.paused = paused;
                 }
+                // mpv 播放列表自己往前走了 = 预排的那首已经无缝接上
+                if let Some(pos) = ctl.mpv.get_i64("playlist-pos") {
+                    if pos > ctl.last_pl_pos {
+                        if let Some((song, idx)) = ctl.pending.take() {
+                            app.now = Some(song.clone());
+                            app.pos = 0.0;
+                            app.dur = song.duration as f64;
+                            app.lyric.clear();
+                            app.paused = false;
+                            ctl.pending_lyric = Some(song.mid.clone());
+                            if app.has_queue() {
+                                app.queue_pos = idx.min(app.queue.len().saturating_sub(1));
+                                app.sync_queue_cursor();
+                            }
+                            ctl.last_pos = 0.0;
+                            ctl.last_load = Some(Instant::now());
+                            app.status = "播放中（无缝接上）".into();
+                            preload_next(ctl, &app);
+                        }
+                    }
+                    ctl.last_pl_pos = pos;
+                }
+
                 // 播完 → 按播放模式续播（连播/反序/随机/单曲；单曲由 next_index 原地重播）
                 // 两个信号：mpv 的 eof-reached（keep-open 下可靠）+ 位置停住的兜底
                 let ended = (ctl.mpv.eof_reached() || app.track_ended(ctl.last_pos))
@@ -563,11 +627,26 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         match code {
             KeyCode::Esc => {
                 app.input = None;
-                app.status = "已取消搜索".into();
+                app.status = if app.input_filter {
+                    "已取消过滤输入".into()
+                } else {
+                    "已取消搜索".into()
+                };
             }
             KeyCode::Enter => {
                 app.input = None;
                 let q = buf.trim().to_string();
+                if app.input_filter {
+                    app.filter = if q.is_empty() { None } else { Some(q.clone()) };
+                    app.reapply_filter();
+                    let n = app.vis_len();
+                    app.status = if q.is_empty() {
+                        format!("已清除过滤（{} 首）", n)
+                    } else {
+                        format!("过滤「{q}」：{n} 首")
+                    };
+                    return;
+                }
                 if q.is_empty() {
                     return;
                 }
@@ -588,12 +667,21 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             KeyCode::Backspace => {
                 let mut b = buf;
                 b.pop();
-                app.input = Some(b);
+                app.input = Some(b.clone());
+                if app.input_filter {
+                    app.filter = if b.trim().is_empty() { None } else { Some(b) };
+                    app.reapply_filter();
+                }
             }
             KeyCode::Char(c) => {
                 let mut b = buf;
                 b.push(c);
-                app.input = Some(b);
+                app.input = Some(b.clone());
+                if app.input_filter {
+                    // 即时过滤：敲一个字就缩一圈
+                    app.filter = Some(b);
+                    app.reapply_filter();
+                }
             }
             _ => {}
         }
@@ -653,8 +741,16 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             }
         }
         KeyCode::Char('/') => {
+            // 本地过滤：不跑网络，敲一个字母就缩一圈
             app.input = Some(String::new());
-            app.status = "输入关键词".into();
+            app.input_filter = true;
+            app.status = "过滤当前列表（Enter 应用 · 空回车=清除 · Esc 取消）".into();
+        }
+        KeyCode::Char('S') => {
+            // 在线搜 QQ 音乐
+            app.input = Some(String::new());
+            app.input_filter = false;
+            app.status = "在线搜索 QQ 音乐（Enter 执行 · Esc 取消）".into();
         }
         KeyCode::Char('r') => {
             load_root(ctl, app);
@@ -829,6 +925,28 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
     });
 }
 
+/// 预排下一首：后台把地址取好，主循环 append 进 mpv 播放列表（上一首放完自动接上，无缝）
+fn preload_next(ctl: &mut Ctl, app: &App) {
+    let Some(idx) = app.upcoming(rand_u64() as usize) else {
+        return;
+    };
+    let song = {
+        let (list, _) = app.playing_list();
+        match list.get(idx) {
+            Some(s) => s.clone(),
+            None => return,
+        }
+    };
+    let tx = ctl.load_tx.clone();
+    let port = ctl.be.port();
+    let quality = ctl.quality.clone();
+    std::thread::spawn(move || {
+        if let Ok((_, url, _)) = backend::play_url_on(port, &song.mid, &quality) {
+            let _ = tx.send(LoadMsg::Preload(song, idx, url));
+        }
+    });
+}
+
 /// 取下一首猜你喜欢（后台）。first=true 时整列表就这一首，跟 QQ 一致：一上来只给一首。
 fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
     if first {
@@ -924,6 +1042,9 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                     app.status = format!("从 {} 续播", backend::fmt_time(pos));
                 } else {
                     ctl.last_pos = 0.0;
+                    ctl.pending = None;
+                    ctl.last_pl_pos = 0; // loadfile replace 后播放列表重置
+                    preload_next(ctl, app);
                     app.status = match note {
                         Some(n) => n, // 档位降了要说清楚，但不拦着听
                         None => "播放中".into(),
