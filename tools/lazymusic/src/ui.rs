@@ -86,11 +86,19 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
 
+    // 频谱高度跟着终端长：屏幕够高就给 5 行，够用给 3 行，实在窄就退回 1 行
+    let viz_h: u16 = if area.height >= 30 {
+        5
+    } else if area.height >= 24 {
+        3
+    } else {
+        1
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(6), // 边框 + 标题/进度/频谱/歌词
+            Constraint::Length(5 + viz_h), // 边框 + 标题/进度 + 频谱 + 歌词
             Constraint::Length(1),
         ])
         .split(area);
@@ -104,7 +112,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     draw_sources(f, app, body[0]);
     draw_songs(f, app, body[1]);
-    draw_player(f, app, chunks[1]);
+    draw_player(f, app, chunks[1], viz_h);
     draw_status(f, app, chunks[2]);
 
     if app.help {
@@ -319,7 +327,7 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(table, area, &mut app.song_state);
 }
 
-fn draw_player(f: &mut Frame, app: &App, area: Rect) {
+fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
     // 边框标题常显状态与账号（谁登着、是不是会员、播没在播）
     let who = if !app.logged_in {
         "未登录 · 按 L 扫码".to_string()
@@ -350,7 +358,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
         .constraints([
             Constraint::Length(1),
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(viz_h),
             Constraint::Length(1),
         ])
         .split(inner);
@@ -406,11 +414,8 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
     ]);
     f.render_widget(Paragraph::new(bar), rows[1]);
 
-    // 第三行：频谱柱（只在播放时有值，静音自然全空）
-    f.render_widget(
-        Paragraph::new(viz_line(app, rows[2].width as usize)),
-        rows[2],
-    );
+    // 第三块：频谱柱（多行柱状图；静音时自然全空）
+    viz_block(f, rows[2], app);
 
     // 第四行：当前歌词
     let lyric = app.current_lyric().unwrap_or_default();
@@ -427,35 +432,59 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// 把频谱柱值画成一行块字符（低→高用 ▁▂▃▄▅▆▇█）
-fn viz_line(app: &App, width: usize) -> Line<'static> {
-    const LV: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// 频谱柱状图：每个频段一列，从底往上按 8 分之一格填充，越高越亮
+fn viz_block(f: &mut Frame, area: Rect, app: &App) {
+    const LV: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
     let bands = &app.viz;
-    if bands.is_empty() || width == 0 {
-        return Line::from(Span::styled(
-            "（频谱不可用）",
-            Style::default().fg(Color::Rgb(70, 78, 82)),
-        ));
+    if bands.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "（频谱不可用）",
+                Style::default().fg(Color::Rgb(70, 78, 82)),
+            ))),
+            area,
+        );
+        return;
     }
-    let per = (width / bands.len()).max(1);
-    let mut spans = Vec::with_capacity(bands.len() * 2);
-    for (i, v) in bands.iter().enumerate() {
-        let lvl = ((*v).clamp(0.0, 1.0) * 7.0).round() as usize;
-        let ch = LV[lvl];
-        // 越高的柱子越亮，低柱偏暗，形成层次
-        let color = match lvl {
-            0..=2 => Color::Rgb(60, 96, 82),
-            3..=4 => accent_soft(),
-            5..=6 => accent(),
-            _ => Color::Rgb(190, 245, 215),
-        };
-        let cell: String = std::iter::repeat_n(ch, per).collect();
-        spans.push(Span::styled(cell, Style::default().fg(color)));
-        if i + 1 == bands.len() && width > per * bands.len() {
-            spans.push(Span::raw(" ".repeat(width - per * bands.len())));
+    let h = area.height as usize;
+    let per = (area.width as usize / bands.len()).max(1);
+    let mut lines: Vec<Line> = Vec::with_capacity(h);
+    for row in 0..h {
+        let from_bottom = h - 1 - row; // 0 = 最底行
+        let mut spans: Vec<Span> = Vec::with_capacity(bands.len() + 1);
+        for v in bands.iter() {
+            let units = (*v).clamp(0.0, 1.0) * 8.0 * h as f32; // 整块的总格数
+            let here = (units - (from_bottom as f32) * 8.0).clamp(0.0, 8.0);
+            let ch = if here >= 8.0 {
+                '█'
+            } else {
+                LV[here.floor() as usize]
+            };
+            // 竖直方向渐变：底部偏暗、越高越亮
+            let frac = (from_bottom as f32 + here / 8.0) / h as f32;
+            let color = if frac > 0.78 {
+                Color::Rgb(196, 248, 218)
+            } else if frac > 0.42 {
+                accent()
+            } else {
+                accent_soft()
+            };
+            spans.push(Span::styled(
+                std::iter::repeat_n(ch, per).collect::<String>(),
+                Style::default().fg(color),
+            ));
         }
+        if area.width as usize > per * bands.len() {
+            spans.push(Span::raw(
+                " ".repeat(area.width as usize - per * bands.len()),
+            ));
+        }
+        lines.push(Line::from(spans));
     }
-    Line::from(spans)
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
@@ -488,7 +517,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             "Enter 播放"
         };
         format!(
-            "{}  │  ↑↓ 选择 · {entry} · Tab 面板{back} · n/p 切歌 · ←→ 快进退 · Space 暂停 · +/- 音量 · m {} · f 红心 · / 搜索 · ? 帮助",
+            "{}  │  ↑↓ 选择 · {entry} · Tab 面板{back} · n/p 切歌 · ←→ 快进退 · Space 暂停 · +/- 音量 · m {} · f 红心 · / 过滤 · S 搜索 · ? 帮助",
             status_live,
             app.mode.label()
         )
@@ -734,5 +763,90 @@ mod help_tests {
         assert!(h > lines.len() as u16, "高度必须覆盖所有行");
         // 顺带兜一下别长到离谱（终端高度一般几十行）
         assert!(lines.len() <= 24, "帮助条目别失控");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spectrum_grows_taller_on_tall_terminal() {
+        let mut app = App::new();
+        app.logged_in = true;
+        app.account = "六爷".into();
+        app.viz = vec![0.95; crate::visualizer::BANDS];
+        // 高终端：频谱应占多行（至少 3 行有实心柱）
+        let tall = render(&mut app, 100, 34);
+        let bar_rows = tall
+            .iter()
+            .filter(|l| l.chars().filter(|c| *c == '█').count() > 20)
+            .count();
+        assert!(
+            bar_rows >= 3,
+            "高终端频谱应多行，实际 {bar_rows} 行\n{}",
+            tall.join("\n")
+        );
+
+        // 矮终端：退回 1 行但不崩
+        let short = render(&mut app, 100, 20);
+        assert_eq!(short.len(), 20);
+        // 矮终端只有 1 行，柱子可能是半格（▇），所以按"任意块字符"数
+        const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let short_bars = short
+            .iter()
+            .filter(|l| l.chars().filter(|c| BLOCKS.contains(c)).count() > 20)
+            .count();
+        assert!(
+            short_bars >= 1,
+            "矮终端至少要有一行频谱\n{}",
+            short.join("\n")
+        );
+    }
+
+    #[test]
+    fn filter_title_shows_counts() {
+        let mut app = App::new();
+        app.logged_in = true;
+        app.set_songs(vec![
+            crate::backend::Song {
+                name: "晴天".into(),
+                singer: "周杰伦".into(),
+                ..Default::default()
+            },
+            crate::backend::Song {
+                name: "稻香".into(),
+                singer: "周杰伦".into(),
+                ..Default::default()
+            },
+            crate::backend::Song {
+                name: "Hotel California".into(),
+                singer: "Eagles".into(),
+                ..Default::default()
+            },
+        ]);
+        app.filter = Some("周杰伦".into());
+        app.reapply_filter();
+        let screen = render(&mut app, 110, 30).join("\n");
+        assert!(
+            screen.contains("1/3") || screen.contains("2/3"),
+            "标题应显示 过滤数/总数"
+        );
     }
 }

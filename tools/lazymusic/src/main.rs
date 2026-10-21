@@ -77,6 +77,8 @@ struct Ctl {
     pending: Option<(crate::backend::Song, usize)>,
     /// 上一次看到的 mpv 播放列表位置（用来发现"自动切歌了"）
     last_pl_pos: i64,
+    /// 因为"这批播完了"而请求的下一批：到货后应当自动起播
+    guess_play_pending: bool,
 }
 
 /// 后台加载的结果
@@ -303,6 +305,7 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
         },
         pending: None,
         last_pl_pos: 0,
+        guess_play_pending: false,
     };
 
     // 终端接管（异常退出也要还原）
@@ -440,7 +443,12 @@ fn event_loop(
                             app.songs.len()
                         );
                     }
-                    play_song(ctl, &mut app, first_song);
+                    // 只有"这批真播完了"才自动起播；否则到货只是追加，不打断当前播放
+                    let should_play = first || ctl.guess_play_pending;
+                    ctl.guess_play_pending = false;
+                    if should_play {
+                        play_song(ctl, &mut app, first_song);
+                    }
                 }
                 LoadMsg::Preload(song, idx, url) => {
                     // 期间用户可能手动跳歌了：只有"它仍是下一首"才接上
@@ -949,6 +957,13 @@ fn preload_next(ctl: &mut Ctl, app: &App) {
 
 /// 取下一首猜你喜欢（后台）。first=true 时整列表就这一首，跟 QQ 一致：一上来只给一首。
 fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
+    // 已在取：别再发一次（播完那一下会被多个 tick 同时触发，连发两次就会一次刷出两批）
+    if !first && ctl.loading.as_deref() == Some("songs:guess") {
+        return;
+    }
+    if !first {
+        ctl.guess_play_pending = true;
+    }
     if first {
         app.status = "猜你喜欢：取歌中…".into();
     } else {
