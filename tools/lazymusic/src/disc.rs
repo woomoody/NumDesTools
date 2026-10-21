@@ -26,24 +26,42 @@ pub fn sample(
     if r > 1.0 + 1e-9 {
         return None;
     }
-    // 标签：封面（标签本身不转，转的是外面的盘面）
+
+    // 逆着转角采样 = 图案绕中心顺时针转
+    let (ca, sa) = (angle.cos(), angle.sin());
+    let rx = nx * ca + ny * sa;
+    let ry = -nx * sa + ny * ca;
+
+    // 标签：封面也跟着盘面一起转（真唱片的标签是贴在唱片上的）
     if r <= LABEL_R {
-        if let Some(img) = cover {
-            let (w, h) = (img.width() as f64, img.height() as f64);
-            let u = (nx / LABEL_R * 0.5 + 0.5).clamp(0.0, 1.0);
-            let v = (ny / LABEL_R * 0.5 + 0.5).clamp(0.0, 1.0);
-            let px = img.get_pixel(
-                ((u * (w - 1.0)) as u32).min(img.width().saturating_sub(1)),
-                ((v * (h - 1.0)) as u32).min(img.height().saturating_sub(1)),
-            );
-            // 轴孔
-            if r < 0.035 {
-                return Some(Color::Rgb(20, 20, 24));
-            }
-            return Some(Color::Rgb(px[0], px[1], px[2]));
+        // 轴孔：边缘按覆盖率过渡，别是一个硬方块
+        if r < 0.038 {
+            let k = ((r - 0.024) / 0.014).clamp(0.0, 1.0); // 0 = 全黑孔，1 = 全封面
+            let hole = 12.0;
+            let k = k * k;
+            return Some(Color::Rgb(
+                (hole + (255.0 - hole) * k * 0.08) as u8,
+                (hole + (255.0 - hole) * k * 0.08) as u8,
+                (hole + (255.0 - hole) * k * 0.10) as u8,
+            ));
         }
-        // 没封面：用主色画一个标签
-        let k = 0.35 + 0.25 * ((angle * 0.0) as f32 as f64);
+        if let Some(img) = cover {
+            let u = (rx / LABEL_R * 0.5 + 0.5).clamp(0.0, 1.0);
+            let v = (ry / LABEL_R * 0.5 + 0.5).clamp(0.0, 1.0);
+            let px = img.get_pixel(
+                ((u * (img.width() - 1) as f64) as u32).min(img.width().saturating_sub(1)),
+                ((v * (img.height() - 1) as f64) as u32).min(img.height().saturating_sub(1)),
+            );
+            let mut c = [px[0] as f64, px[1] as f64, px[2] as f64];
+            // 标签外缘压暗一点，和盘面接得自然
+            let edge = ((r - (LABEL_R - 0.05)) / 0.05).clamp(0.0, 1.0);
+            for v in c.iter_mut() {
+                *v *= 1.0 - 0.45 * edge;
+            }
+            return Some(Color::Rgb(c[0] as u8, c[1] as u8, c[2] as u8));
+        }
+        // 没封面：用主色画标签
+        let k = 0.42;
         return Some(Color::Rgb(
             (accent.0 as f64 * k) as u8,
             (accent.1 as f64 * k) as u8,
@@ -52,31 +70,39 @@ pub fn sample(
     }
 
     // 标签边界：一圈很细的暗环，把标签和盘面分开
-    if r < LABEL_R + 0.022 {
-        return Some(Color::Rgb(28, 28, 32));
+    if r < LABEL_R + 0.018 {
+        return Some(Color::Rgb(26, 26, 30));
     }
 
-    // 盘面：深色底 + 同心沟槽（低频为主，避免被采样成噪点）
-    let groove = ((r * 34.0).sin() * 0.5 + 0.5) * 6.0;
-    let groove2 = ((r * 34.0 + 1.9).sin() * 0.5 + 0.5) * 3.0;
-    let mut lum = 13.0 + groove + groove2;
+    // 盘面：深色底 + 同心环带。
+    // 低分辨率下画正弦细纹会混叠成放射状噪点，所以用「亮环 + 暗分隔线」的离散环带，
+    // 环数控制在横向采样能分辨的范围内（6 环）。
+    let t = (r - LABEL_R) / (1.0 - LABEL_R); // 0..1 从标签边到外圈
+                                             // 终端一个字符格≈2 个纵向像素：4 条环 + 细暗分隔，比正弦细纹清楚得多
+    let rings = 4.0;
+    let phase = t * rings;
+    let frac = phase - phase.floor();
+    let mut lum = if !(0.045..=0.90).contains(&frac) {
+        13.0 // 环之间的细暗线
+    } else {
+        24.0 + (frac * std::f64::consts::PI).sin() * 6.0
+    };
 
-    // 旋转高光：一道较窄的亮弧，盘面中段最亮、靠近标签和外圈变暗
+    // 旋转高光：黑胶是各向异性反射，正对光的一侧亮、对侧还有一道弱光（"蝴蝶结"）
     let theta = ny.atan2(nx);
     let d = angdiff(theta, angle);
-    let sheen = (-(d * d) / (2.0 * 0.17 * 0.17)).exp();
-    let band = ((r - 0.42) / 0.5).clamp(0.0, 1.0);
-    let band = 1.0 - (band - 0.5).abs() * 1.4; // 中段最高
-    lum += sheen * 44.0 * band.max(0.0);
+    let near = (-(d * d) / (2.0 * 0.19 * 0.19)).exp();
+    let dp = angdiff(theta, angle + std::f64::consts::PI);
+    let far = (-(dp * dp) / (2.0 * 0.30 * 0.30)).exp();
+    let band = 1.0 - ((t - 0.45).abs() * 1.6);
+    lum += (near * 62.0 + far * 34.0) * band.max(0.0);
 
-    // 外圈亮边
+    // 外缘轮廓光：让黑盘在黑背景里也有完整的一圈边（否则四边会"融"进背景）
     if r >= RIM_R {
-        lum += 26.0;
-    }
-
-    // 尘埃：极少量亮点（固定图案，跟着转，用相对角度）
-    if dust(nx, ny, theta + angle) {
-        lum += 20.0;
+        lum += 34.0;
+    } else if r >= RIM_R - 0.12 {
+        let k = (r - (RIM_R - 0.12)) / 0.12;
+        lum += 30.0 * k;
     }
 
     let l = lum.clamp(0.0, 255.0);
@@ -97,17 +123,6 @@ fn angdiff(a: f64, b: f64) -> f64 {
         d += std::f64::consts::TAU;
     }
     d
-}
-
-/// 稀疏的"灰尘"点（确定性，不随机）
-fn dust(nx: f64, ny: f64, theta: f64) -> bool {
-    let r = (nx * nx + ny * ny).sqrt();
-    if !(0.36..0.94).contains(&r) {
-        return false;
-    }
-    let cell = (r * 26.0).floor() as i64 * 131 + (theta * 9.0).floor() as i64 * 17;
-    let h = (cell as u64).wrapping_mul(0x9E3779B97F4A7C15);
-    (h >> 61) == 0 // 约 1/8 的格子有灰尘，太多就显脏
 }
 
 /// 画整张唱片：cols 列 × rows 行（rows 自动用 2 倍子像素）

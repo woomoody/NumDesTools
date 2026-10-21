@@ -114,6 +114,7 @@ fn main() {
     let mut spectrum_test = false;
     let mut disc_test = false;
     let mut disc_test_cover: Option<String> = None;
+    let mut disc_png: Option<String> = None;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -127,6 +128,10 @@ fn main() {
             }
             "--disc-test" => {
                 disc_test = true;
+                continue;
+            }
+            _ if a.starts_with("--disc-png=") => {
+                disc_png = Some(a["--disc-png=".len()..].to_string());
                 continue;
             }
             _ if a.starts_with("--disc-test=") => {
@@ -185,6 +190,61 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if let Some(spec) = disc_png {
+        // 把渲染结果按"每格 2 个像素"导出成 PNG，肉眼验收
+        // 格式： 路径[,封面地址]
+        let (path, cover_url) = match spec.split_once(',') {
+            Some((p, u)) => (p.to_string(), Some(u.to_string())),
+            None => (spec, None),
+        };
+        let owned;
+        let img = match &cover_url {
+            Some(u) => match cover::render(u, 44, 22) {
+                Ok(r) => {
+                    owned = r.img;
+                    owned.as_ref()
+                }
+                Err(e) => {
+                    eprintln!("封面加载失败: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let (cols, rows) = (54usize, 27usize);
+        let lines = disc::render(cols, rows, 0.9, img, (120, 200, 160));
+        let mut out = image::RgbImage::new(cols as u32, (rows * 2) as u32);
+        for (y, line) in lines.iter().enumerate() {
+            for (x, sp) in line.spans.iter().enumerate() {
+                let fg = match sp.style.fg {
+                    Some(ratatui::style::Color::Rgb(r, g, b)) => Some([r, g, b]),
+                    _ => None,
+                };
+                let bg = match sp.style.bg {
+                    Some(ratatui::style::Color::Rgb(r, g, b)) => Some([r, g, b]),
+                    _ => None,
+                };
+                // ▀ = 上半用前景、下半用背景；▄ = 只有下半
+                let (top, bot) = if sp.content.starts_with('▄') {
+                    (None, fg)
+                } else {
+                    (fg, bg)
+                };
+                if let Some(c) = top {
+                    out.put_pixel(x as u32, (y * 2) as u32, image::Rgb(c));
+                }
+                if let Some(c) = bot {
+                    out.put_pixel(x as u32, (y * 2 + 1) as u32, image::Rgb(c));
+                }
+            }
+        }
+        match out.save(&path) {
+            Ok(_) => println!("已导出 {path}（{cols}x{} 像素）", rows * 2),
+            Err(e) => eprintln!("写 PNG 失败: {e}"),
+        }
+        return;
+    }
+
     if disc_test {
         // 无头看唱片形状：按亮度映射成字符，检查是圆、有没有沟槽和高光
         // 带封面地址时用真封面（验证标签里是不是封面像素）
@@ -209,39 +269,23 @@ fn main() {
                 .spans
                 .iter()
                 .map(|sp| {
-                    // 按颜色分档，能看出标签里是不是封面（不同颜色会显示不同字母）
-                    match sp.style.fg {
+                    // 亮度分档：能看出环形沟槽和高光
+                    let lum = match sp.style.fg {
                         Some(ratatui::style::Color::Rgb(r, g, b)) => {
-                            let (r, g, b) = (r as i32, g as i32, b as i32);
-                            let max = r.max(g).max(b);
-                            let min = r.min(g).min(b);
-                            if max < 22 {
-                                '.' // 近黑（盘面）
-                            } else if max - min < 18 {
-                                if max > 150 {
-                                    'W' // 亮灰白
-                                } else {
-                                    ':' // 暗灰（沟槽）
-                                }
-                            } else if r >= g && r >= b {
-                                if g > b + 30 {
-                                    'Y' // 黄/橙
-                                } else {
-                                    'R'
-                                }
-                            } else if g >= r && g >= b {
-                                'G'
-                            } else if b >= g && b >= r {
-                                if r > 90 {
-                                    'M'
-                                } else {
-                                    'B'
-                                }
-                            } else {
-                                '?'
-                            }
+                            (r as u32 + g as u32 + b as u32) / 3
                         }
-                        _ => ' ',
+                        _ => 0,
+                    };
+                    match lum {
+                        0..=8 => ' ',
+                        9..=15 => '.',
+                        16..=21 => ':',
+                        22..=27 => '-',
+                        28..=34 => '=',
+                        35..=42 => '+',
+                        43..=52 => '*',
+                        53..=64 => '#',
+                        _ => '@',
                     }
                 })
                 .collect();
