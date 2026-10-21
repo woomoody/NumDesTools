@@ -168,6 +168,12 @@ impl Mpv {
     }
 
     /// 相对跳转（正数快进，负数快退）
+    /// 绝对定位（断点续播用）
+    pub fn seek_abs(&mut self, secs: f64) -> Result<(), String> {
+        self.send(json!({"command": ["seek", secs, "absolute"]}))
+            .map(|_| ())
+    }
+
     pub fn seek(&mut self, secs: f64) -> Result<(), String> {
         self.send(json!({"command": ["seek", secs, "relative"]}))
             .map(|_| ())

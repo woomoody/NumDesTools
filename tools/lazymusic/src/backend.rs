@@ -1,7 +1,7 @@
 //! 与本地 Python 后端（backend/server.py）通信。
 //! 极简 HTTP/1.1 GET，只连 127.0.0.1 —— 不引第三方 HTTP 库（本地无 TLS 需求）。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Song {
     #[serde(default)]
     pub id: u64,

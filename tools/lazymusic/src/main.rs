@@ -16,6 +16,7 @@ use ratatui::Terminal;
 use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::mpsc;
+mod state;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -56,12 +57,16 @@ struct Ctl {
     loading: Option<String>,
     /// 节点 → 歌曲缓存（避免来回切换时重复请求）
     cache: HashMap<String, (Vec<crate::backend::Song>, Instant)>,
+    /// 断点续播：上次听到哪首的第几秒（只续一次）
+    resume: Option<(String, f64)>,
+    /// 上次写盘时间
+    last_save: Instant,
 }
 
 /// 后台加载的结果
 enum LoadMsg {
-    /// 节点 id、歌曲
-    Songs(String, Result<Vec<crate::backend::Song>, String>),
+    /// 节点 id、节点名、歌曲
+    Songs(String, String, Result<Vec<crate::backend::Song>, String>),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -148,6 +153,23 @@ fn run_dump(node: Option<String>) -> Result<(), String> {
         let count = it.count.map(|c| format!(" ({c})")).unwrap_or_default();
         println!("  [{kind}] {group:<8} {}{count}", it.name);
     }
+    // 顺带把保存的播放状态打出来（无头核验用）
+    let st = state::load();
+    match (&st.song, st.pos) {
+        (Some(song), pos) if pos > 1.0 => println!(
+            "\n状态文件: 上次「{}」{} · 播放列表 {} 首 · 音量 {} · 模式 {}",
+            song.name,
+            backend::fmt_time(pos),
+            st.queue.len(),
+            st.volume,
+            if st.mode.is_empty() {
+                "loop_all"
+            } else {
+                &st.mode
+            }
+        ),
+        _ => println!("\n状态文件: 无（还没播放过）"),
+    }
     let Some(id) = node.or_else(|| {
         items
             .iter()
@@ -202,6 +224,8 @@ fn run(quality: String) -> Result<(), String> {
         load_rx: rx,
         loading: None,
         cache: HashMap::new(),
+        resume: None,
+        last_save: Instant::now(),
     };
 
     // 终端接管（异常退出也要还原）
@@ -242,7 +266,7 @@ fn event_loop(
             if app.logged_in {
                 app.status = format!("已登录 · 后端:{}", ctl.be.port());
                 load_root(ctl, &mut app);
-                request_songs(ctl, &mut app, false);
+                restore_state(ctl, &mut app);
             } else {
                 app.status = "未登录：按 L 扫码登录".into();
             }
@@ -274,7 +298,7 @@ fn event_loop(
         // 收后台加载结果（非阻塞，界面不会因为取数据卡住）
         while let Ok(msg) = ctl.load_rx.try_recv() {
             match msg {
-                LoadMsg::Songs(node, res) => {
+                LoadMsg::Songs(node, name, res) => {
                     if ctl.loading.as_deref() == Some(node.as_str()) {
                         ctl.loading = None;
                     }
@@ -285,6 +309,7 @@ fn event_loop(
                             if app.cur_source_id() == node {
                                 let n = songs.len();
                                 app.loaded_source_id = node.clone();
+                                app.loaded_source_name = name.clone();
                                 app.set_songs(songs);
                                 app.status = if n == 0 {
                                     format!("{}：这个来源暂时没有歌", app.cur_source_name())
@@ -334,6 +359,12 @@ fn event_loop(
             request_songs(ctl, &mut app, false);
         }
 
+        // 每 5 秒落一次盘（退出还会再存一次）
+        if ctl.last_save.elapsed() >= Duration::from_secs(5) {
+            ctl.last_save = Instant::now();
+            let _ = state::save(&snapshot(&app, ctl));
+        }
+
         // 每秒向 mpv 问一次进度 + 检查是否播完（自动连播）
         if ctl.last_poll.elapsed() >= Duration::from_secs(1) {
             ctl.last_poll = Instant::now();
@@ -367,7 +398,7 @@ fn event_loop(
                             app.status = "登录成功".into();
                             ctl.login_pending = None;
                             load_root(ctl, &mut app);
-                            request_songs(ctl, &mut app, false);
+                            restore_state(ctl, &mut app);
                         }
                         "expired" | "error" => {
                             app.qr_data = None;
@@ -383,6 +414,9 @@ fn event_loop(
             }
         }
     }
+    // 退出前落一次盘（播放位置/播放列表/音量/模式/来源）
+    let _ = state::save(&snapshot(&app, ctl));
+
     Ok(())
 }
 
@@ -470,9 +504,16 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => {
-            app.help = false;
-            app.view = View::Main;
-            app.qr_data = None;
+            match esc_action(app.levels.len(), app.help, app.qr_data.is_some(), app.view) {
+                EscAction::Back => go_back(app),
+                EscAction::CloseOverlay => {
+                    app.help = false;
+                    app.view = View::Main;
+                    app.qr_data = None;
+                }
+                EscAction::ToMain => app.view = View::Main,
+                EscAction::Ignore => {}
+            }
         }
         KeyCode::Char('/') => {
             app.input = Some(String::new());
@@ -560,7 +601,7 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
                 play_selected(ctl, app);
             }
         }
-        KeyCode::Backspace | KeyCode::Char('h') if app.focus == Focus::Sources => go_back(app),
+        KeyCode::Backspace | KeyCode::Char('h') if app.levels.len() > 1 => go_back(app),
         _ => {}
     }
 }
@@ -581,6 +622,7 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
             let songs = songs.clone();
             let n = songs.len();
             app.loaded_source_id = id;
+            app.loaded_source_name = app.cur_source_name();
             app.set_songs(songs);
             app.status = format!("{}：{n} 首", app.cur_source_name());
             if focus_songs {
@@ -591,16 +633,18 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
     }
     let name = app.cur_source_name();
     app.status = format!("加载 {name}…");
+    app.loaded_source_name = name.clone();
     if focus_songs {
         app.focus = Focus::Songs;
     }
     ctl.loading = Some(id.clone());
     let tx = ctl.load_tx.clone();
     let port = ctl.be.port();
+    let node_name = name.clone();
     let path = format!("/list/{id}?limit=50");
     std::thread::spawn(move || {
         let res = backend::fetch_songs(port, &path);
-        let _ = tx.send(LoadMsg::Songs(id, res));
+        let _ = tx.send(LoadMsg::Songs(id, node_name, res));
     });
 }
 
@@ -624,6 +668,10 @@ fn play_selected(ctl: &mut Ctl, app: &mut App) {
 /// 真正取地址并交给 mpv（队列/列表都走这里）
 fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
     app.status = format!("取播放地址: {} …", song.name);
+    let resume = ctl
+        .resume
+        .clone()
+        .filter(|(mid, pos)| *mid == song.mid && *pos > 1.0);
     match ctl.be.play_url(&song.mid, &ctl.quality) {
         Ok((q, url)) => match ctl.mpv.load(&url) {
             Ok(_) => {
@@ -634,7 +682,13 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                 app.paused = false;
                 app.now = Some(song.clone());
                 ctl.pending_lyric = Some(song.mid.clone());
-                app.status = "播放中".into();
+                if let Some((_, pos)) = resume {
+                    let _ = ctl.mpv.seek_abs(pos); // mpv 会把定位排队执行
+                    ctl.resume = None; // 只续一次，避免每次都跳
+                    app.status = format!("从 {} 续播", backend::fmt_time(pos));
+                } else {
+                    app.status = "播放中".into();
+                }
             }
             Err(e) => app.status = format!("播放失败: {e}"),
         },
@@ -801,6 +855,112 @@ fn enter_item(ctl: &mut Ctl, app: &mut App) {
 }
 
 /// 返回上一级（Backspace / h）
+/// 把当前状态整理成可存盘的结构
+fn snapshot(app: &App, ctl: &Ctl) -> state::State {
+    state::State {
+        quality: if app.quality.is_empty() {
+            ctl.quality.clone()
+        } else {
+            app.quality.clone()
+        },
+        volume: app.volume,
+        mode: app.mode.key().to_string(),
+        song: app.now.clone(),
+        pos: app.pos,
+        queue: app.queue.clone(),
+        queue_pos: app.queue_pos,
+        node_ids: app
+            .levels
+            .iter()
+            .filter_map(|l| l.cur().map(|i| i.id.clone()))
+            .collect(),
+    }
+}
+
+/// 启动时恢复：音量/模式/播放列表/来源路径/断点
+fn restore_state(ctl: &mut Ctl, app: &mut App) {
+    let st = state::load();
+    if !st.quality.is_empty() {
+        ctl.quality = st.quality.clone();
+        app.quality = st.quality.clone();
+    }
+    if st.volume > 0 {
+        app.volume = st.volume;
+        let _ = ctl.mpv.set_volume(app.volume as f64);
+    }
+    app.mode = app::PlayMode::from_key(&st.mode);
+    if !st.queue.is_empty() {
+        app.queue = st.queue.clone();
+        app.queue_pos = st.queue_pos.min(app.queue.len() - 1);
+        app.sync_queue_cursor();
+    }
+    if let Some(song) = st.song.clone() {
+        if st.pos > 1.0 {
+            app.status = format!(
+                "上次听到「{}」{} · 播放这首会从这里继续",
+                song.name,
+                backend::fmt_time(st.pos)
+            );
+            ctl.resume = Some((song.mid.clone(), st.pos));
+        }
+    }
+    if !st.node_ids.is_empty() {
+        restore_path(ctl, app, &st.node_ids);
+    } else {
+        request_songs(ctl, app, false);
+    }
+}
+
+/// 复位来源面板到上次的位置（ids[0] 是根层选中的节点，之后是要展开的 folder）
+fn restore_path(ctl: &mut Ctl, app: &mut App, ids: &[String]) {
+    for (i, id) in ids.iter().enumerate() {
+        let row = {
+            let Some(lv) = app.level() else { break };
+            lv.rows
+                .iter()
+                .position(|r| r.map(|ix| lv.items[ix].id == *id).unwrap_or(false))
+        };
+        if let Some(row) = row {
+            if let Some(lv) = app.level_mut() {
+                lv.state.select(Some(row));
+            }
+        }
+        if i + 1 < ids.len() {
+            let title = app.cur_source_name();
+            if let Ok(v) = ctl.be.get_json(&format!("/children?node={id}")) {
+                let items = parse_items(&v["items"]);
+                if !items.is_empty() {
+                    app.push_level(title, items);
+                }
+            }
+        }
+    }
+    if app.cur_kind() == Some(app::Kind::Songs) {
+        request_songs(ctl, app, false);
+    }
+}
+
+/// Esc 该干什么：有上级就先返回，其次关浮层，再其次回主视图
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum EscAction {
+    Back,
+    CloseOverlay,
+    ToMain,
+    Ignore,
+}
+
+fn esc_action(levels: usize, help: bool, has_qr: bool, view: View) -> EscAction {
+    if levels > 1 {
+        EscAction::Back
+    } else if help || has_qr {
+        EscAction::CloseOverlay
+    } else if view != View::Main {
+        EscAction::ToMain
+    } else {
+        EscAction::Ignore
+    }
+}
+
 fn go_back(app: &mut App) {
     if app.pop_level() {
         app.status = format!("返回：{}", app.breadcrumb());
@@ -843,5 +1003,30 @@ fn start_login(ctl: &mut Ctl, app: &mut App) {
             ctl.last_login_poll = Instant::now();
         }
         Err(e) => app.status = format!("获取二维码失败: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_returns_from_sub_level_first() {
+        assert_eq!(esc_action(3, false, false, View::Main), EscAction::Back);
+        assert_eq!(
+            esc_action(2, true, false, View::Queue),
+            EscAction::Back,
+            "有上级时优先返回"
+        );
+        assert_eq!(
+            esc_action(1, true, false, View::Main),
+            EscAction::CloseOverlay
+        );
+        assert_eq!(
+            esc_action(1, false, true, View::Lyrics),
+            EscAction::CloseOverlay
+        );
+        assert_eq!(esc_action(1, false, false, View::Queue), EscAction::ToMain);
+        assert_eq!(esc_action(1, false, false, View::Main), EscAction::Ignore);
     }
 }

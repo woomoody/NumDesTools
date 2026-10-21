@@ -140,6 +140,8 @@ pub struct App {
     pub volume: i64,
     /// 已经加载过歌曲的来源 id（用于"左栏一换、右栏自动刷新"）
     pub loaded_source_id: String,
+    /// 右栏里实际装的是哪个节点的歌（文件夹里标题别显示成文件夹名）
+    pub loaded_source_name: String,
     /// 待播队列 + 当前播放位置
     pub queue: Vec<Song>,
     pub queue_pos: usize,
@@ -199,6 +201,7 @@ impl App {
             mode: PlayMode::LoopAll,
             volume: 100,
             loaded_source_id: String::new(),
+            loaded_source_name: String::new(),
             queue: Vec::new(),
             queue_pos: 0,
             queue_state: TableState::default(),
@@ -472,6 +475,25 @@ impl PlayMode {
         }
     }
 
+    /// 存盘用的稳定标识（别用中文标签）
+    pub fn key(self) -> &'static str {
+        match self {
+            PlayMode::LoopAll => "loop_all",
+            PlayMode::LoopAllReverse => "loop_all_reverse",
+            PlayMode::Shuffle => "shuffle",
+            PlayMode::RepeatOne => "repeat_one",
+        }
+    }
+
+    pub fn from_key(s: &str) -> PlayMode {
+        match s {
+            "loop_all_reverse" => PlayMode::LoopAllReverse,
+            "shuffle" => PlayMode::Shuffle,
+            "repeat_one" => PlayMode::RepeatOne,
+            _ => PlayMode::LoopAll,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             PlayMode::LoopAll => "连播",
@@ -569,6 +591,19 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn play_mode_key_round_trip() {
+        for m in [
+            PlayMode::LoopAll,
+            PlayMode::LoopAllReverse,
+            PlayMode::Shuffle,
+            PlayMode::RepeatOne,
+        ] {
+            assert_eq!(PlayMode::from_key(m.key()), m, "存盘键名必须能还原");
+        }
+        assert_eq!(PlayMode::from_key("垃圾值"), PlayMode::LoopAll);
     }
 
     #[test]

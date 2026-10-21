@@ -208,7 +208,12 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 
     let focused = app.focus == Focus::Songs;
-    let title = format!(" {} ({}) ", app.cur_source_name(), app.songs.len());
+    let shown = if app.loaded_source_name.is_empty() {
+        app.cur_source_name()
+    } else {
+        app.loaded_source_name.clone()
+    };
+    let title = format!(" {shown} ({}) ", app.songs.len());
     let widths: Vec<Constraint> = if show_album {
         vec![
             Constraint::Length(6),
@@ -307,8 +312,18 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         "播放列表：↑↓ 选择 · Enter 播放 · d 移除 · f 收藏 · 2 留在本页 · 1 回主视图 · q 退出"
             .to_string()
     } else {
+        let back = if app.levels.len() > 1 {
+            " · Esc/Backspace 返回上级"
+        } else {
+            ""
+        };
+        let entry = if app.focus == Focus::Sources {
+            "↑↓+Enter 展开"
+        } else {
+            "Enter 播放"
+        };
         format!(
-            "{}   │ ↑↓ 选择 · Tab 切面板 · Enter 播放 · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 收藏 · 1/2/3 视图 · / 搜索 · ? 帮助",
+            "{}   │ {entry} · Tab 切面板{back} · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 收藏 · 1/2/3 视图 · / 搜索 · ? 帮助",
             app.status,
             app.mode.label()
         )
