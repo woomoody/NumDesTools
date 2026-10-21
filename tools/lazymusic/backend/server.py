@@ -52,10 +52,12 @@ COOLDOWN = 0.8  # 秒：请求间隔下限（低风控形态）
 
 LIKE_DIRID = 201  # 「我喜欢」的 dirid（实测取消收藏要走这个）
 
+# 每一档都给出"降级顺序"：先按用户要的档位试，拿不到就往下退，绝不因为档位不可用就放不出声。
+# 实际用的档位会回报给界面（播放条会显示 [MP3_128] 这类标记），不偷偷换。
 QUALITY_CHAIN = {
     "auto": [SongFileType.FLAC, SongFileType.MP3_320, SongFileType.MP3_128],
-    "sq": [SongFileType.FLAC],
-    "hq": [SongFileType.MP3_320],
+    "sq": [SongFileType.FLAC, SongFileType.MP3_320, SongFileType.MP3_128],
+    "hq": [SongFileType.MP3_320, SongFileType.MP3_128],
     "std": [SongFileType.MP3_128],
 }
 
@@ -426,7 +428,10 @@ async def api_play(mid: str, quality: str) -> dict:
     cred = load_cred()
     if not cred:
         raise RuntimeError("未登录")
-    chain = QUALITY_CHAIN.get(quality) or QUALITY_CHAIN["auto"]
+    want = (quality or "auto").strip()
+    chain = QUALITY_CHAIN.get(want) or QUALITY_CHAIN["auto"]
+    # 用户要的档位对应的档名（用来判断有没有降档：要 STD 拿到 MP3_128 不算降）
+    want_tier = {"sq": "FLAC", "hq": "MP3_320", "std": "MP3_128"}.get(want)
     async with client(cred) as c:
         cdn = random.choice(list((await c.song.get_cdn_dispatch()).sip))
         for qt in chain:
@@ -435,7 +440,10 @@ async def api_play(mid: str, quality: str) -> dict:
             for info in (getattr(data, "data", None) or []):
                 purl = getattr(info, "purl", None)
                 if purl:
-                    return {"quality": qt.name, "url": cdn + purl}
+                    note = None
+                    if want_tier and qt.name != want_tier:
+                        note = f"该曲没有 {want.upper()} 档，已用 {qt.name} 播放"
+                    return {"quality": qt.name, "url": cdn + purl, "note": note}
     raise RuntimeError("没有可用播放地址（该曲可能受会员/版权限制）")
 
 

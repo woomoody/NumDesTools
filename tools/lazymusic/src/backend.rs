@@ -168,7 +168,11 @@ impl Backend {
     }
 
     /// 取播放地址（每次实时请求，后端不缓存）
-    pub fn play_url(&self, mid: &str, quality: &str) -> Result<(String, String), String> {
+    pub fn play_url(
+        &self,
+        mid: &str,
+        quality: &str,
+    ) -> Result<(String, String, Option<String>), String> {
         let v = self.get_json(&format!("/play?mid={mid}&quality={quality}"))?;
         if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
             return Err(err.to_string());
@@ -186,7 +190,12 @@ impl Backend {
         if u.is_empty() {
             return Err("没有播放地址".into());
         }
-        Ok((q, u))
+        let note = v
+            .get("note")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        Ok((q, u, note))
     }
 
     pub fn lyric(&self, mid: &str) -> Result<String, String> {

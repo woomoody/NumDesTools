@@ -697,7 +697,7 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
         .clone()
         .filter(|(mid, pos)| *mid == song.mid && *pos > 1.0);
     match ctl.be.play_url(&song.mid, &ctl.quality) {
-        Ok((q, url)) => match ctl.mpv.load(&url) {
+        Ok((q, url, note)) => match ctl.mpv.load(&url) {
             Ok(_) => {
                 app.quality = q;
                 app.lyric.clear();
@@ -711,7 +711,10 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                     ctl.resume = None; // 只续一次，避免每次都跳
                     app.status = format!("从 {} 续播", backend::fmt_time(pos));
                 } else {
-                    app.status = "播放中".into();
+                    app.status = match note {
+                        Some(n) => n, // 档位降了要说清楚，但不拦着听
+                        None => "播放中".into(),
+                    };
                 }
             }
             Err(e) => app.status = format!("播放失败: {e}"),
@@ -897,11 +900,7 @@ fn enter_item(ctl: &mut Ctl, app: &mut App) {
 /// 把当前状态整理成可存盘的结构
 fn snapshot(app: &App, ctl: &Ctl) -> state::State {
     state::State {
-        quality: if app.quality.is_empty() {
-            ctl.quality.clone()
-        } else {
-            app.quality.clone()
-        },
+        quality: ctl.quality.clone(), // 存"用户要的档位"，不是这次实际拿到的
         volume: app.volume,
         mode: app.mode.key().to_string(),
         song: app.now.clone(),
