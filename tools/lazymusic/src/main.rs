@@ -417,7 +417,7 @@ fn event_loop(
             .draw(|f| ui::draw(f, &mut app))
             .map_err(|e| e.to_string())?;
 
-        if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
+        if event::poll(Duration::from_millis(33)).map_err(|e| e.to_string())? {
             if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
                 if k.kind == KeyEventKind::Press {
                     handle_key(ctl, &mut app, k.code, k.modifiers);
@@ -436,9 +436,14 @@ fn event_loop(
         // 频谱：取一帧最新柱值（顺便算节拍脉冲）
         if let Some(v) = ctl.viz.as_ref() {
             app.viz = v.snapshot();
+            app.viz_peaks = v.snapshot_peaks();
         }
-        let lv = viz::levels(&app.viz);
-        app.tick_beat(lv.rms);
+        let rms = if app.viz.is_empty() {
+            0.0
+        } else {
+            app.viz.iter().sum::<f32>() / app.viz.len() as f32
+        };
+        app.tick_beat(rms);
 
         // 收后台加载结果（非阻塞，界面不会因为取数据卡住）
         while let Ok(msg) = ctl.load_rx.try_recv() {
@@ -858,23 +863,6 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('1') => app.view = View::Main,
         KeyCode::Char('2') => app.view = View::Queue,
         KeyCode::Char('3') => app.view = View::Lyrics,
-        KeyCode::Char('4') => {
-            app.view = View::Viz;
-            app.status = format!(
-                "可视化：{}（v 换风格 · 1 回列表 · Esc 返回）",
-                app.viz_style.name()
-            );
-        }
-        KeyCode::Char('v') => {
-            if app.view != View::Viz {
-                app.view = View::Viz;
-            }
-            app.viz_style = app.viz_style.next();
-            app.status = format!(
-                "可视化：{}（v 换风格 · 1 回列表 · Esc 返回）",
-                app.viz_style.name()
-            );
-        }
         KeyCode::Char('i') => {
             app.cover_theme = !app.cover_theme;
             let a = app.accent_override();

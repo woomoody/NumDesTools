@@ -21,8 +21,6 @@ pub enum View {
     Queue,
     /// 全屏歌词
     Lyrics,
-    /// 可视化（频谱/等离子/metaball/地形）
-    Viz,
 }
 
 /// 节点类型：folder 还能点进去，songs 直接是歌（对齐 QQ 库的层级）
@@ -177,6 +175,8 @@ pub struct App {
     pub anim_start: Instant,
     /// 频谱柱值（0.0~1.0，由 WASAPI 环回 + FFT 每帧更新）
     pub viz: Vec<f32>,
+    /// 频谱峰值（缓慢下落的余辉）
+    pub viz_peaks: Vec<f32>,
     /// 当前列表的过滤词（本地过滤，不走网络）
     pub filter: Option<String>,
     /// 过滤后可见行的原始下标（空 = 不过滤，全部可见）
@@ -185,8 +185,6 @@ pub struct App {
     pub input_filter: bool,
     /// 猜你喜欢这一批（切换来源后回来要复用，绝不重新取一批、更不能打断播放）
     pub guess_cache: Vec<Song>,
-    /// 可视化风格（v 循环）
-    pub viz_style: crate::viz::Style,
     /// 节拍脉冲（0~1，每帧衰减；低频突然变强时置 1）
     pub beat: f32,
     /// 上一帧的 RMS，用来做节拍检测
@@ -279,11 +277,11 @@ impl App {
             like_intent: None,
             anim_start: Instant::now(),
             viz: Vec::new(),
+            viz_peaks: Vec::new(),
             filter: None,
             filtered: Vec::new(),
             input_filter: false,
             guess_cache: Vec::new(),
-            viz_style: crate::viz::Style::Spectrum,
             beat: 0.0,
             last_rms: 0.0,
             cover_theme: true,

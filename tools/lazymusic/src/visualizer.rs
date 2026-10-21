@@ -13,12 +13,13 @@ use std::time::Duration;
 use wasapi::*;
 
 /// 柱状频段数
-pub const BANDS: usize = 24;
+pub const BANDS: usize = 64;
 /// 每次 FFT 的窗口大小（44.1k 下约 46ms）
-const FFT_N: usize = 2048;
+const FFT_N: usize = 4096;
 
 pub struct Visualizer {
     bands: Arc<Mutex<Vec<f32>>>,
+    peaks: Arc<Mutex<Vec<f32>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -26,18 +27,20 @@ impl Visualizer {
     /// 启动环回采集。失败（没输出设备/被独占等）时返回错误，由调用方提示，不影响播放。
     pub fn start() -> Result<Visualizer, String> {
         let bands = Arc::new(Mutex::new(vec![0.0f32; BANDS]));
+        let peaks = Arc::new(Mutex::new(vec![0.0f32; BANDS]));
         let stop = Arc::new(AtomicBool::new(false));
         let b = bands.clone();
+        let pk = peaks.clone();
         let s = stop.clone();
         thread::Builder::new()
             .name("viz".into())
             .spawn(move || {
-                if let Err(e) = capture_loop(b, s) {
+                if let Err(e) = capture_loop(b, pk, s) {
                     eprintln!("[viz] 频谱不可用: {e}");
                 }
             })
             .map_err(|e| format!("起频谱线程失败: {e}"))?;
-        Ok(Visualizer { bands, stop })
+        Ok(Visualizer { bands, peaks, stop })
     }
 
     /// 取一帧柱值（0.0~1.0）
@@ -45,6 +48,14 @@ impl Visualizer {
         self.bands
             .lock()
             .map(|b| b.clone())
+            .unwrap_or_else(|_| vec![0.0; BANDS])
+    }
+
+    /// 取一帧峰值（缓慢下落的"余辉"，老式频谱仪那种一点点往下掉）
+    pub fn snapshot_peaks(&self) -> Vec<f32> {
+        self.peaks
+            .lock()
+            .map(|p| p.clone())
             .unwrap_or_else(|_| vec![0.0; BANDS])
     }
 }
@@ -55,7 +66,11 @@ impl Drop for Visualizer {
     }
 }
 
-fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<(), String> {
+fn capture_loop(
+    bands: Arc<Mutex<Vec<f32>>>,
+    peaks: Arc<Mutex<Vec<f32>>>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
     let _ = initialize_mta();
     let en = DeviceEnumerator::new().map_err(|e| format!("枚举设备失败: {e}"))?;
     let dev = en
@@ -99,6 +114,7 @@ fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<()
     let fft = planner.plan_fft_forward(FFT_N);
     let mut mono: Vec<f32> = Vec::with_capacity(FFT_N * 2);
     let mut smoothed = vec![0.0f32; BANDS];
+    let mut peak_hold = vec![0.0f32; BANDS];
 
     while !stop.load(Ordering::Relaxed) {
         cap.read_from_device_to_deque(&mut deque)
@@ -124,16 +140,25 @@ fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<()
             fft.process(&mut buf);
             let mags: Vec<f32> = buf[..FFT_N / 2].iter().map(|c| c.norm()).collect();
             let target = bands_from_magnitudes(&mags, rate, BANDS);
-            // 平滑：起得快、落得慢，看起来才像"跳动的柱"
+            // 平滑：起音快、落音慢（约 46ms 一帧 → 系数比之前小，动作更丝滑）
             for i in 0..BANDS {
-                let a = if target[i] > smoothed[i] { 0.55 } else { 0.18 };
+                let a = if target[i] > smoothed[i] { 0.38 } else { 0.11 };
                 smoothed[i] = smoothed[i] * (1.0 - a) + target[i] * a;
+                // 峰值保持：立刻跟上去，然后匀速下落
+                if smoothed[i] >= peak_hold[i] {
+                    peak_hold[i] = smoothed[i];
+                } else {
+                    peak_hold[i] = (peak_hold[i] - 0.018).max(smoothed[i]);
+                }
             }
             if let Ok(mut b) = bands.lock() {
                 *b = smoothed.clone();
             }
-            // 丢掉已消费的窗口，留一点重叠
-            mono.drain(..FFT_N / 2);
+            if let Ok(mut p) = peaks.lock() {
+                *p = peak_hold.clone();
+            }
+            // 只丢掉 hop（保留 3/4 重叠），出帧率提高到约 43fps
+            mono.drain(..FFT_N / 4);
         }
         // 事件驱动节奏；超时也继续转，避免设备卡住就再也不动
         let _ = ev.wait_for_event(20_000);
@@ -209,9 +234,9 @@ mod tests {
             .max_by(|a, c| a.1.partial_cmp(c.1).unwrap())
             .unwrap()
             .0;
-        // 40Hz..16kHz 的对数刻度上，1kHz 大概在 12~17 段之间
+        // 40Hz..16kHz 的对数刻度、64 段：1kHz 约在 34 段附近
         assert!(
-            (10..=18).contains(&loudest),
+            (30..=38).contains(&loudest),
             "1kHz 应落在中段，实际 {loudest}"
         );
         assert!(b[loudest] > 0.5, "峰值段应当明显");

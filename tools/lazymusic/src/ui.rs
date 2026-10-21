@@ -93,13 +93,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
 
-    // 可视化视图（4 / v）
-    if app.view == View::Viz {
-        draw_viz_view(f, app, area);
-        draw_status(f, app, area);
-        return;
-    }
-
     // 播放列表视图（2）：QQ 就叫「播放列表」
     if app.view == View::Queue {
         draw_queue(f, app, area);
@@ -453,14 +446,12 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
     );
 }
 
-/// 频谱柱状图：每个频段一列，从底往上按 8 分之一格填充，越高越亮
+/// 频谱：一列一根彩色细柱 + 峰值余辉
 fn viz_block(f: &mut Frame, area: Rect, app: &App) {
-    const LV: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let bands = &app.viz;
-    if bands.is_empty() {
+    if app.viz.is_empty() {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "（频谱不可用）",
@@ -470,41 +461,13 @@ fn viz_block(f: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
-    let h = area.height as usize;
-    let per = (area.width as usize / bands.len()).max(1);
-    let mut lines: Vec<Line> = Vec::with_capacity(h);
-    for row in 0..h {
-        let from_bottom = h - 1 - row; // 0 = 最底行
-        let mut spans: Vec<Span> = Vec::with_capacity(bands.len() + 1);
-        for v in bands.iter() {
-            let units = (*v).clamp(0.0, 1.0) * 8.0 * h as f32; // 整块的总格数
-            let here = (units - (from_bottom as f32) * 8.0).clamp(0.0, 8.0);
-            let ch = if here >= 8.0 {
-                '█'
-            } else {
-                LV[here.floor() as usize]
-            };
-            // 竖直方向渐变：底部偏暗、越高越亮
-            let frac = (from_bottom as f32 + here / 8.0) / h as f32;
-            let color = if frac > 0.78 {
-                Color::Rgb(196, 248, 218)
-            } else if frac > 0.42 {
-                accent()
-            } else {
-                accent_soft()
-            };
-            spans.push(Span::styled(
-                std::iter::repeat_n(ch, per).collect::<String>(),
-                Style::default().fg(color),
-            ));
-        }
-        if area.width as usize > per * bands.len() {
-            spans.push(Span::raw(
-                " ".repeat(area.width as usize - per * bands.len()),
-            ));
-        }
-        lines.push(Line::from(spans));
-    }
+    let lines = crate::viz::spectrum(
+        area.width as usize,
+        area.height as usize,
+        &app.viz,
+        &app.viz_peaks,
+        accent_rgb(),
+    );
     f.render_widget(Paragraph::new(lines), area);
 }
 
@@ -521,12 +484,6 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         } else {
             format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
         }
-    } else if app.view == View::Viz {
-        format!(
-            "        {}  │  可视化 · {} · v 换风格 · 1 回列表 · Esc 返回 · q 退出",
-            app.status,
-            app.viz_style.name()
-        )
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
     } else if app.view == View::Queue {
@@ -585,7 +542,7 @@ fn help_lines() -> Vec<&'static str> {
         "S          在线搜索 QQ 音乐（Enter 执行）",
         "L          扫码登录（二维码直接画在终端里）· 未登录时播放条会提示",
         "r          重新拉取来源与歌曲",
-        "4 / v      可视化（频谱/等离子/Metaball/地形，v 换）· i 配色跟随封面",
+        "i          配色跟随封面主色 开/关",
         "?          本帮助    q 退出",
         "配置       %LOCALAPPDATA%\\lazymusic\\config.toml（主色/音质/音量/频谱）",
     ]
@@ -632,40 +589,6 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
-/// 全屏可视化（4 / v 切换风格）
-fn draw_viz_view(f: &mut Frame, app: &App, area: Rect) {
-    // 最后一行留给状态栏
-    let body = Rect {
-        height: area.height.saturating_sub(1),
-        ..area
-    };
-    let title = format!(
-        " 可视化 · {} · {} ",
-        app.viz_style.name(),
-        app.now
-            .as_ref()
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| "未播放".into())
-    );
-    let block = pane(title, true);
-    let inner = block.inner(body);
-    f.render_widget(block, body);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    let t = app.anim_start.elapsed().as_secs_f64();
-    let lines = crate::viz::render(
-        app.viz_style,
-        inner.width as usize,
-        inner.height as usize,
-        &app.viz,
-        t,
-        app.beat,
-        accent_rgb(),
-    );
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
 fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
     let block = pane(
         format!(
