@@ -61,6 +61,8 @@ struct Ctl {
     resume: Option<(String, f64)>,
     /// 上次写盘时间
     last_save: Instant,
+    /// 登录成功提示的起始时间
+    login_done_at: Option<Instant>,
 }
 
 /// 后台加载的结果
@@ -226,6 +228,7 @@ fn run(quality: String) -> Result<(), String> {
         cache: HashMap::new(),
         resume: None,
         last_save: Instant::now(),
+        login_done_at: None,
     };
 
     // 终端接管（异常退出也要还原）
@@ -258,13 +261,10 @@ fn event_loop(
     // 初始状态 + 首屏数据
     app.volume = ctl.mpv.get_volume().round() as i64;
     match ctl.be.get_json("/state") {
-        Ok(v) => {
-            app.logged_in = v
-                .get("logged_in")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false);
+        Ok(_) => {
+            refresh_account(ctl, &mut app);
             if app.logged_in {
-                app.status = format!("已登录 · 后端:{}", ctl.be.port());
+                app.status = format!("已登录 {} · 后端:{}", app.account, ctl.be.port());
                 load_root(ctl, &mut app);
                 restore_state(ctl, &mut app);
             } else {
@@ -359,6 +359,15 @@ fn event_loop(
             request_songs(ctl, &mut app, false);
         }
 
+        // 登录成功提示 5 秒后自动收起
+        if let Some(t) = ctl.login_done_at {
+            if t.elapsed() >= Duration::from_secs(5) {
+                ctl.login_done_at = None;
+                app.login_done = false;
+                app.qr_data = None;
+            }
+        }
+
         // 每 5 秒落一次盘（退出还会再存一次）
         if ctl.last_save.elapsed() >= Duration::from_secs(5) {
             ctl.last_save = Instant::now();
@@ -394,19 +403,34 @@ fn event_loop(
                     match st {
                         "done" => {
                             app.logged_in = true;
-                            app.qr_data = None;
-                            app.status = "登录成功".into();
+                            app.login_done = true; // 弹窗先变成"✓ 登录成功"，5 秒后再收
+                            app.qr_remaining = None;
+                            ctl.login_done_at = Some(Instant::now());
+                            refresh_account(ctl, &mut app);
+                            app.status = format!("登录成功 · {}", app.account);
                             ctl.login_pending = None;
                             load_root(ctl, &mut app);
                             restore_state(ctl, &mut app);
                         }
                         "expired" | "error" => {
                             app.qr_data = None;
-                            app.status = format!("登录失败/超时（{st}）：按 L 重试");
+                            app.qr_remaining = None;
+                            app.status = format!("扫码登录失败/超时（{st}）：按 L 重试");
                             ctl.login_pending = None;
                         }
                         _ => {
-                            app.status = "等待扫码…（二维码已画在下方窗口）".into();
+                            if let Some(t0) = ctl.login_pending {
+                                let left = 300u64.saturating_sub(t0.elapsed().as_secs());
+                                app.qr_remaining = Some(left);
+                                app.status =
+                                    format!("等待扫码…（二维码还剩 {} 秒，Esc 收起）", left);
+                                if left == 0 {
+                                    app.qr_data = None;
+                                    app.qr_remaining = None;
+                                    app.status = "二维码已过期：按 L 重新获取".into();
+                                    ctl.login_pending = None;
+                                }
+                            }
                         }
                     }
                 }
@@ -692,7 +716,22 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
             }
             Err(e) => app.status = format!("播放失败: {e}"),
         },
-        Err(e) => app.status = format!("取地址失败: {e}"),
+        Err(e) => {
+            let who = if app.logged_in {
+                if app.account.is_empty() {
+                    "账号已登录".to_string()
+                } else {
+                    format!("账号 {} 已登录", app.account)
+                }
+            } else {
+                "未登录（按 L 扫码）".to_string()
+            };
+            app.status = if e.contains("没有可用播放地址") {
+                format!("{e} · {who} · 可换音质(-q hq)或换一首")
+            } else {
+                format!("取地址失败: {e}")
+            };
+        }
     }
 }
 
@@ -940,6 +979,28 @@ fn restore_path(ctl: &mut Ctl, app: &mut App, ids: &[String]) {
     }
 }
 
+/// 拉一次账号信息（昵称/会员），界面上要常显
+fn refresh_account(ctl: &Ctl, app: &mut App) {
+    if let Ok(v) = ctl.be.get_json("/state") {
+        app.logged_in = v
+            .get("logged_in")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        app.account = v
+            .get("nick")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if app.account.is_empty() {
+            app.account = v
+                .get("musicid")
+                .map(|m| format!("musicid {m}"))
+                .unwrap_or_default();
+        }
+        app.svip = v.get("svip").and_then(|x| x.as_u64()).unwrap_or(0) > 0;
+    }
+}
+
 /// Esc 该干什么：有上级就先返回，其次关浮层，再其次回主视图
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum EscAction {
@@ -985,6 +1046,9 @@ fn rand_u64() -> u64 {
 
 fn start_login(ctl: &mut Ctl, app: &mut App) {
     app.status = "正在获取二维码…".into();
+    app.login_done = false;
+    app.qr_remaining = None;
+    ctl.login_done_at = None;
     match ctl.be.login_qr() {
         Ok(v) => {
             // 二维码内容交给 TUI 直接画出来（不再让用户去开 PNG）

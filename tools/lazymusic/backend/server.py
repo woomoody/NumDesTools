@@ -143,15 +143,47 @@ def _pick_list(res) -> list | None:
     return None
 
 
+def _nick_of(d: dict) -> str:
+    """从返回里尽量抠出昵称（不同接口字段名不一样）"""
+    cands = [d]
+    for k in ("userinfo", "base_info", "creator"):
+        if isinstance(d.get(k), dict):
+            cands.append(d[k])
+    for c in cands:
+        for k in ("nick", "nickname", "nick_name", "name", "title"):
+            v = c.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
+
+
 async def api_state() -> dict:
+    """登录态 + 账号信息（界面要常显：是谁登着、是不是会员）"""
     cred = load_cred()
     if not cred:
         return {"logged_in": False}
-    out = {"logged_in": True, "musicid": getattr(cred, "musicid", None), "vip": None}
+    out = {
+        "logged_in": True,
+        "musicid": getattr(cred, "musicid", None),
+        "nick": "",
+        "svip": 0,
+        "vip": None,
+    }
     try:
         async with client(cred) as c:
             info = await c.user.get_vip_info(credential=cred)
-            out["vip"] = json.loads(info.model_dump_json()) if hasattr(info, "model_dump_json") else None
+            d = info.model_dump() if hasattr(info, "model_dump") else {}
+            out["vip"] = d or None
+            out["svip"] = int(d.get("svip") or 0)
+            out["nick"] = _nick_of(d)
+            if not out["nick"]:
+                # 会员接口里没有就翻主页
+                try:
+                    euin = str(getattr(cred, "encrypt_uin", None) or cred.musicid)
+                    hp = await c.user.get_homepage(euin)
+                    out["nick"] = _nick_of(hp.model_dump() if hasattr(hp, "model_dump") else {})
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception as e:  # noqa: BLE001
         out["vip_error"] = f"{type(e).__name__}: {e}"
     return out
@@ -404,7 +436,7 @@ async def api_play(mid: str, quality: str) -> dict:
                 purl = getattr(info, "purl", None)
                 if purl:
                     return {"quality": qt.name, "url": cdn + purl}
-    raise RuntimeError("没有可用播放地址（VIP 限制/版权/登录态失效）")
+    raise RuntimeError("没有可用播放地址（该曲可能受会员/版权限制）")
 
 
 async def api_lyric(mid: str) -> dict:

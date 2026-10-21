@@ -149,6 +149,14 @@ pub struct App {
     pub queue_state: TableState,
     /// 当前顶层视图
     pub view: View,
+    /// 已登录账号昵称（没有就空）
+    pub account: String,
+    /// 是不是 SVIP（界面上标出来）
+    pub svip: bool,
+    /// 二维码登录完成后的短暂提示（登录成功要看得见）
+    pub login_done: bool,
+    /// 二维码剩余有效秒数（画在弹窗标题上）
+    pub qr_remaining: Option<u64>,
 }
 
 impl Default for App {
@@ -206,6 +214,10 @@ impl App {
             queue_pos: 0,
             queue_state: TableState::default(),
             view: View::Main,
+            account: String::new(),
+            svip: false,
+            login_done: false,
+            qr_remaining: None,
         }
     }
 

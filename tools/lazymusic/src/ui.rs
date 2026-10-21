@@ -54,7 +54,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_help(f, area);
     }
     if let Some(qr) = app.qr_data.clone() {
-        draw_qr_popup(f, area, &qr);
+        draw_qr_popup(f, area, &qr, app.qr_remaining, app.login_done);
     }
 }
 
@@ -250,7 +250,28 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_player(f: &mut Frame, app: &App, area: Rect) {
-    let outer = Block::default().borders(Borders::ALL).title(" 播放 ");
+    // 标题上常显账号状态（谁登着、是不是会员）——用户明确要看得见
+    let who = if !app.logged_in {
+        "未登录 · 按 L 扫码".to_string()
+    } else {
+        let name = if app.account.is_empty() {
+            "已登录".to_string()
+        } else {
+            app.account.clone()
+        };
+        if app.svip {
+            format!("{name} · SVIP")
+        } else {
+            name
+        }
+    };
+    let mode = match &app.now {
+        Some(_) => "播放中",
+        None => "播放",
+    };
+    let outer = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {mode} · {who} "));
     let inner = outer.inner(area);
     f.render_widget(outer, area);
 
@@ -427,7 +448,25 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// 扫码二维码弹窗：直接画在终端里（半块字符 + 白底，保证能扫）
-fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str) {
+fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, done: bool) {
+    if done {
+        // 登录成功别一闪而过，明确告诉你成了
+        let popup = centered(area, 40, 5);
+        f.render_widget(Clear, popup);
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "✓ 登录成功",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                )),
+                Line::from("正在载入账号与歌单…"),
+            ])
+            .block(Block::default().borders(Borders::ALL).title(" 扫码登录 "))
+            .alignment(ratatui::layout::Alignment::Center),
+            popup,
+        );
+        return;
+    }
     let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
         return;
     };
@@ -462,10 +501,14 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str) {
 
     let rect = centered(area, (total as u16) + 2, (lines.len() as u16) + 2);
     f.render_widget(Clear, rect);
+    let title = match remain {
+        Some(sec) => format!(" 扫码登录 · 手机 QQ音乐 APP · 剩 {sec} 秒 · Esc 收起 "),
+        None => " 扫码登录 · 手机 QQ音乐 APP · Esc 收起 ".to_string(),
+    };
     let p = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" 扫码登录 · 手机 QQ音乐 APP ")
+            .title(title)
             .border_style(Style::default().fg(ACCENT)),
     );
     f.render_widget(p, rect);
