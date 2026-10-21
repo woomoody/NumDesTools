@@ -272,9 +272,11 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
             name
         }
     };
-    let mode = match &app.now {
-        Some(_) => "播放中",
-        None => "播放",
+    // 播放中带动画（暂停/未播放时不闪）
+    let mode: String = match (&app.now, app.paused) {
+        (Some(_), true) => "已暂停".to_string(),
+        (Some(_), false) => format!("播放中{}", app.dots_now()),
+        (None, _) => "播放".to_string(),
     };
     let outer = Block::default()
         .borders(Borders::ALL)
@@ -332,6 +334,12 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+    // 状态行里如果正好是「播放中」，也带上点点动画（跟播放条标题一致）
+    let status_live = if app.status == "播放中" {
+        format!("播放中{}", app.dots_now())
+    } else {
+        app.status.clone()
+    };
     let text = if let Some(input) = &app.input {
         format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
     } else if app.view == View::Lyrics {
@@ -352,7 +360,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         };
         format!(
             "{}   │ {entry} · Tab 切面板{back} · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 红心 · 1/2/3 视图 · / 搜索 · ? 帮助",
-            app.status,
+            status_live,
             app.mode.label()
         )
     };

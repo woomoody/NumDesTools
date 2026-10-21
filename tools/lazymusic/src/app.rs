@@ -4,6 +4,7 @@ use crate::backend::Song;
 use ratatui::widgets::{ListState, TableState};
 use std::collections::HashSet;
 use std::time::Duration;
+use std::time::Instant;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Focus {
@@ -163,6 +164,8 @@ pub struct App {
     pub liked: HashSet<String>,
     /// 刚发出的红心操作意图 (mid, 期望是否红心)，等核对结果回来看服务端到底认没认
     pub like_intent: Option<(String, bool)>,
+    /// 动画时间原点（播放中的点点动画按它算相位，保证每次重绘是连续的）
+    pub anim_start: Instant,
 }
 
 impl Default for App {
@@ -226,6 +229,7 @@ impl App {
             qr_remaining: None,
             liked: HashSet::new(),
             like_intent: None,
+            anim_start: Instant::now(),
         }
     }
 
@@ -418,6 +422,20 @@ impl App {
             Focus::Sources => Focus::Songs,
             Focus::Songs => Focus::Sources,
         };
+    }
+
+    /// 播放中的"还在动"提示（lazygit 那种点点）：每 300ms 多一个点，1→2→3 循环
+    pub fn dots(elapsed_ms: u64) -> &'static str {
+        match (elapsed_ms / 300) % 3 {
+            0 => "·",
+            1 => "··",
+            _ => "···",
+        }
+    }
+
+    /// 用时钟直接取当前帧（给界面调用）
+    pub fn dots_now(&self) -> &'static str {
+        App::dots(self.anim_start.elapsed().as_millis() as u64)
     }
 
     /// 这首歌现在是不是已加红心
@@ -641,6 +659,17 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn dots_cycle_one_to_three() {
+        assert_eq!(App::dots(0), "·");
+        assert_eq!(App::dots(299), "·");
+        assert_eq!(App::dots(300), "··");
+        assert_eq!(App::dots(599), "··");
+        assert_eq!(App::dots(600), "···");
+        assert_eq!(App::dots(899), "···");
+        assert_eq!(App::dots(900), "·", "第三个点之后回到一个点");
     }
 
     #[test]
