@@ -473,8 +473,11 @@ fn viz_block(f: &mut Frame, area: Rect, app: &App) {
     let lines = crate::viz::spectrum(
         area.width as usize,
         area.height as usize,
-        &app.viz,
-        &app.viz_peaks,
+        if app.viz_disp.len() == app.viz.len() {
+            &app.viz_disp
+        } else {
+            &app.viz
+        },
         accent_rgb(),
     );
     f.render_widget(Paragraph::new(lines), area);

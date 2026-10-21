@@ -36,13 +36,6 @@ fn bar_color(x_frac: f32, h_frac: f32) -> Color {
     Color::Rgb(r, g, b)
 }
 
-/// 峰值余辉：同色但很淡（一条细亮线，不是霓虹）
-fn peak_color(x_frac: f32) -> Color {
-    let hue = 0.60 * x_frac;
-    let (r, g, b) = hsv(hue, 0.16, 0.82);
-    Color::Rgb(r, g, b)
-}
-
 /// 最近邻取样（不做插值：相邻柱要有差别，才看得出"一根一根在跳"）
 fn nearest(bands: &[f32], n: usize) -> Vec<f32> {
     if bands.is_empty() || n == 0 {
@@ -64,7 +57,6 @@ pub fn spectrum(
     width: usize,
     height: usize,
     bands: &[f32],
-    peaks: &[f32],
     _base: (u8, u8, u8),
 ) -> Vec<Line<'static>> {
     const LV: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -75,7 +67,6 @@ pub fn spectrum(
     let step = if gap { 2 } else { 1 };
     let nbars = width.div_ceil(step);
     let cols = nearest(bands, nbars);
-    let pk = nearest(peaks, nbars);
 
     let mut lines = Vec::with_capacity(height);
     for row in 0..height {
@@ -96,15 +87,6 @@ pub fn spectrum(
             let units = v.clamp(0.0, 1.0) * 8.0 * height as f32;
             let here = (units - from_bottom * 8.0).clamp(0.0, 8.0);
             let h_frac = (from_bottom + here / 8.0) / height as f32;
-
-            // 峰值落在这一格 → 画一条淡亮线（余辉）
-            let peak_units =
-                pk.get(bi).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 8.0 * height as f32;
-            let peak_row = (peak_units / 8.0).floor();
-            if peak_units > 0.5 && (peak_row - from_bottom).abs() < 0.5 && here < 7.9 {
-                spans.push(Span::styled("▔", TStyle::default().fg(peak_color(x_frac))));
-                continue;
-            }
 
             let ch = if here >= 8.0 {
                 '█'
@@ -140,8 +122,7 @@ mod tests {
     #[test]
     fn spectrum_fills_exact_area() {
         let bands: Vec<f32> = (0..64).map(|i| ((i as f32) * 0.3).sin().abs()).collect();
-        let peaks = bands.clone();
-        let lines = spectrum(80, 5, &bands, &peaks, (120, 200, 160));
+        let lines = spectrum(80, 5, &bands, (120, 200, 160));
         assert_eq!(lines.len(), 5);
         for l in &lines {
             let w: usize = l.spans.iter().map(|s| s.content.chars().count()).sum();
@@ -152,7 +133,7 @@ mod tests {
     #[test]
     fn silence_draws_nothing() {
         let bands = vec![0.0f32; 64];
-        let lines = spectrum(30, 4, &bands, &bands, (0, 200, 0));
+        let lines = spectrum(30, 4, &bands, (0, 200, 0));
         let blocks: usize = lines
             .iter()
             .flat_map(|l| l.spans.iter())
@@ -171,17 +152,5 @@ mod tests {
         };
         assert!(r1 > b1, "左端应偏红，实际 {:?}", (r1, b1));
         assert!(b2 > r2, "右端应偏蓝，实际 {:?}", (r2, b2));
-    }
-
-    #[test]
-    fn peaks_show_above_bars() {
-        let bands = vec![0.1f32; 32];
-        let peaks = vec![0.9f32; 32];
-        let lines = spectrum(32, 5, &bands, &peaks, (120, 200, 160));
-        let has_peak = lines
-            .iter()
-            .flat_map(|l| l.spans.iter())
-            .any(|s| s.content.contains('▔'));
-        assert!(has_peak, "峰值应画成 ▔ 亮线");
     }
 }

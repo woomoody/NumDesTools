@@ -19,7 +19,6 @@ const FFT_N: usize = 4096;
 
 pub struct Visualizer {
     bands: Arc<Mutex<Vec<f32>>>,
-    peaks: Arc<Mutex<Vec<f32>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -27,20 +26,18 @@ impl Visualizer {
     /// 启动环回采集。失败（没输出设备/被独占等）时返回错误，由调用方提示，不影响播放。
     pub fn start() -> Result<Visualizer, String> {
         let bands = Arc::new(Mutex::new(vec![0.0f32; BANDS]));
-        let peaks = Arc::new(Mutex::new(vec![0.0f32; BANDS]));
         let stop = Arc::new(AtomicBool::new(false));
         let b = bands.clone();
-        let pk = peaks.clone();
         let s = stop.clone();
         thread::Builder::new()
             .name("viz".into())
             .spawn(move || {
-                if let Err(e) = capture_loop(b, pk, s) {
+                if let Err(e) = capture_loop(b, s) {
                     eprintln!("[viz] 频谱不可用: {e}");
                 }
             })
             .map_err(|e| format!("起频谱线程失败: {e}"))?;
-        Ok(Visualizer { bands, peaks, stop })
+        Ok(Visualizer { bands, stop })
     }
 
     /// 取一帧柱值（0.0~1.0）
@@ -48,14 +45,6 @@ impl Visualizer {
         self.bands
             .lock()
             .map(|b| b.clone())
-            .unwrap_or_else(|_| vec![0.0; BANDS])
-    }
-
-    /// 取一帧峰值（缓慢下落的"余辉"，老式频谱仪那种一点点往下掉）
-    pub fn snapshot_peaks(&self) -> Vec<f32> {
-        self.peaks
-            .lock()
-            .map(|p| p.clone())
             .unwrap_or_else(|_| vec![0.0; BANDS])
     }
 }
@@ -66,11 +55,7 @@ impl Drop for Visualizer {
     }
 }
 
-fn capture_loop(
-    bands: Arc<Mutex<Vec<f32>>>,
-    peaks: Arc<Mutex<Vec<f32>>>,
-    stop: Arc<AtomicBool>,
-) -> Result<(), String> {
+fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<(), String> {
     let _ = initialize_mta();
     let en = DeviceEnumerator::new().map_err(|e| format!("枚举设备失败: {e}"))?;
     let dev = en
@@ -114,7 +99,6 @@ fn capture_loop(
     let fft = planner.plan_fft_forward(FFT_N);
     let mut mono: Vec<f32> = Vec::with_capacity(FFT_N * 2);
     let mut smoothed = vec![0.0f32; BANDS];
-    let mut peak_hold = vec![0.0f32; BANDS];
 
     while !stop.load(Ordering::Relaxed) {
         cap.read_from_device_to_deque(&mut deque)
@@ -142,20 +126,11 @@ fn capture_loop(
             let target = bands_from_magnitudes(&mags, rate, BANDS);
             // 平滑：起音快、落音慢（约 46ms 一帧 → 系数比之前小，动作更丝滑）
             for i in 0..BANDS {
-                let a = if target[i] > smoothed[i] { 0.46 } else { 0.070 };
+                let a = if target[i] > smoothed[i] { 0.72 } else { 0.35 };
                 smoothed[i] = smoothed[i] * (1.0 - a) + target[i] * a;
-                // 峰值保持：立刻跟上去，然后匀速下落
-                if smoothed[i] >= peak_hold[i] {
-                    peak_hold[i] = smoothed[i];
-                } else {
-                    peak_hold[i] = (peak_hold[i] - 0.011).max(smoothed[i]);
-                }
             }
             if let Ok(mut b) = bands.lock() {
                 *b = smoothed.clone();
-            }
-            if let Ok(mut p) = peaks.lock() {
-                *p = peak_hold.clone();
             }
             // 只丢掉 hop（保留 3/4 重叠），出帧率提高到约 43fps
             mono.drain(..FFT_N / 4);

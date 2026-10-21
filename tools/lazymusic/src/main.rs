@@ -83,6 +83,8 @@ struct Ctl {
     guess_play_pending: bool,
     /// 已经在拉哪首歌的封面（避免重复下载）
     last_cover_mid: Option<String>,
+    /// 上一帧渲染时刻（算频谱插值的 dt）
+    last_viz_tick: Instant,
 }
 
 /// 后台加载的结果
@@ -185,9 +187,8 @@ fn main() {
                 (0.35 + 0.6 * (t * 6.0).sin().abs()) * (1.0 - 0.5 * t)
             })
             .collect();
-        let peaks: Vec<f32> = bands.iter().map(|v| (v + 0.18).min(1.0)).collect();
         println!("频谱自检：{w} 列 × {h} 行（柱 + 空隙）");
-        for line in viz::spectrum(w, h, &bands, &peaks, (120, 200, 160)) {
+        for line in viz::spectrum(w, h, &bands, (120, 200, 160)) {
             let text: String = line
                 .spans
                 .iter()
@@ -388,6 +389,7 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
         last_pl_pos: 0,
         guess_play_pending: false,
         last_cover_mid: None,
+        last_viz_tick: Instant::now(),
     };
 
     // 终端接管（异常退出也要还原）
@@ -464,8 +466,12 @@ fn event_loop(
         // 频谱：取一帧最新柱值（顺便算节拍脉冲）
         if let Some(v) = ctl.viz.as_ref() {
             app.viz = v.snapshot();
-            app.viz_peaks = v.snapshot_peaks();
         }
+        // 频谱动画：按真实经过时间推进（起音快、落音柔），与帧率无关
+        let now_v = Instant::now();
+        let dt = now_v.duration_since(ctl.last_viz_tick).as_secs_f32();
+        ctl.last_viz_tick = now_v;
+        app.tick_viz(dt);
         let rms = if app.viz.is_empty() {
             0.0
         } else {

@@ -175,8 +175,8 @@ pub struct App {
     pub anim_start: Instant,
     /// 频谱柱值（0.0~1.0，由 WASAPI 环回 + FFT 每帧更新）
     pub viz: Vec<f32>,
-    /// 频谱峰值（缓慢下落的余辉）
-    pub viz_peaks: Vec<f32>,
+    /// 频谱的显示值（每帧向 viz 目标插值，动画才连续）
+    pub viz_disp: Vec<f32>,
     /// 当前列表的过滤词（本地过滤，不走网络）
     pub filter: Option<String>,
     /// 过滤后可见行的原始下标（空 = 不过滤，全部可见）
@@ -202,6 +202,25 @@ impl Default for App {
 }
 
 impl App {
+    /// 把显示值往最新频谱目标推进一步（起音快、落音慢；时间常数与帧率无关）
+    pub fn tick_viz(&mut self, dt: f32) {
+        if self.viz.is_empty() {
+            return;
+        }
+        if self.viz_disp.len() != self.viz.len() {
+            self.viz_disp = self.viz.clone();
+            return;
+        }
+        let dt = dt.clamp(0.001, 0.25);
+        // 上升时间常数 45ms（跟得快），下降 170ms（落得柔）
+        let up = 1.0 - (-dt / 0.045).exp();
+        let down = 1.0 - (-dt / 0.17).exp();
+        for (d, t) in self.viz_disp.iter_mut().zip(self.viz.iter()) {
+            let k = if *t > *d { up } else { down };
+            *d += (*t - *d) * k;
+        }
+    }
+
     /// 每帧更新节拍脉冲：RMS 突然抬高就当作一次鼓点
     pub fn tick_beat(&mut self, rms: f32) {
         let jump = rms - self.last_rms;
@@ -277,7 +296,7 @@ impl App {
             like_intent: None,
             anim_start: Instant::now(),
             viz: Vec::new(),
-            viz_peaks: Vec::new(),
+            viz_disp: Vec::new(),
             filter: None,
             filtered: Vec::new(),
             input_filter: false,
