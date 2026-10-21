@@ -25,6 +25,9 @@ pub struct Song {
     pub album: String,
     #[serde(default)]
     pub duration: u32,
+    /// 封面地址（QQ 免登录 CDN，300x300 jpg）
+    #[serde(default)]
+    pub cover: String,
 }
 
 /// 项目根（编译期确定）：tools/lazymusic

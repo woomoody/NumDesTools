@@ -14,6 +14,15 @@ const DIM: Color = Color::Rgb(126, 132, 140);
 const LYR: Color = Color::Rgb(198, 198, 132);
 
 static THEME: std::sync::OnceLock<(u8, u8, u8)> = std::sync::OnceLock::new();
+/// 封面主色（i 开启"跟随封面"时覆盖配置主色）
+static COVER_ACCENT: std::sync::Mutex<Option<(u8, u8, u8)>> = std::sync::Mutex::new(None);
+
+/// 设置/清除封面主色（None = 用配置里的主色）
+pub fn set_cover_accent(rgb: Option<(u8, u8, u8)>) {
+    if let Ok(mut c) = COVER_ACCENT.lock() {
+        *c = rgb;
+    }
+}
 
 /// 启动时调一次，把配置里的主色装进来
 pub fn set_theme(rgb: Option<(u8, u8, u8)>) {
@@ -21,6 +30,11 @@ pub fn set_theme(rgb: Option<(u8, u8, u8)>) {
 }
 
 fn accent_rgb() -> (u8, u8, u8) {
+    if let Ok(c) = COVER_ACCENT.lock() {
+        if let Some(rgb) = *c {
+            return rgb;
+        }
+    }
     THEME.get().copied().unwrap_or(DEF_ACCENT)
 }
 
@@ -75,6 +89,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // 全屏歌词视图（l / 3 切换）
     if app.view == View::Lyrics {
         draw_lyric_view(f, app, area);
+        draw_status(f, app, area);
+        return;
+    }
+
+    // 可视化视图（4 / v）
+    if app.view == View::Viz {
+        draw_viz_view(f, app, area);
         draw_status(f, app, area);
         return;
     }
@@ -500,6 +521,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         } else {
             format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
         }
+    } else if app.view == View::Viz {
+        format!(
+            "        {}  │  可视化 · {} · v 换风格 · 1 回列表 · Esc 返回 · q 退出",
+            app.status,
+            app.viz_style.name()
+        )
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
     } else if app.view == View::Queue {
@@ -558,6 +585,7 @@ fn help_lines() -> Vec<&'static str> {
         "S          在线搜索 QQ 音乐（Enter 执行）",
         "L          扫码登录（二维码直接画在终端里）· 未登录时播放条会提示",
         "r          重新拉取来源与歌曲",
+        "4 / v      可视化（频谱/等离子/Metaball/地形，v 换）· i 配色跟随封面",
         "?          本帮助    q 退出",
         "配置       %LOCALAPPDATA%\\lazymusic\\config.toml（主色/音质/音量/频谱）",
     ]
@@ -604,6 +632,40 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
+/// 全屏可视化（4 / v 切换风格）
+fn draw_viz_view(f: &mut Frame, app: &App, area: Rect) {
+    // 最后一行留给状态栏
+    let body = Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let title = format!(
+        " 可视化 · {} · {} ",
+        app.viz_style.name(),
+        app.now
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "未播放".into())
+    );
+    let block = pane(title, true);
+    let inner = block.inner(body);
+    f.render_widget(block, body);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let t = app.anim_start.elapsed().as_secs_f64();
+    let lines = crate::viz::render(
+        app.viz_style,
+        inner.width as usize,
+        inner.height as usize,
+        &app.viz,
+        t,
+        app.beat,
+        accent_rgb(),
+    );
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
     let block = pane(
         format!(
@@ -618,19 +680,60 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    // 宽够就把封面画左边（半块字符真封面），歌词挪右边
+    let mut lyric_area = inner;
+    if let Some((mid, cover_lines, _)) = &app.cover {
+        let want_w: u16 = 44;
+        if inner.width >= 84 && inner.height >= 12 && !cover_lines.is_empty() {
+            let parts = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(want_w), Constraint::Min(20)])
+                .split(inner);
+            // 按实际可用空间裁（封面是 44x22 渲染的）
+            let max_w = parts[0].width as usize;
+            let max_h = parts[0].height as usize;
+            let cropped: Vec<Line> = cover_lines
+                .iter()
+                .take(max_h)
+                .map(|l| {
+                    let spans: Vec<Span> = l
+                        .spans
+                        .iter()
+                        .scan(0usize, |used, sp| {
+                            if *used >= max_w {
+                                return None;
+                            }
+                            let room = max_w - *used;
+                            let text: String = sp.content.chars().take(room).collect();
+                            let n = text.chars().count();
+                            *used += n;
+                            let mut c = sp.clone();
+                            c.content = text.into();
+                            Some(c)
+                        })
+                        .collect();
+                    Line::from(spans)
+                })
+                .collect();
+            f.render_widget(Paragraph::new(cropped), parts[0]);
+            lyric_area = parts[1];
+            let _ = mid;
+        }
+    }
+
     let lines = app.lyric_lines();
     if lines.is_empty() {
         f.render_widget(
             Paragraph::new("（这首歌没有歌词，或还没拉到）")
                 .style(Style::default().fg(DIM))
                 .wrap(Wrap { trim: true }),
-            inner,
+            lyric_area,
         );
         return;
     }
     let cur = lines.iter().rposition(|(t, _)| *t <= app.pos).unwrap_or(0) as i32;
     let cur = (cur + app.lyric_offset).clamp(0, lines.len() as i32 - 1) as usize;
-    let h = inner.height.max(1) as usize;
+    let h = lyric_area.height.max(1) as usize;
     let start = cur.saturating_sub(h / 2);
 
     let out: Vec<Line> = lines
@@ -649,7 +752,7 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
             Line::from(Span::styled(text.clone(), style))
         })
         .collect();
-    f.render_widget(Paragraph::new(out), inner);
+    f.render_widget(Paragraph::new(out), lyric_area);
 }
 
 /// 扫码二维码弹窗：直接画在终端里（半块字符 + 白底，保证能扫）

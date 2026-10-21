@@ -21,6 +21,8 @@ pub enum View {
     Queue,
     /// 全屏歌词
     Lyrics,
+    /// 可视化（频谱/等离子/metaball/地形）
+    Viz,
 }
 
 /// 节点类型：folder 还能点进去，songs 直接是歌（对齐 QQ 库的层级）
@@ -116,6 +118,13 @@ impl Level {
     }
 }
 
+/// 封面数据：歌 mid + 渲染好的半块字符行 + 主色
+pub type CoverData = (
+    String,
+    Vec<ratatui::text::Line<'static>>,
+    Option<(u8, u8, u8)>,
+);
+
 pub struct App {
     /// 菜单层级栈（根在最前；二级界面就是往里 push）
     pub levels: Vec<Level>,
@@ -176,6 +185,16 @@ pub struct App {
     pub input_filter: bool,
     /// 猜你喜欢这一批（切换来源后回来要复用，绝不重新取一批、更不能打断播放）
     pub guess_cache: Vec<Song>,
+    /// 可视化风格（v 循环）
+    pub viz_style: crate::viz::Style,
+    /// 节拍脉冲（0~1，每帧衰减；低频突然变强时置 1）
+    pub beat: f32,
+    /// 上一帧的 RMS，用来做节拍检测
+    pub last_rms: f32,
+    /// 是否用封面主色当主题色（i 切换）
+    pub cover_theme: bool,
+    /// 当前封面：歌 mid + 渲染好的行 + 主色
+    pub cover: Option<CoverData>,
 }
 
 impl Default for App {
@@ -185,6 +204,25 @@ impl Default for App {
 }
 
 impl App {
+    /// 每帧更新节拍脉冲：RMS 突然抬高就当作一次鼓点
+    pub fn tick_beat(&mut self, rms: f32) {
+        let jump = rms - self.last_rms;
+        if rms > 0.12 && jump > 0.05 {
+            self.beat = 1.0;
+        } else {
+            self.beat = (self.beat - 0.08).max(0.0);
+        }
+        self.last_rms = rms;
+    }
+
+    /// 当前该用的强调色：开了封面主题且拿到了主色就用它
+    pub fn accent_override(&self) -> Option<(u8, u8, u8)> {
+        if !self.cover_theme {
+            return None;
+        }
+        self.cover.as_ref().and_then(|(_, _, c)| *c)
+    }
+
     pub fn new() -> App {
         let levels = vec![Level::new(
             "来源",
@@ -245,6 +283,11 @@ impl App {
             filtered: Vec::new(),
             input_filter: false,
             guess_cache: Vec::new(),
+            viz_style: crate::viz::Style::Spectrum,
+            beat: 0.0,
+            last_rms: 0.0,
+            cover_theme: true,
+            cover: None,
         }
     }
 

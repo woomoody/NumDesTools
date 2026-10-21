@@ -126,6 +126,16 @@ def _song_dict(s) -> dict:
     else:
         who = str(getattr(singers, "name", "")) if singers else ""
     album = getattr(s, "album", None)
+    # 封面：Song/Album 上 cover_url() 是方法，返回免登录的 300x300 jpg
+    cover = ""
+    for obj in (album, s):
+        try:
+            u = obj.cover_url() if obj is not None else ""
+        except Exception:
+            u = ""
+        if u:
+            cover = str(u)
+            break
     return {
         "id": int(getattr(s, "id", 0) or 0),
         "mid": getattr(s, "mid", None) or getattr(s, "songmid", None) or "",
@@ -134,6 +144,7 @@ def _song_dict(s) -> dict:
         "album": getattr(album, "name", "") if album else (getattr(s, "album_name", "") or ""),
         "duration": int(getattr(s, "interval", 0) or getattr(s, "duration", 0) or 0),
         "type": int(getattr(s, "type", 1) or 1),
+        "cover": cover,
     }
 
 

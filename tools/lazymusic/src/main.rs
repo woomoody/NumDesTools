@@ -17,8 +17,10 @@ use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::mpsc;
 mod config;
+mod cover;
 mod state;
 mod visualizer;
+mod viz;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -79,6 +81,8 @@ struct Ctl {
     last_pl_pos: i64,
     /// 因为"这批播完了"而请求的下一批：到货后应当自动起播
     guess_play_pending: bool,
+    /// 已经在拉哪首歌的封面（避免重复下载）
+    last_cover_mid: Option<String>,
 }
 
 /// 后台加载的结果
@@ -91,6 +95,12 @@ enum LoadMsg {
     Guess(Vec<crate::backend::Song>, bool),
     /// 预排下一首：歌、它在播放列表里的位置、取到的地址
     Preload(crate::backend::Song, usize, String),
+    /// 封面渲染好：歌 mid、行、主色
+    Cover(
+        String,
+        Vec<ratatui::text::Line<'static>>,
+        Option<(u8, u8, u8)>,
+    ),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -101,6 +111,7 @@ fn main() {
     let mut quality_from_cli = false;
     let mut dump = false;
     let mut viz_test = false;
+    let mut cover_test: Option<String> = None;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -110,6 +121,10 @@ fn main() {
             }
             "--viz-test" => {
                 viz_test = true;
+                continue;
+            }
+            _ if a.starts_with("--cover-test=") => {
+                cover_test = Some(a["--cover-test=".len()..].to_string());
                 continue;
             }
             _ if a.starts_with("--node=") => {
@@ -155,6 +170,44 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if let Some(url) = cover_test {
+        // 无头自检封面：真下载 + 真解码 + 真渲染，打印尺寸/主色/亮度预览
+        match cover::render(&url, 40, 20) {
+            Ok((lines, accent)) => {
+                println!("封面渲染成功：{} 行 × 40 列", lines.len());
+                println!("封面主色: {:?}", accent);
+                for line in lines.iter().take(6) {
+                    let s: String = line
+                        .spans
+                        .iter()
+                        .map(|sp| {
+                            let bg = sp.style.bg.unwrap_or(ratatui::style::Color::Reset);
+                            match bg {
+                                ratatui::style::Color::Rgb(r, g, b) => {
+                                    let lum = (r as u32 + g as u32 + b as u32) / 3;
+                                    match lum {
+                                        0..=50 => ' ',
+                                        51..=100 => '.',
+                                        101..=150 => '+',
+                                        151..=210 => '#',
+                                        _ => '@',
+                                    }
+                                }
+                                _ => ' ',
+                            }
+                        })
+                        .collect();
+                    println!("|{s}|");
+                }
+            }
+            Err(e) => {
+                eprintln!("封面自检失败: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if viz_test {
         // 无头验证频谱：环回能开就有输出（静音时全是 0.0），开不了会报错
         match visualizer::Visualizer::start() {
@@ -306,6 +359,7 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
         pending: None,
         last_pl_pos: 0,
         guess_play_pending: false,
+        last_cover_mid: None,
     };
 
     // 终端接管（异常退出也要还原）
@@ -379,10 +433,12 @@ fn event_loop(
             }
         }
 
-        // 频谱：取一帧最新柱值
+        // 频谱：取一帧最新柱值（顺便算节拍脉冲）
         if let Some(v) = ctl.viz.as_ref() {
             app.viz = v.snapshot();
         }
+        let lv = viz::levels(&app.viz);
+        app.tick_beat(lv.rms);
 
         // 收后台加载结果（非阻塞，界面不会因为取数据卡住）
         while let Ok(msg) = ctl.load_rx.try_recv() {
@@ -464,6 +520,13 @@ fn event_loop(
                     if should_play {
                         play_song(ctl, &mut app, first_song);
                     }
+                }
+                LoadMsg::Cover(mid, lines, accent) => {
+                    if app.now.as_ref().map(|s| s.mid.as_str()) != Some(mid.as_str()) {
+                        continue; // 已经换歌了，丢弃旧封面
+                    }
+                    app.cover = Some((mid, lines, accent));
+                    ui::set_cover_accent(app.accent_override());
                 }
                 LoadMsg::Preload(song, idx, url) => {
                     // 期间用户可能手动跳歌了：只有"它仍是下一首"才接上
@@ -795,6 +858,33 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('1') => app.view = View::Main,
         KeyCode::Char('2') => app.view = View::Queue,
         KeyCode::Char('3') => app.view = View::Lyrics,
+        KeyCode::Char('4') => {
+            app.view = View::Viz;
+            app.status = format!(
+                "可视化：{}（v 换风格 · 1 回列表 · Esc 返回）",
+                app.viz_style.name()
+            );
+        }
+        KeyCode::Char('v') => {
+            if app.view != View::Viz {
+                app.view = View::Viz;
+            }
+            app.viz_style = app.viz_style.next();
+            app.status = format!(
+                "可视化：{}（v 换风格 · 1 回列表 · Esc 返回）",
+                app.viz_style.name()
+            );
+        }
+        KeyCode::Char('i') => {
+            app.cover_theme = !app.cover_theme;
+            let a = app.accent_override();
+            ui::set_cover_accent(a);
+            app.status = if app.cover_theme {
+                "配色：跟随封面".into()
+            } else {
+                "配色：跟随配置".into()
+            };
+        }
         KeyCode::Char('a') => {
             // 把歌曲表里选中的歌加到队列末尾
             if let Some(song) = app.songs.get(app.song_index()).cloned() {
@@ -954,6 +1044,27 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
     });
 }
 
+/// 起播后后台拉封面（下载 + 解码 + 渲染成半块字符，不卡界面）
+fn fetch_cover(ctl: &mut Ctl, song: &crate::backend::Song) {
+    // 已经是这首的封面就不重拉
+    if ctl.last_cover_mid.as_deref() == Some(song.mid.as_str()) {
+        return;
+    }
+    ctl.last_cover_mid = Some(song.mid.clone());
+    let url = song.cover.clone();
+    if url.is_empty() {
+        return;
+    }
+    let mid = song.mid.clone();
+    let tx = ctl.load_tx.clone();
+    // 终端尺寸给个常见值；界面会按实际空间裁
+    std::thread::spawn(move || {
+        if let Ok((lines, accent)) = cover::render(&url, 44, 22) {
+            let _ = tx.send(LoadMsg::Cover(mid, lines, accent));
+        }
+    });
+}
+
 /// 预排下一首：后台把地址取好，主循环 append 进 mpv 播放列表（上一首放完自动接上，无缝）
 fn preload_next(ctl: &mut Ctl, app: &App) {
     let Some(idx) = app.upcoming(rand_u64() as usize) else {
@@ -1073,6 +1184,7 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                 app.paused = false;
                 app.now = Some(song.clone());
                 ctl.pending_lyric = Some(song.mid.clone());
+                fetch_cover(ctl, &song);
                 if let Some((_, pos)) = resume {
                     let _ = ctl.mpv.seek_abs(pos); // mpv 会把定位排队执行
                     ctl.resume = None; // 只续一次，避免每次都跳
