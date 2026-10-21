@@ -657,6 +657,42 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             }
         }
         KeyCode::Char('f') => toggle_like(ctl, app),
+        KeyCode::Char('J') => {
+            if app.queue_move(1) {
+                app.status = "播放列表：下移一首（J/K 可调顺序）".into();
+            }
+        }
+        KeyCode::Char('K') => {
+            if app.queue_move(-1) {
+                app.status = "播放列表：上移一首（J/K 可调顺序）".into();
+            }
+        }
+        KeyCode::Char('e') => {
+            // 插到"下一首"：不动正在播的这首
+            if let Some(song) = app.songs.get(app.song_index()).cloned() {
+                let name = song.name.clone();
+                let at = app.queue_play_next(song);
+                app.sync_queue_cursor();
+                app.status = format!("已插入到下一首（第 {} 位）：{name}", at + 1);
+            } else {
+                app.status = "没有选中的歌".into();
+            }
+        }
+        KeyCode::Char('g') => {
+            // 看这位歌手的歌：把搜索框预填成歌手名
+            let who = app
+                .now
+                .as_ref()
+                .map(|s| s.singer.clone())
+                .or_else(|| app.songs.get(app.song_index()).map(|s| s.singer.clone()))
+                .unwrap_or_default();
+            if who.is_empty() {
+                app.status = "拿不到歌手名".into();
+            } else {
+                app.input = Some(who.clone());
+                app.status = format!("已填入「{who}」：按 Enter 搜这位歌手的歌，Esc 取消");
+            }
+        }
         KeyCode::Char('m') => {
             app.mode = app.mode.next();
             app.status = format!("播放模式：{}", app.mode.label());

@@ -352,6 +352,39 @@ impl App {
     }
 
     /// 队列游标跟随正在播放的位置
+    /// 队列里移动选中项（J/K），当前播放位置跟着走，不会错位
+    pub fn queue_move(&mut self, delta: isize) -> bool {
+        let i = self.queue_state.selected().unwrap_or(0);
+        let n = self.queue.len();
+        if n < 2 {
+            return false;
+        }
+        let j = i as isize + delta;
+        if j < 0 || j as usize >= n {
+            return false;
+        }
+        let j = j as usize;
+        self.queue.swap(i, j);
+        if self.queue_pos == i {
+            self.queue_pos = j;
+        } else if self.queue_pos == j {
+            self.queue_pos = i;
+        }
+        self.queue_state.select(Some(j));
+        true
+    }
+
+    /// 把一首歌插到"下一首"（当前播放位置之后）
+    pub fn queue_play_next(&mut self, song: Song) -> usize {
+        let at = if self.queue.is_empty() {
+            0
+        } else {
+            (self.queue_pos + 1).min(self.queue.len())
+        };
+        self.queue.insert(at, song);
+        at
+    }
+
     pub fn sync_queue_cursor(&mut self) {
         if !self.queue.is_empty() {
             self.queue_state
@@ -843,6 +876,52 @@ mod tests {
         app.queue_remove();
         assert!(app.queue.is_empty());
         assert_eq!(app.queue_pos, 0);
+    }
+
+    #[test]
+    fn queue_move_keeps_playing_position() {
+        let mut app = App::new();
+        app.queue = (0..3)
+            .map(|i| Song {
+                mid: format!("m{i}"),
+                ..Song::default()
+            })
+            .collect();
+        app.queue_pos = 1;
+        app.queue_state.select(Some(1));
+        assert!(app.queue_move(1));
+        assert_eq!(app.queue_pos, 2, "正在播的那首要跟着挪");
+        assert_eq!(app.queue[2].mid, "m1");
+        // 再把正在播的那首往上挪：位置回到 1
+        app.queue_state.select(Some(2));
+        assert!(app.queue_move(-1));
+        assert_eq!(app.queue_pos, 1);
+        assert_eq!(app.queue[1].mid, "m1");
+        // 边界：第一个再往上不动
+        app.queue_state.select(Some(0));
+        assert!(!app.queue_move(-1));
+    }
+
+    #[test]
+    fn queue_play_next_inserts_right_after_current() {
+        let mut app = App::new();
+        app.queue = vec![
+            Song {
+                mid: "a".into(),
+                ..Song::default()
+            },
+            Song {
+                mid: "b".into(),
+                ..Song::default()
+            },
+        ];
+        app.queue_pos = 0;
+        let at = app.queue_play_next(Song {
+            mid: "x".into(),
+            ..Song::default()
+        });
+        assert_eq!(at, 1);
+        assert_eq!(app.queue[1].mid, "x", "应插在当前播放之后");
     }
 
     #[test]
