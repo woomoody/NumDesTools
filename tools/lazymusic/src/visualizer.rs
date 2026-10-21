@@ -142,13 +142,13 @@ fn capture_loop(
             let target = bands_from_magnitudes(&mags, rate, BANDS);
             // 平滑：起音快、落音慢（约 46ms 一帧 → 系数比之前小，动作更丝滑）
             for i in 0..BANDS {
-                let a = if target[i] > smoothed[i] { 0.38 } else { 0.11 };
+                let a = if target[i] > smoothed[i] { 0.46 } else { 0.070 };
                 smoothed[i] = smoothed[i] * (1.0 - a) + target[i] * a;
                 // 峰值保持：立刻跟上去，然后匀速下落
                 if smoothed[i] >= peak_hold[i] {
                     peak_hold[i] = smoothed[i];
                 } else {
-                    peak_hold[i] = (peak_hold[i] - 0.018).max(smoothed[i]);
+                    peak_hold[i] = (peak_hold[i] - 0.011).max(smoothed[i]);
                 }
             }
             if let Ok(mut b) = bands.lock() {

@@ -19,8 +19,16 @@ static COVER_ACCENT: std::sync::Mutex<Option<(u8, u8, u8)>> = std::sync::Mutex::
 
 /// 设置/清除封面主色（None = 用配置里的主色）
 pub fn set_cover_accent(rgb: Option<(u8, u8, u8)>) {
+    // 封面色只当作"低饱和暗色"用：混到主色里、亮度压下来，避免亮红/亮黄扎眼
+    let muted = rgb.map(|(r, g, b)| {
+        let base = THEME.get().copied().unwrap_or(DEF_ACCENT);
+        let mix = |c: u8, t: u8| -> u8 {
+            (((c as f32) * 0.45 + (t as f32) * 0.55) * 0.62).clamp(0.0, 255.0) as u8
+        };
+        (mix(r, base.0), mix(g, base.1), mix(b, base.2))
+    });
     if let Ok(mut c) = COVER_ACCENT.lock() {
-        *c = rgb;
+        *c = muted;
     }
 }
 
@@ -57,9 +65,9 @@ fn accent_soft() -> Color {
 fn sel_bg() -> Color {
     let (r, g, b) = accent_rgb();
     Color::Rgb(
-        (r as f32 * 0.28) as u8,
-        (g as f32 * 0.28) as u8,
-        (b as f32 * 0.30) as u8,
+        (r as f32 * 0.17) as u8 + 8,
+        (g as f32 * 0.17) as u8 + 10,
+        (b as f32 * 0.19) as u8 + 12,
     )
 }
 
@@ -77,8 +85,9 @@ fn pane(title: impl Into<String>, focused: bool) -> Block<'static> {
 
 /// 选中行：低饱和底色 + 主色字（替代黑底荧光块）
 fn sel_style() -> Style {
+    // 暗色风格：选中行只是"提亮一点 + 压暗的底色"，不用主色荧光字（扎眼）
     Style::default()
-        .fg(accent())
+        .fg(Color::Rgb(206, 218, 212))
         .bg(sel_bg())
         .add_modifier(Modifier::BOLD)
 }

@@ -284,7 +284,7 @@ impl App {
             guess_cache: Vec::new(),
             beat: 0.0,
             last_rms: 0.0,
-            cover_theme: true,
+            cover_theme: false,
             cover: None,
         }
     }
