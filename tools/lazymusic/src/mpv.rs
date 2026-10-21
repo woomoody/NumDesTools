@@ -157,6 +157,13 @@ impl Mpv {
             .map(|_| ())
     }
 
+    /// 取消/设置暂停。自动续播后必须显式取消暂停：
+    /// keep-open 让 mpv 在结尾进入暂停态，此时 loadfile 新文件会继承暂停（表现为"跳了但不播"）。
+    pub fn set_pause(&mut self, paused: bool) -> Result<(), String> {
+        self.send(json!({"command": ["set_property", "pause", paused]}))
+            .map(|_| ())
+    }
+
     /// 音量（0~130）
     pub fn set_volume(&mut self, v: f64) -> Result<(), String> {
         let v = v.clamp(0.0, 130.0);

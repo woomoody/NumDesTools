@@ -2,6 +2,7 @@
 
 use crate::backend::Song;
 use ratatui::widgets::{ListState, TableState};
+use std::time::Duration;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Focus {
@@ -412,6 +413,12 @@ impl App {
         };
     }
 
+    /// 刚换过歌的 2 秒内不要重复判定播完（mpv 换文件后 eof-reached 可能还是 true，
+    /// 不设这个宽限会出现"连跳好几首"）。
+    pub fn advance_allowed(since_last_load: Duration) -> bool {
+        since_last_load >= Duration::from_secs(2)
+    }
+
     /// 兜底的"播完了"判断：位置不再前进、且已经贴到结尾。
     /// 有些编码/网络流下 eof-reached 不可靠，靠这个也能续播。
     pub fn track_ended(&self, prev_pos: f64) -> bool {
@@ -613,6 +620,19 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn advance_has_grace_period_after_switch() {
+        assert!(
+            !App::advance_allowed(Duration::from_millis(300)),
+            "刚换歌不能马上再判播完"
+        );
+        assert!(!App::advance_allowed(Duration::from_millis(1900)));
+        assert!(
+            App::advance_allowed(Duration::from_secs(2)),
+            "过了宽限期才允许续播"
+        );
     }
 
     #[test]

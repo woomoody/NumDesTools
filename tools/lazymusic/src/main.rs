@@ -65,6 +65,8 @@ struct Ctl {
     login_done_at: Option<Instant>,
     /// 上一次采样到的播放位置（兜底判断播完用）
     last_pos: f64,
+    /// 上次换歌的时间（宽限期内不重复判定播完）
+    last_load: Option<Instant>,
 }
 
 /// 后台加载的结果
@@ -232,6 +234,7 @@ fn run(quality: String) -> Result<(), String> {
         last_save: Instant::now(),
         login_done_at: None,
         last_pos: 0.0,
+        last_load: None,
     };
 
     // 终端接管（异常退出也要还原）
@@ -392,7 +395,11 @@ fn event_loop(
                 }
                 // 播完 → 按播放模式续播（连播/反序/随机/单曲；单曲由 next_index 原地重播）
                 // 两个信号：mpv 的 eof-reached（keep-open 下可靠）+ 位置停住的兜底
-                let ended = ctl.mpv.eof_reached() || app.track_ended(ctl.last_pos);
+                let ended = (ctl.mpv.eof_reached() || app.track_ended(ctl.last_pos))
+                    && ctl
+                        .last_load
+                        .map(|t| app::App::advance_allowed(t.elapsed()))
+                        .unwrap_or(true);
                 if ended {
                     next_track(ctl, &mut app, true);
                 }
@@ -705,6 +712,10 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
     match ctl.be.play_url(&song.mid, &ctl.quality) {
         Ok((q, url, note)) => match ctl.mpv.load(&url) {
             Ok(_) => {
+                // keep-open 会在结尾暂停；换文件后必须显式取消暂停，否则"跳了但不播"
+                let _ = ctl.mpv.set_pause(false);
+                app.paused = false;
+                ctl.last_load = Some(Instant::now());
                 app.quality = q;
                 app.lyric.clear();
                 app.pos = 0.0;
