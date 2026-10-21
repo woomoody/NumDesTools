@@ -113,6 +113,7 @@ fn main() {
     let mut cover_test: Option<String> = None;
     let mut spectrum_test = false;
     let mut disc_test = false;
+    let mut disc_test_cover: Option<String> = None;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -126,6 +127,11 @@ fn main() {
             }
             "--disc-test" => {
                 disc_test = true;
+                continue;
+            }
+            _ if a.starts_with("--disc-test=") => {
+                disc_test = true;
+                disc_test_cover = Some(a["--disc-test=".len()..].to_string());
                 continue;
             }
             "--spectrum-test" => {
@@ -181,29 +187,61 @@ fn main() {
     }
     if disc_test {
         // 无头看唱片形状：按亮度映射成字符，检查是圆、有没有沟槽和高光
-        let lines = disc::render(44, 22, 0.9, None, (120, 200, 160));
+        // 带封面地址时用真封面（验证标签里是不是封面像素）
+        let owned;
+        let img = match &disc_test_cover {
+            Some(u) => match cover::render(u, 44, 22) {
+                Ok(r) => {
+                    owned = r.img;
+                    owned.as_ref()
+                }
+                Err(e) => {
+                    eprintln!("封面加载失败: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let lines = disc::render(44, 22, 0.9, img, (120, 200, 160));
         println!("唱片自检：44 列 × 22 行（亮度映射）");
         for line in lines {
             let s: String = line
                 .spans
                 .iter()
                 .map(|sp| {
-                    let lum = match sp.style.fg {
+                    // 按颜色分档，能看出标签里是不是封面（不同颜色会显示不同字母）
+                    match sp.style.fg {
                         Some(ratatui::style::Color::Rgb(r, g, b)) => {
-                            (r as u32 + g as u32 + b as u32) / 3
+                            let (r, g, b) = (r as i32, g as i32, b as i32);
+                            let max = r.max(g).max(b);
+                            let min = r.min(g).min(b);
+                            if max < 22 {
+                                '.' // 近黑（盘面）
+                            } else if max - min < 18 {
+                                if max > 150 {
+                                    'W' // 亮灰白
+                                } else {
+                                    ':' // 暗灰（沟槽）
+                                }
+                            } else if r >= g && r >= b {
+                                if g > b + 30 {
+                                    'Y' // 黄/橙
+                                } else {
+                                    'R'
+                                }
+                            } else if g >= r && g >= b {
+                                'G'
+                            } else if b >= g && b >= r {
+                                if r > 90 {
+                                    'M'
+                                } else {
+                                    'B'
+                                }
+                            } else {
+                                '?'
+                            }
                         }
-                        _ => 0,
-                    };
-                    match lum {
-                        0 => ' ',
-                        1..=18 => '.',
-                        19..=30 => ':',
-                        31..=42 => '-',
-                        43..=54 => '=',
-                        55..=66 => '+',
-                        67..=80 => '*',
-                        81..=100 => '#',
-                        _ => '@',
+                        _ => ' ',
                     }
                 })
                 .collect();

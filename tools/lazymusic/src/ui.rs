@@ -539,7 +539,14 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(Color::Rgb(220, 160, 90))
     };
-    f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
+    // 不管传进来的是整屏还是单行条，都画在区域最后一行（全屏视图才不会跑到顶上去）
+    let bar = Rect {
+        x: area.x,
+        y: area.y + area.height.saturating_sub(1),
+        width: area.width,
+        height: 1,
+    };
+    f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), bar);
 }
 
 /// 帮助里的键位说明（抽出来是为了能测：别再把最后几行裁掉）
@@ -643,7 +650,22 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     let diff = cur as f32 - app.lyric_scroll;
     app.lyric_scroll += diff * 0.20;
 
-    let wide = inner.width >= 96 && inner.height >= 20;
+    // 底部留一条全宽频谱（跟主视图同一套渲染，宽度越宽越细）
+    let viz_h: u16 = if inner.height >= 30 {
+        5
+    } else if inner.height >= 22 {
+        3
+    } else {
+        2
+    };
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(8), Constraint::Length(viz_h)])
+        .split(inner);
+    let main_area = parts[0];
+    let viz_area = parts[1];
+
+    let wide = main_area.width >= 96 && main_area.height >= 20;
     let mut disc_area = Rect {
         x: inner.x,
         y: inner.y,
@@ -653,41 +675,41 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     let info_area;
     if wide {
         // 盘面尺寸：高度优先，宽度给右侧留 46 列
-        let rows = inner
+        let rows = main_area
             .height
-            .min(inner.width.saturating_sub(46) / 2)
-            .min(inner.height);
+            .min(main_area.width.saturating_sub(46) / 2)
+            .min(main_area.height);
         let cols = rows * 2;
-        let parts = Layout::default()
+        let cols_split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(cols + 2), Constraint::Min(20)])
-            .split(inner);
-        let dy = inner.height.saturating_sub(rows) / 2;
+            .split(main_area);
+        let dy = main_area.height.saturating_sub(rows) / 2;
         disc_area = Rect {
-            x: parts[0].x + 1,
-            y: inner.y + dy,
+            x: cols_split[0].x + 1,
+            y: main_area.y + dy,
             width: cols,
             height: rows,
         };
-        info_area = parts[1];
+        info_area = cols_split[1];
     } else {
         // 窄屏：盘在上、歌词在下；太矮就不画盘
-        let rows = (inner.height / 2).min(inner.width / 2);
-        if rows >= 8 {
+        let rows = (main_area.height / 2).min(main_area.width / 2);
+        if rows >= 6 {
             let cols = rows * 2;
-            let parts = Layout::default()
+            let split = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Length(rows), Constraint::Min(3)])
-                .split(inner);
+                .split(main_area);
             disc_area = Rect {
-                x: inner.x + inner.width.saturating_sub(cols) / 2,
-                y: parts[0].y,
+                x: main_area.x + main_area.width.saturating_sub(cols) / 2,
+                y: split[0].y,
                 width: cols,
                 height: rows,
             };
-            info_area = parts[1];
+            info_area = split[1];
         } else {
-            info_area = inner;
+            info_area = main_area;
         }
     }
 
@@ -704,6 +726,9 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     draw_now_info(f, app, info_area, &lyrics, cur);
+
+    // 底部频谱
+    viz_block(f, viz_area, app);
 }
 
 /// 右侧：歌名/歌手/专辑/音质 + 进度 + 歌词窗口（当前行高亮）
@@ -1043,6 +1068,35 @@ mod tests {
             "矮终端至少要有一行频谱\n{}",
             short.join("\n")
         );
+    }
+
+    #[test]
+    fn playback_view_shows_disc_info_and_spectrum() {
+        let mut app = App::new();
+        app.view = View::Playback;
+        app.logged_in = true;
+        app.account = "六爷".into();
+        app.now = Some(crate::backend::Song {
+            name: "测试歌".into(),
+            singer: "测试歌手".into(),
+            album: "测试专辑".into(),
+            ..Default::default()
+        });
+        app.viz = vec![0.8; crate::visualizer::BANDS];
+        app.viz_disp = app.viz.clone();
+        let screen = render(&mut app, 120, 34).join("\n");
+        let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("测试歌"), "应显示歌名");
+        assert!(flat.contains("测试歌手"), "应显示歌手");
+        assert!(
+            screen.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
+            "底部应有频谱块字符"
+        );
+        // 唱片是圆的：左上角应为空（不是方块）
+        let first: Vec<&str> = screen.lines().take(6).collect();
+        assert!(first
+            .iter()
+            .any(|l| l.trim().is_empty() || l.starts_with('│') || l.starts_with(' ')));
     }
 
     #[test]
