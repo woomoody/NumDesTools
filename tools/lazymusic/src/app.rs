@@ -174,6 +174,8 @@ pub struct App {
     pub filtered: Vec<usize>,
     /// 输入框当前是"本地过滤"还是"在线搜索"
     pub input_filter: bool,
+    /// 猜你喜欢这一批（切换来源后回来要复用，绝不重新取一批、更不能打断播放）
+    pub guess_cache: Vec<Song>,
 }
 
 impl Default for App {
@@ -242,6 +244,7 @@ impl App {
             filter: None,
             filtered: Vec::new(),
             input_filter: false,
+            guess_cache: Vec::new(),
         }
     }
 
@@ -320,6 +323,25 @@ impl App {
         if let Some(l) = self.level_mut() {
             l.move_cursor(delta);
         }
+    }
+
+    /// 用缓存恢复猜你喜欢列表：不动播放队列、不动正在播的歌
+    pub fn restore_guess(&mut self) {
+        if self.guess_cache.is_empty() {
+            return;
+        }
+        self.songs = self.guess_cache.clone();
+        self.loaded_source_id = "songs:guess".to_string();
+        self.loaded_source_name = "猜你喜欢".to_string();
+        self.filter = None;
+        self.filtered.clear();
+        // 选中正在播的那首（还在这一批里的话）
+        let sel = self
+            .now
+            .as_ref()
+            .and_then(|n| self.songs.iter().position(|s| s.mid == n.mid))
+            .unwrap_or(0);
+        self.song_state.select(Some(sel));
     }
 
     /// 可见行数（过滤时是过滤后的行数）
@@ -993,6 +1015,34 @@ mod tests {
         });
         assert_eq!(at, 1);
         assert_eq!(app.queue[1].mid, "x", "应插在当前播放之后");
+    }
+
+    #[test]
+    fn restore_guess_keeps_playback_and_queue() {
+        let mut app = App::new();
+        let batch: Vec<Song> = (0..5)
+            .map(|i| Song {
+                mid: format!("g{i}"),
+                name: format!("歌{i}"),
+                ..Song::default()
+            })
+            .collect();
+        app.guess_cache = batch.clone();
+        app.queue = batch.clone();
+        app.queue_pos = 2;
+        app.now = Some(batch[2].clone());
+        // 中途切到别的来源，列表被别的歌单顶掉了
+        app.set_songs(vec![Song {
+            mid: "other".into(),
+            ..Song::default()
+        }]);
+        app.restore_guess();
+        assert_eq!(app.songs.len(), 5, "回来后应恢复这批 5 首");
+        assert_eq!(app.queue.len(), 5, "播放队列不能被清掉");
+        assert_eq!(app.queue_pos, 2, "队列位置不能动");
+        assert_eq!(app.now.as_ref().unwrap().mid, "g2", "正在播的歌不能变");
+        assert_eq!(app.song_index(), 2, "选中行应对准正在播的那首");
+        assert_eq!(app.cur_source_id(), "songs:guess");
     }
 
     #[test]

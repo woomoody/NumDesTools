@@ -423,14 +423,29 @@ fn event_loop(
                         continue;
                     };
                     if first {
+                        app.guess_cache = batch.clone();
+                        let idle = app.now.is_none();
                         app.loaded_source_id = "songs:guess".to_string();
                         app.loaded_source_name = "猜你喜欢".to_string();
-                        app.queue = batch.clone();
-                        app.queue_pos = 0;
-                        app.set_songs(batch);
+                        app.songs = batch.clone();
+                        app.filter = None;
+                        app.filtered.clear();
+                        let sel = app
+                            .now
+                            .as_ref()
+                            .and_then(|n| app.songs.iter().position(|s| s.mid == n.mid))
+                            .unwrap_or(0);
+                        app.song_state.select(Some(sel));
                         app.status =
                             format!("猜你喜欢：这批 {} 首，播完自动接下一批", app.songs.len());
+                        // 已经有一首在播就别打断它（只有闲着才自动起播）
+                        if !idle {
+                            continue;
+                        }
+                        app.queue = batch.clone();
+                        app.queue_pos = 0;
                     } else {
+                        app.guess_cache.extend(batch.clone());
                         let base = app.songs.len();
                         app.queue_pos = app.queue.len();
                         app.songs.extend(batch.clone());
@@ -894,6 +909,12 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         if focus_songs {
             app.focus = Focus::Songs;
         }
+        // 这一批已经有了：直接复用，不重新取（来回切来源不该重取、更不该打断正在播的歌）
+        if !app.guess_cache.is_empty() {
+            app.restore_guess();
+            app.status = format!("猜你喜欢：这批 {} 首（继续当前播放）", app.songs.len());
+            return;
+        }
         request_guess(ctl, app, true);
         return;
     }
@@ -992,7 +1013,8 @@ fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
 
 /// 客户端已持有的猜你喜欢 mid（交给后端去重）
 fn guess_seen(app: &App) -> String {
-    let mut v: Vec<String> = app.songs.iter().map(|s| s.mid.clone()).collect();
+    // 用猜你喜欢自己的那批（app.songs 可能是别的来源的列表）
+    let mut v: Vec<String> = app.guess_cache.iter().map(|s| s.mid.clone()).collect();
     for q in &app.queue {
         if !v.contains(&q.mid) {
             v.push(q.mid.clone());
