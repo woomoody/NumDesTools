@@ -112,6 +112,7 @@ fn main() {
     let mut dump = false;
     let mut viz_test = false;
     let mut cover_test: Option<String> = None;
+    let mut spectrum_test = false;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -121,6 +122,10 @@ fn main() {
             }
             "--viz-test" => {
                 viz_test = true;
+                continue;
+            }
+            "--spectrum-test" => {
+                spectrum_test = true;
                 continue;
             }
             _ if a.starts_with("--cover-test=") => {
@@ -170,6 +175,29 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if spectrum_test {
+        // 无头把一帧频谱画成纯文本（不带颜色），用来检查柱子的形状/间距
+        let w = 80usize;
+        let h = 6usize;
+        let bands: Vec<f32> = (0..64)
+            .map(|i| {
+                let t = i as f32 / 63.0;
+                (0.35 + 0.6 * (t * 6.0).sin().abs()) * (1.0 - 0.5 * t)
+            })
+            .collect();
+        let peaks: Vec<f32> = bands.iter().map(|v| (v + 0.18).min(1.0)).collect();
+        println!("频谱自检：{w} 列 × {h} 行（柱 + 空隙）");
+        for line in viz::spectrum(w, h, &bands, &peaks, (120, 200, 160)) {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|s| s.content.chars().next().unwrap_or(' '))
+                .collect();
+            println!("|{text}|");
+        }
+        return;
+    }
+
     if let Some(url) = cover_test {
         // 无头自检封面：真下载 + 真解码 + 真渲染，打印尺寸/主色/亮度预览
         match cover::render(&url, 40, 20) {
