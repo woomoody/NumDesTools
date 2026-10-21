@@ -18,6 +18,7 @@ use std::io::stdout;
 use std::sync::mpsc;
 mod config;
 mod cover;
+mod disc;
 mod state;
 mod visualizer;
 mod viz;
@@ -97,12 +98,8 @@ enum LoadMsg {
     Guess(Vec<crate::backend::Song>, bool),
     /// 预排下一首：歌、它在播放列表里的位置、取到的地址
     Preload(crate::backend::Song, usize, String),
-    /// 封面渲染好：歌 mid、行、主色
-    Cover(
-        String,
-        Vec<ratatui::text::Line<'static>>,
-        Option<(u8, u8, u8)>,
-    ),
+    /// 封面渲染好（行 + 主色 + 图片）
+    Cover(app::CoverData),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -115,6 +112,7 @@ fn main() {
     let mut viz_test = false;
     let mut cover_test: Option<String> = None;
     let mut spectrum_test = false;
+    let mut disc_test = false;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -124,6 +122,10 @@ fn main() {
             }
             "--viz-test" => {
                 viz_test = true;
+                continue;
+            }
+            "--disc-test" => {
+                disc_test = true;
                 continue;
             }
             "--spectrum-test" => {
@@ -177,6 +179,39 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if disc_test {
+        // 无头看唱片形状：按亮度映射成字符，检查是圆、有没有沟槽和高光
+        let lines = disc::render(44, 22, 0.9, None, (120, 200, 160));
+        println!("唱片自检：44 列 × 22 行（亮度映射）");
+        for line in lines {
+            let s: String = line
+                .spans
+                .iter()
+                .map(|sp| {
+                    let lum = match sp.style.fg {
+                        Some(ratatui::style::Color::Rgb(r, g, b)) => {
+                            (r as u32 + g as u32 + b as u32) / 3
+                        }
+                        _ => 0,
+                    };
+                    match lum {
+                        0 => ' ',
+                        1..=18 => '.',
+                        19..=30 => ':',
+                        31..=42 => '-',
+                        43..=54 => '=',
+                        55..=66 => '+',
+                        67..=80 => '*',
+                        81..=100 => '#',
+                        _ => '@',
+                    }
+                })
+                .collect();
+            println!("|{s}|");
+        }
+        return;
+    }
+
     if spectrum_test {
         // 无头把一帧频谱画成纯文本（不带颜色），用来检查柱子的形状/间距
         let w = 80usize;
@@ -202,7 +237,9 @@ fn main() {
     if let Some(url) = cover_test {
         // 无头自检封面：真下载 + 真解码 + 真渲染，打印尺寸/主色/亮度预览
         match cover::render(&url, 40, 20) {
-            Ok((lines, accent)) => {
+            Ok(r) => {
+                let lines = r.lines;
+                let accent = r.accent;
                 println!("封面渲染成功：{} 行 × 40 列", lines.len());
                 println!("封面主色: {:?}", accent);
                 for line in lines.iter().take(6) {
@@ -472,6 +509,11 @@ fn event_loop(
         let dt = now_v.duration_since(ctl.last_viz_tick).as_secs_f32();
         ctl.last_viz_tick = now_v;
         app.tick_viz(dt);
+        // 唱片：播放中才转（暂停就是真停住），8 秒一圈
+        if app.now.is_some() && !app.paused {
+            app.disc_angle =
+                (app.disc_angle + dt as f64 * std::f64::consts::TAU / 8.0) % std::f64::consts::TAU;
+        }
         let rms = if app.viz.is_empty() {
             0.0
         } else {
@@ -560,11 +602,13 @@ fn event_loop(
                         play_song(ctl, &mut app, first_song);
                     }
                 }
-                LoadMsg::Cover(mid, lines, accent) => {
-                    if app.now.as_ref().map(|s| s.mid.as_str()) != Some(mid.as_str()) {
+                LoadMsg::Cover(data) => {
+                    if app.now.as_ref().map(|s| s.mid.as_str()) != Some(data.mid.as_str()) {
                         continue; // 已经换歌了，丢弃旧封面
                     }
-                    app.cover = Some((mid, lines, accent));
+                    let accent = data.accent;
+                    app.cover = Some(data);
+                    let _ = accent;
                     ui::set_cover_accent(app.accent_override());
                 }
                 LoadMsg::Preload(song, idx, url) => {
@@ -897,6 +941,10 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('1') => app.view = View::Main,
         KeyCode::Char('2') => app.view = View::Queue,
         KeyCode::Char('3') => app.view = View::Lyrics,
+        KeyCode::Char('4') => {
+            app.view = View::Playback;
+            app.status = "播放模式（Esc / 1 返回）".into();
+        }
         KeyCode::Char('i') => {
             app.cover_theme = !app.cover_theme;
             let a = app.accent_override();
@@ -1081,8 +1129,13 @@ fn fetch_cover(ctl: &mut Ctl, song: &crate::backend::Song) {
     let tx = ctl.load_tx.clone();
     // 终端尺寸给个常见值；界面会按实际空间裁
     std::thread::spawn(move || {
-        if let Ok((lines, accent)) = cover::render(&url, 44, 22) {
-            let _ = tx.send(LoadMsg::Cover(mid, lines, accent));
+        if let Ok(r) = cover::render(&url, 44, 22) {
+            let _ = tx.send(LoadMsg::Cover(app::CoverData {
+                mid,
+                lines: r.lines,
+                accent: r.accent,
+                img: r.img,
+            }));
         }
     });
 }

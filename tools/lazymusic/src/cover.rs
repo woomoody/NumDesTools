@@ -11,8 +11,12 @@ use std::path::PathBuf;
 
 /// 渲染好的封面（每行是一串半块字符）
 pub type CoverLines = Vec<Line<'static>>;
-/// 渲染结果：字符画 + 封面主色
-pub type Rendered = (CoverLines, Option<(u8, u8, u8)>);
+/// 渲染结果：字符画 + 主色 + 降采样图片（唱片标签要按像素采样）
+pub struct Rendered {
+    pub lines: CoverLines,
+    pub accent: Option<(u8, u8, u8)>,
+    pub img: Option<image::RgbImage>,
+}
 
 fn cache_dir() -> PathBuf {
     crate::state::runtime_dir().join("covers")
@@ -63,7 +67,13 @@ pub fn render(url: &str, cols: u16, rows: u16) -> Result<Rendered, String> {
     let bytes = load_bytes(url)?;
     let img = image::load_from_memory(&bytes).map_err(|e| format!("封面解码失败: {e}"))?;
     let accent = dominant(&img);
-    Ok((render_image(&img, cols, rows), accent))
+    // 唱片标签按像素采样，160 足够（终端最多几十像素宽）
+    let small = img.resize_exact(160, 160, FilterType::Triangle).to_rgb8();
+    Ok(Rendered {
+        lines: render_image(&img, cols, rows),
+        accent,
+        img: Some(small),
+    })
 }
 
 /// 居中裁成正方形再缩放，然后每格两像素

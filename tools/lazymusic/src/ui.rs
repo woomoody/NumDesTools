@@ -102,6 +102,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
 
+    // 播放模式（4）：转着的黑胶 + 歌词 + 歌曲信息
+    if app.view == View::Playback {
+        draw_playback_view(f, app, area);
+        draw_status(f, app, area);
+        return;
+    }
+
     // 播放列表视图（2）：QQ 就叫「播放列表」
     if app.view == View::Queue {
         draw_queue(f, app, area);
@@ -496,6 +503,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         } else {
             format!("搜索: {input}_   (Enter 执行 · Esc 取消)")
         }
+    } else if app.view == View::Playback {
+        format!(
+            "        {}  │  播放模式 · 4/1 切视图 · Esc 返回 · Space 暂停（暂停唱片就停转）",
+            app.status
+        )
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
     } else if app.view == View::Queue {
@@ -548,7 +560,7 @@ fn help_lines() -> Vec<&'static str> {
         "J / K      在播放列表里下移 / 上移（调顺序）",
         "g          按当前歌手搜索（填进搜索框）",
         "f          红心（加进「我喜欢」/ 再按取消）",
-        "1 / 2 / 3  主视图 / 播放列表 / 全屏歌词（l 也可切歌词）",
+        "1/2/3/4    主视图 / 播放列表 / 歌词 / 播放模式（转着的黑胶）",
         "l          全屏歌词（↑↓ 微调 · [ ] 平移）",
         "/          即时过滤当前列表（边打字边缩；空回车清除）",
         "S          在线搜索 QQ 音乐（Enter 执行）",
@@ -601,6 +613,181 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
+/// 播放模式：左边转着的黑胶（封面上）、右边歌曲信息 + 平滑滚动歌词
+fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
+    let body = Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let title = format!(
+        " 播放模式 · {} ",
+        app.now
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "未播放".into())
+    );
+    let block = pane(title, true);
+    let inner = block.inner(body);
+    f.render_widget(block, body);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    // 歌词：当前行 + 平滑滚动位置
+    let lyrics = app.lyric_lines();
+    let cur = if lyrics.is_empty() {
+        0
+    } else {
+        lyrics.iter().rposition(|(t, _)| *t <= app.pos).unwrap_or(0)
+    };
+    let diff = cur as f32 - app.lyric_scroll;
+    app.lyric_scroll += diff * 0.20;
+
+    let wide = inner.width >= 96 && inner.height >= 20;
+    let mut disc_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: 0,
+        height: 0,
+    };
+    let info_area;
+    if wide {
+        // 盘面尺寸：高度优先，宽度给右侧留 46 列
+        let rows = inner
+            .height
+            .min(inner.width.saturating_sub(46) / 2)
+            .min(inner.height);
+        let cols = rows * 2;
+        let parts = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(cols + 2), Constraint::Min(20)])
+            .split(inner);
+        let dy = inner.height.saturating_sub(rows) / 2;
+        disc_area = Rect {
+            x: parts[0].x + 1,
+            y: inner.y + dy,
+            width: cols,
+            height: rows,
+        };
+        info_area = parts[1];
+    } else {
+        // 窄屏：盘在上、歌词在下；太矮就不画盘
+        let rows = (inner.height / 2).min(inner.width / 2);
+        if rows >= 8 {
+            let cols = rows * 2;
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(rows), Constraint::Min(3)])
+                .split(inner);
+            disc_area = Rect {
+                x: inner.x + inner.width.saturating_sub(cols) / 2,
+                y: parts[0].y,
+                width: cols,
+                height: rows,
+            };
+            info_area = parts[1];
+        } else {
+            info_area = inner;
+        }
+    }
+
+    if disc_area.width > 6 && disc_area.height > 3 {
+        let img = app.cover.as_ref().and_then(|c| c.img.as_ref());
+        let disc_lines = crate::disc::render(
+            disc_area.width as usize,
+            disc_area.height as usize,
+            app.disc_angle,
+            img,
+            accent_rgb(),
+        );
+        f.render_widget(Paragraph::new(disc_lines), disc_area);
+    }
+
+    draw_now_info(f, app, info_area, &lyrics, cur);
+}
+
+/// 右侧：歌名/歌手/专辑/音质 + 进度 + 歌词窗口（当前行高亮）
+fn draw_now_info(f: &mut Frame, app: &App, area: Rect, lyrics: &[(f64, String)], cur: usize) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let mut out: Vec<Line> = Vec::new();
+    match &app.now {
+        Some(s) => {
+            out.push(Line::from(Span::styled(
+                s.name.clone(),
+                Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+            )));
+            out.push(Line::from(Span::styled(
+                format!("{}  ·  {}", s.singer, s.album),
+                Style::default().fg(DIM),
+            )));
+            let q = if app.quality.is_empty() {
+                String::new()
+            } else {
+                format!("[{}]  ", app.quality)
+            };
+            let heart = if app.liked.contains(&s.mid) {
+                "  ♥"
+            } else {
+                ""
+            };
+            out.push(Line::from(Span::styled(
+                format!("{q}{}   🔊{}{heart}", app.mode.label(), app.volume),
+                Style::default().fg(DIM),
+            )));
+        }
+        None => out.push(Line::from(Span::styled(
+            "在歌曲上按 Enter 开始播放",
+            Style::default().fg(DIM),
+        ))),
+    }
+
+    // 进度条
+    let w = area.width.saturating_sub(18) as usize;
+    let frac = if app.dur > 0.0 {
+        (app.pos / app.dur).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let filled = ((w as f64) * frac).round() as usize;
+    let bar: String = format!(
+        "{}{}",
+        "━".repeat(filled),
+        "─".repeat(w.saturating_sub(filled))
+    );
+    out.push(Line::from(vec![
+        Span::styled(format!("{} ", fmt_time(app.pos)), Style::default().fg(DIM)),
+        Span::styled(bar, Style::default().fg(accent_soft())),
+        Span::styled(format!(" {}", fmt_time(app.dur)), Style::default().fg(DIM)),
+    ]));
+    out.push(Line::from(""));
+
+    // 歌词窗口：当前行高亮，窗口随滚动位置移动
+    let h = area.height.saturating_sub(out.len() as u16) as usize;
+    if h > 0 {
+        if lyrics.is_empty() {
+            out.push(Line::from(Span::styled(
+                "（没有歌词，或还没拉到）",
+                Style::default().fg(DIM),
+            )));
+        } else {
+            let start = cur.saturating_sub(h / 2);
+            for (i, (_, text)) in lyrics.iter().enumerate().skip(start).take(h) {
+                let style = if i == cur {
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD)
+                } else if i < cur {
+                    Style::default().fg(Color::Rgb(96, 102, 108))
+                } else {
+                    Style::default().fg(Color::Rgb(150, 152, 158))
+                };
+                out.push(Line::from(Span::styled(text.clone(), style)));
+            }
+        }
+    }
+    f.render_widget(Paragraph::new(out), area);
+}
+
 fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
     let block = pane(
         format!(
@@ -617,7 +804,8 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
 
     // 宽够就把封面画左边（半块字符真封面），歌词挪右边
     let mut lyric_area = inner;
-    if let Some((mid, cover_lines, _)) = &app.cover {
+    if let Some(cov) = &app.cover {
+        let cover_lines = &cov.lines;
         let want_w: u16 = 44;
         if inner.width >= 84 && inner.height >= 12 && !cover_lines.is_empty() {
             let parts = Layout::default()
@@ -652,7 +840,6 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
                 .collect();
             f.render_widget(Paragraph::new(cropped), parts[0]);
             lyric_area = parts[1];
-            let _ = mid;
         }
     }
 

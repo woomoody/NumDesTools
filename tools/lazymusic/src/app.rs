@@ -21,6 +21,8 @@ pub enum View {
     Queue,
     /// 全屏歌词
     Lyrics,
+    /// 播放模式：转着的黑胶 + 歌词 + 歌曲信息
+    Playback,
 }
 
 /// 节点类型：folder 还能点进去，songs 直接是歌（对齐 QQ 库的层级）
@@ -116,12 +118,13 @@ impl Level {
     }
 }
 
-/// 封面数据：歌 mid + 渲染好的半块字符行 + 主色
-pub type CoverData = (
-    String,
-    Vec<ratatui::text::Line<'static>>,
-    Option<(u8, u8, u8)>,
-);
+/// 封面数据：歌 mid + 渲染好的半块字符行 + 主色 + 降采样图片
+pub struct CoverData {
+    pub mid: String,
+    pub lines: Vec<ratatui::text::Line<'static>>,
+    pub accent: Option<(u8, u8, u8)>,
+    pub img: Option<image::RgbImage>,
+}
 
 pub struct App {
     /// 菜单层级栈（根在最前；二级界面就是往里 push）
@@ -191,8 +194,12 @@ pub struct App {
     pub last_rms: f32,
     /// 是否用封面主色当主题色（i 切换）
     pub cover_theme: bool,
-    /// 当前封面：歌 mid + 渲染好的行 + 主色
+    /// 当前封面：歌 mid + 渲染好的行 + 主色 + 图片
     pub cover: Option<CoverData>,
+    /// 唱片当前转角（弧度）；暂停时停止累加
+    pub disc_angle: f64,
+    /// 歌词滚动的当前位置（浮点，做平滑滚动）
+    pub lyric_scroll: f32,
 }
 
 impl Default for App {
@@ -237,7 +244,7 @@ impl App {
         if !self.cover_theme {
             return None;
         }
-        self.cover.as_ref().and_then(|(_, _, c)| *c)
+        self.cover.as_ref().and_then(|c| c.accent)
     }
 
     pub fn new() -> App {
@@ -305,6 +312,8 @@ impl App {
             last_rms: 0.0,
             cover_theme: false,
             cover: None,
+            disc_angle: 0.0,
+            lyric_scroll: 0.0,
         }
     }
 
