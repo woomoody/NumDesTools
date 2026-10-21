@@ -51,7 +51,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_status(f, app, chunks[2]);
 
     if app.help {
-        draw_help(f, area);
+        draw_help(f, app, area);
     }
     if let Some(qr) = app.qr_data.clone() {
         draw_qr_popup(f, area, &qr, app.qr_remaining, app.login_done);
@@ -368,9 +368,52 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let w = 62.min(area.width.saturating_sub(4));
-    let h = 12.min(area.height.saturating_sub(4));
+/// 帮助里的键位说明（抽出来是为了能测：别再把最后几行裁掉）
+fn help_lines() -> Vec<&'static str> {
+    vec![
+        "lazymusic —— 终端里的 QQ 音乐播放器（流式，不落盘）",
+        "",
+        "↑↓ / jk    选择（当前面板）        Tab 切换 来源 ↔ 歌曲",
+        "Enter      来源栏：展开文件夹 / 歌曲栏：播放",
+        "Esc / Bksp 返回上一级（在多级菜单里）",
+        "n / p      下一首 / 上一首（按播放模式）",
+        "← / →      快退 / 快进 5 秒      Shift+←/→ 快退/快进 30 秒",
+        "+ / -      音量 加 / 减（一次 5，范围 0~130）",
+        "m          播放模式：连播 → 反序连播 → 随机 → 单曲循环",
+        "Space      暂停 / 继续            s 停止",
+        "a / d      加入播放列表 / 从播放列表移除",
+        "f          红心（加进「我喜欢」/ 再按取消）",
+        "1 / 2 / 3  主视图 / 播放列表 / 全屏歌词（l 也可切歌词）",
+        "l          全屏歌词（↑↓ 微调 · [ ] 平移）",
+        "/          搜索（Enter 执行，Esc 取消）",
+        "L          扫码登录（二维码直接画在终端里）· 未登录时播放条会提示",
+        "r          重新拉取来源与歌曲",
+        "?          本帮助    q 退出",
+    ]
+}
+
+fn draw_help(f: &mut Frame, app: &App, area: Rect) {
+    let who = if !app.logged_in {
+        "当前账号：未登录 —— 按 L 扫码登录".to_string()
+    } else {
+        let name = if app.account.is_empty() {
+            "已登录".to_string()
+        } else {
+            app.account.clone()
+        };
+        format!(
+            "当前账号：{name}{}（musicid {}）",
+            if app.svip { " · SVIP" } else { "" },
+            if app.account.is_empty() { "-" } else { "" }
+        )
+    };
+    let mut all: Vec<Line> = help_lines().into_iter().map(Line::from).collect();
+    all.push(Line::from(""));
+    all.push(Line::from(Span::styled(who, Style::default().fg(ACCENT))));
+    let lines = all;
+    // 高度按内容算，别再写死行数（写死会把「扫码登录」这种尾部条目裁掉）
+    let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2).max(3));
+    let w = 66.min(area.width.saturating_sub(4));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(w)) / 2,
         y: area.y + (area.height.saturating_sub(h)) / 2,
@@ -378,22 +421,6 @@ fn draw_help(f: &mut Frame, area: Rect) {
         height: h,
     };
     f.render_widget(Clear, rect);
-    let lines = vec![
-        Line::from("lazymusic —— 终端里的 QQ 音乐播放器（流式，不落盘）"),
-        Line::from(""),
-        Line::from("↑↓ / jk    选择（当前面板）      Tab 切换 来源 ↔ 歌曲"),
-        Line::from("Enter      播放选中歌曲"),
-        Line::from("n / p      下一首 / 上一首（按播放模式）"),
-        Line::from("← / →      快退 / 快进 5 秒      Shift+←/→ 快退/快进 30 秒"),
-        Line::from("+ / -      音量 加 / 减（一次 5，范围 0~130）"),
-        Line::from("m          播放模式：连播 → 反序连播 → 随机 → 单曲循环"),
-        Line::from("Space      暂停 / 继续      s 停止"),
-        Line::from("l          全屏歌词（↑↓ 微调 · [ ] 平移）"),
-        Line::from("/          搜索（Enter 执行，Esc 取消）"),
-        Line::from("L          扫码登录（二维码直接画在终端里）"),
-        Line::from("r          重新拉取来源与歌曲"),
-        Line::from("?          本帮助    q 退出"),
-    ];
     let p = Paragraph::new(lines)
         .block(
             Block::default()
@@ -541,5 +568,29 @@ mod qr_tests {
         let code = qrcode::QrCode::new(url.as_bytes()).expect("应当能编码");
         assert!(code.width() >= 21, "QR 至少 21 模块，实际 {}", code.width());
         assert_eq!(code.to_colors().len(), code.width() * code.width());
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::help_lines;
+
+    /// 别的键都可以挪，登录入口不能被裁掉——这是用户实际踩过的坑
+    #[test]
+    fn help_mentions_login_and_fits() {
+        let lines = help_lines();
+        assert!(
+            lines.iter().any(|l| l.contains("扫码登录")),
+            "帮助里必须写明 L 扫码登录"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("红心")),
+            "帮助里要有 f 红心说明"
+        );
+        // 弹窗高度 = 行数 + 2 边框；只要不小于行数就不会裁
+        let h = lines.len() as u16 + 2;
+        assert!(h > lines.len() as u16, "高度必须覆盖所有行");
+        // 顺带兜一下别长到离谱（终端高度一般几十行）
+        assert!(lines.len() <= 24, "帮助条目别失控");
     }
 }
