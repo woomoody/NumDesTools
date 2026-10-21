@@ -424,12 +424,12 @@ impl App {
         };
     }
 
-    /// 播放中的"还在动"提示（lazygit 那种点点）：每 300ms 多一个点，1→2→3 循环
+    /// 播放中的"还在动"提示：点从小到大 → · → • → ● （每 300ms 一档，循环）
     pub fn dots(elapsed_ms: u64) -> &'static str {
         match (elapsed_ms / 300) % 3 {
             0 => "·",
-            1 => "··",
-            _ => "···",
+            1 => "•",
+            _ => "●",
         }
     }
 
@@ -662,14 +662,14 @@ mod tests {
     }
 
     #[test]
-    fn dots_cycle_one_to_three() {
+    fn dots_grow_small_to_large() {
         assert_eq!(App::dots(0), "·");
         assert_eq!(App::dots(299), "·");
-        assert_eq!(App::dots(300), "··");
-        assert_eq!(App::dots(599), "··");
-        assert_eq!(App::dots(600), "···");
-        assert_eq!(App::dots(899), "···");
-        assert_eq!(App::dots(900), "·", "第三个点之后回到一个点");
+        assert_eq!(App::dots(300), "•");
+        assert_eq!(App::dots(599), "•");
+        assert_eq!(App::dots(600), "●");
+        assert_eq!(App::dots(899), "●");
+        assert_eq!(App::dots(900), "·", "最大的点之后回到最小的点");
     }
 
     #[test]
