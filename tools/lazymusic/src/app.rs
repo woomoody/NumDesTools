@@ -166,6 +166,8 @@ pub struct App {
     pub like_intent: Option<(String, bool)>,
     /// 动画时间原点（播放中的点点动画按它算相位，保证每次重绘是连续的）
     pub anim_start: Instant,
+    /// 频谱柱值（0.0~1.0，由 WASAPI 环回 + FFT 每帧更新）
+    pub viz: Vec<f32>,
 }
 
 impl Default for App {
@@ -230,6 +232,7 @@ impl App {
             liked: HashSet::new(),
             like_intent: None,
             anim_start: Instant::now(),
+            viz: Vec::new(),
         }
     }
 

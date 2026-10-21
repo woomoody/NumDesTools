@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::mpsc;
 mod state;
+mod visualizer;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -69,6 +70,8 @@ struct Ctl {
     last_load: Option<Instant>,
     /// 收藏后过几秒再核对一次红心集合（服务端有延迟）
     recheck_liked_at: Option<Instant>,
+    /// 频谱（WASAPI 环回）；不可用时为 None，不影响播放
+    viz: Option<visualizer::Visualizer>,
 }
 
 /// 后台加载的结果
@@ -87,11 +90,16 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut quality = "auto".to_string();
     let mut dump = false;
+    let mut viz_test = false;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dump" => {
                 dump = true;
+                continue;
+            }
+            "--viz-test" => {
+                viz_test = true;
                 continue;
             }
             _ if a.starts_with("--node=") => {
@@ -134,6 +142,32 @@ fn main() {
             "音质取值不对: {quality:?}\n可选: auto（默认，SQ 优先）| sq（只要无损）| hq（320）| std（128）\n写法: -q sq  或  --quality=sq"
         );
         std::process::exit(2);
+    }
+    if viz_test {
+        // 无头验证频谱：环回能开就有输出（静音时全是 0.0），开不了会报错
+        match visualizer::Visualizer::start() {
+            Ok(v) => {
+                println!("频谱已启动（WASAPI 环回）。静音时值为 0.0 属正常；放点声音应有起伏。");
+                for i in 0..8 {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let b = v.snapshot();
+                    let peak = b.iter().cloned().fold(0.0f32, f32::max);
+                    let avg: f32 = b.iter().sum::<f32>() / b.len().max(1) as f32;
+                    println!(
+                        "  第{}帧: {} 段 | 峰值 {:.3} | 均值 {:.3}",
+                        i + 1,
+                        b.len(),
+                        peak,
+                        avg
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("频谱启动失败: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if dump {
         // 无头验收：不起 TUI、不接管终端，结果直接打 stdout
@@ -242,6 +276,7 @@ fn run(quality: String) -> Result<(), String> {
         last_pos: 0.0,
         last_load: None,
         recheck_liked_at: None,
+        viz: visualizer::Visualizer::start().ok(),
     };
 
     // 终端接管（异常退出也要还原）
@@ -293,7 +328,7 @@ fn event_loop(
             .draw(|f| ui::draw(f, &mut app))
             .map_err(|e| e.to_string())?;
 
-        if event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
+        if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())? {
             if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
                 if k.kind == KeyEventKind::Press {
                     handle_key(ctl, &mut app, k.code, k.modifiers);
@@ -307,6 +342,11 @@ fn event_loop(
                 Ok(t) => app.lyric = t,
                 Err(e) => app.status = format!("歌词拉取失败: {e}"),
             }
+        }
+
+        // 频谱：取一帧最新柱值
+        if let Some(v) = ctl.viz.as_ref() {
+            app.viz = v.snapshot();
         }
 
         // 收后台加载结果（非阻塞，界面不会因为取数据卡住）

@@ -56,7 +56,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(5), // 边框 + 标题/进度/歌词三行
+            Constraint::Length(6), // 边框 + 标题/进度/频谱/歌词
             Constraint::Length(1),
         ])
         .split(area);
@@ -301,6 +301,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(inner);
 
@@ -355,7 +356,13 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
     ]);
     f.render_widget(Paragraph::new(bar), rows[1]);
 
-    // 第三行：当前歌词
+    // 第三行：频谱柱（只在播放时有值，静音自然全空）
+    f.render_widget(
+        Paragraph::new(viz_line(app, rows[2].width as usize)),
+        rows[2],
+    );
+
+    // 第四行：当前歌词
     let lyric = app.current_lyric().unwrap_or_default();
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -366,8 +373,39 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
             },
             Style::default().fg(LYR),
         ))),
-        rows[2],
+        rows[3],
     );
+}
+
+/// 把频谱柱值画成一行块字符（低→高用 ▁▂▃▄▅▆▇█）
+fn viz_line(app: &App, width: usize) -> Line<'static> {
+    const LV: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let bands = &app.viz;
+    if bands.is_empty() || width == 0 {
+        return Line::from(Span::styled(
+            "（频谱不可用）",
+            Style::default().fg(Color::Rgb(70, 78, 82)),
+        ));
+    }
+    let per = (width / bands.len()).max(1);
+    let mut spans = Vec::with_capacity(bands.len() * 2);
+    for (i, v) in bands.iter().enumerate() {
+        let lvl = ((*v).clamp(0.0, 1.0) * 7.0).round() as usize;
+        let ch = LV[lvl];
+        // 越高的柱子越亮，低柱偏暗，形成层次
+        let color = match lvl {
+            0..=2 => Color::Rgb(60, 96, 82),
+            3..=4 => ACCENT_SOFT,
+            5..=6 => ACCENT,
+            _ => Color::Rgb(190, 245, 215),
+        };
+        let cell: String = std::iter::repeat_n(ch, per).collect();
+        spans.push(Span::styled(cell, Style::default().fg(color)));
+        if i + 1 == bands.len() && width > per * bands.len() {
+            spans.push(Span::raw(" ".repeat(width - per * bands.len())));
+        }
+    }
+    Line::from(spans)
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
