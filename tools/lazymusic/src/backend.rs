@@ -289,6 +289,16 @@ pub fn pct(s: &str) -> String {
     out
 }
 
+/// 猜你喜欢：取下一批（后端保证会话内不重复）。seen = 客户端已持有的 mid 列表
+pub fn fetch_next_guess(port: u16, seen: &str, n: usize) -> Result<Vec<Song>, String> {
+    let v = fetch_json(port, &format!("/next/guess?seen={seen}&n={n}"))?;
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(err.to_string());
+    }
+    let arr = v.get("songs").cloned().ok_or("后端没返回歌曲列表")?;
+    serde_json::from_value(arr).map_err(|e| format!("歌曲解析失败: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

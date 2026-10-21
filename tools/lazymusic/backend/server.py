@@ -215,6 +215,45 @@ async def api_tree() -> list[dict]:
 _LIKE_DIRID = 201  # 「我喜欢」在自建歌单里会重复出现，单独作为固定项
 
 
+# 猜你喜欢是"电台"：每次调用服务器给 5 首全新的（实测连调 4 次 20 首零重复）。
+# 这里做成本地批次 + 已播集合，对上层"一次一首"，跟 QQ 的沉浸刷歌一致。
+_GUESS: dict = {"batch": [], "seen": set()}
+
+
+async def api_next_guess(seen: str = "", n: int = 5) -> dict:
+    """猜你喜欢：一次给一批（默认 5 首），本会话内不重复。
+
+    服务器每次调用给 5 首全新的（实测连调 4 次 20 首零重复），这里攒成批次发，
+    上层"播完这批再取下一批"即可，跟 QQ 一样不会循环。
+    """
+    cred = load_cred()
+    if not cred:
+        raise RuntimeError("未登录")
+    seen_set = set(_GUESS["seen"]) | {m for m in (seen or "").split(",") if m}
+    out: list = []
+    async with client(cred) as c:
+        for _ in range(8):  # 最多补 8 批，够凑满
+            picked = {getattr(s, "mid", "") for s in out}
+            _GUESS["batch"] = [
+                s
+                for s in _GUESS["batch"]
+                if getattr(s, "mid", "") and getattr(s, "mid", "") not in seen_set
+                and getattr(s, "mid", "") not in picked
+            ]
+            while _GUESS["batch"] and len(out) < n:
+                song = _GUESS["batch"].pop(0)
+                _GUESS["seen"].add(getattr(song, "mid", ""))
+                out.append(song)
+            if len(out) >= n:
+                break
+            await asyncio.sleep(COOLDOWN)
+            r = await c.recommend.get_guess_recommend(credential=cred)
+            _GUESS["batch"] = list(getattr(r, "songs", None) or [])
+    if not out:
+        raise RuntimeError("猜你喜欢暂时取不到新歌")
+    return {"songs": [_song_dict(s) for s in out], "left": len(_GUESS["batch"])}
+
+
 _DAILY_CACHE: dict[str, object] = {}  # {"id": 歌单id, "day": 日期}
 
 
@@ -522,6 +561,9 @@ ROUTES = {
     "/state": lambda q: api_state(),
     "/tree": lambda q: api_tree(),
     "/children": lambda q: api_children(q["node"][0]),
+    "/next/guess": lambda q: api_next_guess(
+        q.get("seen", [""])[0], int(q.get("n", ["5"])[0])
+    ),
     "/search": lambda q: api_search(q["q"][0], int(q.get("limit", ["30"])[0])),
     "/play": lambda q: api_play(q["mid"][0], q.get("quality", ["auto"])[0]),
     "/lyric": lambda q: api_lyric(q["mid"][0]),

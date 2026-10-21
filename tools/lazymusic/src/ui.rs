@@ -5,14 +5,35 @@ use crate::backend::fmt_time;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Gauge, List, ListItem, Paragraph, Row, Table, Wrap,
-};
+use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
+// 配色：主色薄荷绿、次要灰、选中是低饱和深青底（比黑底亮字耐看，也不刺眼）
 const ACCENT: Color = Color::Rgb(120, 200, 160);
-const DIM: Color = Color::Rgb(130, 130, 140);
-const LYR: Color = Color::Rgb(200, 200, 120);
+const ACCENT_SOFT: Color = Color::Rgb(88, 150, 122);
+const DIM: Color = Color::Rgb(126, 132, 140);
+const LYR: Color = Color::Rgb(198, 198, 132);
+const SEL_BG: Color = Color::Rgb(34, 52, 48);
+
+use ratatui::widgets::block::BorderType;
+
+/// 统一外观：圆角边框 + 只有聚焦面板亮边
+fn pane(title: impl Into<String>, focused: bool) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(title.into())
+        .title_style(Style::default().fg(if focused { ACCENT } else { DIM }))
+        .border_style(Style::default().fg(if focused { ACCENT } else { DIM }))
+}
+
+/// 选中行：低饱和底色 + 主色字（替代黑底荧光块）
+fn sel_style() -> Style {
+    Style::default()
+        .fg(ACCENT)
+        .bg(SEL_BG)
+        .add_modifier(Modifier::BOLD)
+}
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
@@ -35,14 +56,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(4),
+            Constraint::Length(5), // 边框 + 标题/进度/歌词三行
             Constraint::Length(1),
         ])
         .split(area);
 
+    // 左栏随终端宽一点（18~30 列），窄屏也不会把歌单名截得太狠
+    let left_w = ((area.width as f32 * 0.22) as u16).clamp(18, 30);
     let body = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(20), Constraint::Min(20)])
+        .constraints([Constraint::Length(left_w), Constraint::Min(20)])
         .split(chunks[0]);
 
     draw_sources(f, app, body[0]);
@@ -240,24 +263,14 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title)
-                .border_style(Style::default().fg(if focused { ACCENT } else { DIM })),
-        )
-        .row_highlight_style(
-            Style::default()
-                .fg(Color::Black)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )
+        .block(pane(title, focused))
+        .row_highlight_style(sel_style())
         .highlight_symbol("▶ ");
     f.render_stateful_widget(table, area, &mut app.song_state);
 }
 
 fn draw_player(f: &mut Frame, app: &App, area: Rect) {
-    // 标题上常显账号状态（谁登着、是不是会员）——用户明确要看得见
+    // 边框标题常显状态与账号（谁登着、是不是会员、播没在播）
     let who = if !app.logged_in {
         "未登录 · 按 L 扫码".to_string()
     } else {
@@ -272,17 +285,15 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
             name
         }
     };
-    // 播放中带动画（暂停/未播放时不闪）
-    let mode: String = match (&app.now, app.paused) {
+    let playing = app.now.is_some() && !app.paused;
+    let state = match (&app.now, app.paused) {
         (Some(_), true) => "已暂停".to_string(),
         (Some(_), false) => format!("播放中{}", app.dots_now()),
         (None, _) => "播放".to_string(),
     };
-    let outer = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {mode} · {who} "));
-    let inner = outer.inner(area);
-    f.render_widget(outer, area);
+    let block = pane(format!(" {state} · {who} "), playing);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -293,42 +304,68 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
         ])
         .split(inner);
 
-    let (title, sub) = match &app.now {
-        Some(s) => (
-            format!("{} — {}", s.name, s.singer),
-            format!(
-                "{} {} [{}]  🔊{}  {}/{}",
-                if app.paused { "⏸" } else { "▶" },
-                if app.quality.is_empty() {
-                    "".to_string()
-                } else {
-                    format!("[{}]", app.quality)
-                },
-                app.mode.label(),
-                app.volume,
-                fmt_time(app.pos),
-                fmt_time(app.dur)
-            ),
-        ),
-        None => ("（未播放：在歌曲上按 Enter）".to_string(), String::new()),
+    // 第一行：♪ 歌名 — 歌手   [档位] 模式 🔊音量
+    let line1 = match &app.now {
+        Some(s) => {
+            let q = if app.quality.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", app.quality)
+            };
+            Line::from(vec![
+                Span::styled("♪ ", Style::default().fg(ACCENT_SOFT)),
+                Span::styled(
+                    s.name.clone(),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {}", s.singer), Style::default().fg(DIM)),
+                Span::styled(
+                    format!("{q}  {}  🔊{}", app.mode.label(), app.volume),
+                    Style::default().fg(DIM),
+                ),
+            ])
+        }
+        None => Line::from(Span::styled(
+            "在歌曲上按 Enter 开始播放",
+            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+        )),
     };
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(title, Style::default().fg(ACCENT)),
-            Span::styled(format!("   {sub}"), Style::default().fg(DIM)),
-        ])),
-        rows[0],
-    );
-    f.render_widget(
-        Gauge::default()
-            .ratio(app.progress())
-            .label("")
-            .gauge_style(Style::default().fg(ACCENT)),
-        rows[1],
-    );
+    f.render_widget(Paragraph::new(line1), rows[0]);
+
+    // 第二行：时间 + 细进度条 + 时间（全 ASCII，宽度可控）
+    let (el, total) = (fmt_time(app.pos), fmt_time(app.dur));
+    let bar_w = (rows[1].width as usize)
+        .saturating_sub(el.len() + total.len() + 2)
+        .max(6);
+    let ratio = app.progress().clamp(0.0, 1.0);
+    let filled = ((ratio * bar_w as f64) as usize).min(bar_w.saturating_sub(1));
+    let played: String = "━".repeat(filled);
+    let rest: String = "─".repeat(bar_w.saturating_sub(filled + 1));
+    let bar = Line::from(vec![
+        Span::styled(el, Style::default().fg(DIM)),
+        Span::raw(" "),
+        Span::styled(played, Style::default().fg(ACCENT)),
+        Span::styled(
+            "●",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(rest, Style::default().fg(Color::Rgb(70, 78, 82))),
+        Span::raw(" "),
+        Span::styled(total, Style::default().fg(DIM)),
+    ]);
+    f.render_widget(Paragraph::new(bar), rows[1]);
+
+    // 第三行：当前歌词
     let lyric = app.current_lyric().unwrap_or_default();
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(lyric, Style::default().fg(LYR)))),
+        Paragraph::new(Line::from(Span::styled(
+            if lyric.is_empty() {
+                " ".to_string()
+            } else {
+                lyric
+            },
+            Style::default().fg(LYR),
+        ))),
         rows[2],
     );
 }
@@ -349,17 +386,17 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             .to_string()
     } else {
         let back = if app.levels.len() > 1 {
-            " · Esc/Backspace 返回上级"
+            " · Esc 返回"
         } else {
             ""
         };
         let entry = if app.focus == Focus::Sources {
-            "↑↓+Enter 展开"
+            "Enter 展开"
         } else {
             "Enter 播放"
         };
         format!(
-            "{}   │ {entry} · Tab 切面板{back} · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 红心 · 1/2/3 视图 · / 搜索 · ? 帮助",
+            "{}  │  ↑↓ 选择 · {entry} · Tab 面板{back} · n/p 切歌 · ←→ 快进退 · Space 暂停 · +/- 音量 · m {} · f 红心 · / 搜索 · ? 帮助",
             status_live,
             app.mode.label()
         )
@@ -442,16 +479,16 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 
 /// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
 fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(
+    let block = pane(
+        format!(
             " 歌词 · {} ",
             app.now
                 .as_ref()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| "未播放".into())
-        ))
-        .border_style(Style::default().fg(ACCENT));
+        ),
+        true,
+    );
     let inner = block.inner(area);
     f.render_widget(block, area);
 

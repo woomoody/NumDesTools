@@ -77,6 +77,8 @@ enum LoadMsg {
     Songs(String, String, Result<Vec<crate::backend::Song>, String>),
     /// 已加红心的歌（mid 列表）
     Liked(Vec<String>),
+    /// 猜你喜欢送来的一批（first=true 表示这是刚进这个来源的第一批）
+    Guess(Vec<crate::backend::Song>, bool),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -337,6 +339,36 @@ fn event_loop(
                             }
                         }
                     }
+                }
+                LoadMsg::Guess(batch, first) => {
+                    if ctl.loading.as_deref() == Some("songs:guess") {
+                        ctl.loading = None;
+                    }
+                    let Some(first_song) = batch.first().cloned() else {
+                        continue;
+                    };
+                    if first {
+                        app.loaded_source_id = "songs:guess".to_string();
+                        app.loaded_source_name = "猜你喜欢".to_string();
+                        app.queue = batch.clone();
+                        app.queue_pos = 0;
+                        app.set_songs(batch);
+                        app.status =
+                            format!("猜你喜欢：这批 {} 首，播完自动接下一批", app.songs.len());
+                    } else {
+                        let base = app.songs.len();
+                        app.queue_pos = app.queue.len();
+                        app.songs.extend(batch.clone());
+                        app.queue.extend(batch);
+                        app.sync_queue_cursor();
+                        app.song_state.select(Some(base));
+                        app.status = format!(
+                            "猜你喜欢：新一批 {} 首（共 {} 首）",
+                            app.songs.len() - base,
+                            app.songs.len()
+                        );
+                    }
+                    play_song(ctl, &mut app, first_song);
                 }
                 LoadMsg::Liked(mids) => {
                     app.liked = mids.into_iter().collect();
@@ -677,6 +709,14 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         return; // 文件夹节点没有歌，内容在下一层
     }
     let id = app.cur_source_id();
+    // 猜你喜欢是电台流：一次一首、听完再取，不用固定列表
+    if id == "songs:guess" {
+        if focus_songs {
+            app.focus = Focus::Songs;
+        }
+        request_guess(ctl, app, true);
+        return;
+    }
     let ttl = if id == "songs:daily" {
         Duration::from_secs(60) // 每日30首每天变，别缓存太久
     } else {
@@ -711,6 +751,45 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         let res = backend::fetch_songs(port, &path);
         let _ = tx.send(LoadMsg::Songs(id, node_name, res));
     });
+}
+
+/// 取下一首猜你喜欢（后台）。first=true 时整列表就这一首，跟 QQ 一致：一上来只给一首。
+fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
+    if first {
+        app.status = "猜你喜欢：取歌中…".into();
+    } else {
+        app.status = "猜你喜欢：这一批听完了，再取 5 首…".into();
+    }
+    let seen = guess_seen(app);
+    let tx = ctl.load_tx.clone();
+    let port = ctl.be.port();
+    if first {
+        ctl.loading = Some("songs:guess".to_string());
+    }
+    std::thread::spawn(move || match backend::fetch_next_guess(port, &seen, 5) {
+        Ok(batch) if !batch.is_empty() => {
+            let _ = tx.send(LoadMsg::Guess(batch, first));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let _ = tx.send(LoadMsg::Songs(
+                "__guess_err__".into(),
+                String::new(),
+                Err(e),
+            ));
+        }
+    });
+}
+
+/// 客户端已持有的猜你喜欢 mid（交给后端去重）
+fn guess_seen(app: &App) -> String {
+    let mut v: Vec<String> = app.songs.iter().map(|s| s.mid.clone()).collect();
+    for q in &app.queue {
+        if !v.contains(&q.mid) {
+            v.push(q.mid.clone());
+        }
+    }
+    v.join(",")
 }
 
 /// 拉「我喜欢」的 mid 集合（后台；用来显示 ♥ 和判断加/取消）
@@ -864,6 +943,15 @@ fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
 
 /// 下一首 / 上一首（按播放模式）
 fn next_track(ctl: &mut Ctl, app: &mut App, forward: bool) {
+    // 猜你喜欢是流：这批听完了就取下一批（不回头重复），批内正常前进
+    if forward && app.cur_source_id() == "songs:guess" {
+        let last = app.songs.len().saturating_sub(1);
+        let at_end = app.song_index() >= last && app.queue_pos + 1 >= app.queue.len();
+        if at_end {
+            request_guess(ctl, app, false);
+            return;
+        }
+    }
     // 有队列就以队列为准（播放模式的推进作用在队列上）
     let (list, cur) = {
         let (l, c) = app.playing_list();
