@@ -412,6 +412,16 @@ impl App {
         };
     }
 
+    /// 兜底的"播完了"判断：位置不再前进、且已经贴到结尾。
+    /// 有些编码/网络流下 eof-reached 不可靠，靠这个也能续播。
+    pub fn track_ended(&self, prev_pos: f64) -> bool {
+        if self.paused || self.dur <= 0.0 || self.pos <= 0.0 {
+            return false;
+        }
+        let stuck = (self.pos - prev_pos).abs() < 0.01;
+        stuck && self.pos >= self.dur - 1.5
+    }
+
     /// 进度比例 0.0~1.0
     pub fn progress(&self) -> f64 {
         if self.dur > 0.0 && self.pos > 0.0 {
@@ -603,6 +613,21 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn track_ended_only_when_stuck_at_tail() {
+        let mut app = App::new();
+        app.paused = false;
+        app.dur = 60.0;
+        app.pos = 59.0;
+        assert!(app.track_ended(59.0), "停在结尾不动 = 播完");
+        assert!(!app.track_ended(58.0), "还在走就不算");
+        app.pos = 10.0;
+        assert!(!app.track_ended(10.0), "位置在中间不动是缓冲，不是播完");
+        app.pos = 59.0;
+        app.paused = true;
+        assert!(!app.track_ended(59.0), "暂停时不算播完");
     }
 
     #[test]

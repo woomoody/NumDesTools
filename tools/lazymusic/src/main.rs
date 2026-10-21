@@ -63,6 +63,8 @@ struct Ctl {
     last_save: Instant,
     /// 登录成功提示的起始时间
     login_done_at: Option<Instant>,
+    /// 上一次采样到的播放位置（兜底判断播完用）
+    last_pos: f64,
 }
 
 /// 后台加载的结果
@@ -229,6 +231,7 @@ fn run(quality: String) -> Result<(), String> {
         resume: None,
         last_save: Instant::now(),
         login_done_at: None,
+        last_pos: 0.0,
     };
 
     // 终端接管（异常退出也要还原）
@@ -388,9 +391,12 @@ fn event_loop(
                     app.paused = paused;
                 }
                 // 播完 → 按播放模式续播（连播/反序/随机/单曲；单曲由 next_index 原地重播）
-                if ctl.mpv.eof_reached() {
+                // 两个信号：mpv 的 eof-reached（keep-open 下可靠）+ 位置停住的兜底
+                let ended = ctl.mpv.eof_reached() || app.track_ended(ctl.last_pos);
+                if ended {
                     next_track(ctl, &mut app, true);
                 }
+                ctl.last_pos = app.pos;
             }
         }
 
@@ -711,6 +717,7 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                     ctl.resume = None; // 只续一次，避免每次都跳
                     app.status = format!("从 {} 续播", backend::fmt_time(pos));
                 } else {
+                    ctl.last_pos = 0.0;
                     app.status = match note {
                         Some(n) => n, // 档位降了要说清楚，但不拦着听
                         None => "播放中".into(),

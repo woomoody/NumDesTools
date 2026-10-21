@@ -49,12 +49,15 @@ impl Mpv {
         // 先试着连现成的管道（上次没退干净的 mpv）
         if let Ok(f) = open_pipe() {
             let reader = BufReader::new(f.try_clone().map_err(|e| e.to_string())?);
-            return Ok(Mpv {
+            let mut re = Mpv {
                 child: None,
                 pipe: Some(f),
                 reader: Some(reader),
                 next_id: 1,
-            });
+            };
+            // 复用的进程可能是旧参数起的，运行时也把 keep-open 设上（保证播完能被看到）
+            let _ = re.set_keep_open();
+            return Ok(re);
         }
 
         let exe = find_mpv()?;
@@ -64,6 +67,9 @@ impl Mpv {
             .args([
                 "--no-video",
                 "--idle=yes",
+                // 关键：没有 keep-open 时，mpv 播完就卸载文件，eof-reached 立刻变回 false，
+                // 每秒轮询必漏 —— 连播会一直不触发。
+                "--keep-open=yes",
                 "--no-terminal",
                 "--msg-level=all=warn",
             ])
@@ -176,6 +182,12 @@ impl Mpv {
 
     pub fn seek(&mut self, secs: f64) -> Result<(), String> {
         self.send(json!({"command": ["seek", secs, "relative"]}))
+            .map(|_| ())
+    }
+
+    /// 运行时打开 keep-open（新起的进程走启动参数，复用的进程走这里）
+    pub fn set_keep_open(&mut self) -> Result<(), String> {
+        self.send(json!({"command": ["set_property", "keep-open", "yes"]}))
             .map(|_| ())
     }
 
