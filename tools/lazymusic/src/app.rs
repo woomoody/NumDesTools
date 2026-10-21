@@ -2,6 +2,7 @@
 
 use crate::backend::Song;
 use ratatui::widgets::{ListState, TableState};
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -158,6 +159,10 @@ pub struct App {
     pub login_done: bool,
     /// 二维码剩余有效秒数（画在弹窗标题上）
     pub qr_remaining: Option<u64>,
+    /// 已加红心的歌（mid），用于显示 ♥ 与判断是"加"还是"取消"
+    pub liked: HashSet<String>,
+    /// 刚发出的红心操作意图 (mid, 期望是否红心)，等核对结果回来看服务端到底认没认
+    pub like_intent: Option<(String, bool)>,
 }
 
 impl Default for App {
@@ -219,6 +224,8 @@ impl App {
             svip: false,
             login_done: false,
             qr_remaining: None,
+            liked: HashSet::new(),
+            like_intent: None,
         }
     }
 
@@ -411,6 +418,20 @@ impl App {
             Focus::Sources => Focus::Songs,
             Focus::Songs => Focus::Sources,
         };
+    }
+
+    /// 这首歌现在是不是已加红心
+    pub fn is_liked(&self, mid: &str) -> bool {
+        self.liked.contains(mid)
+    }
+
+    /// f 键该发什么请求：已红心 → 取消(on=0)；未红心 → 加(on=1)。返回 (on 参数, 操作后是否红心)
+    pub fn like_request(liked_now: bool) -> (&'static str, bool) {
+        if liked_now {
+            ("0", false)
+        } else {
+            ("1", true)
+        }
     }
 
     /// 刚换过歌的 2 秒内不要重复判定播完（mpv 换文件后 eof-reached 可能还是 true，
@@ -620,6 +641,18 @@ mod tests {
         }
         assert_eq!(seen.len(), 4);
         assert_eq!(m.next(), PlayMode::LoopAll, "应回到起点");
+    }
+
+    #[test]
+    fn like_request_toggles_both_ways() {
+        // 未红心 → 发 on=1 并变红心
+        assert_eq!(App::like_request(false), ("1", true));
+        // 已红心 → 发 on=0 并取消
+        assert_eq!(App::like_request(true), ("0", false));
+        let mut app = App::new();
+        assert!(!app.is_liked("m1"));
+        app.liked.insert("m1".into());
+        assert!(app.is_liked("m1"));
     }
 
     #[test]

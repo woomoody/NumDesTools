@@ -401,17 +401,22 @@ async def api_like(song_id: int, song_type: int, on: bool) -> dict:
         if on:
             ok = await c.songlist.like_song(info, credential=cred)
         else:
-            # 取消收藏：del_songs(dirid=201) 是实测有效的那条；unlike_song 作为兜底
+            # 实测：取消红心只有 unlike_song + type=13 真生效（type=1 会返回 True 但什么都不做；
+            # del_songs(dirid=201) 同样返回 True 却不生效）。
             ok = False
-            try:
-                ok = await c.songlist.del_songs(LIKE_DIRID, info, credential=cred)
-            except Exception as e:  # noqa: BLE001
-                log(f"[like] del_songs 失败: {type(e).__name__}: {e}")
-            if not ok:
+            for label, fn in (
+                ("unlike_song(13)", lambda: c.songlist.unlike_song([(song_id, 13)], credential=cred)),
+                ("del_songs(201,13)", lambda: c.songlist.del_songs(LIKE_DIRID, [(song_id, 13)], credential=cred)),
+                ("unlike_song(原类型)", lambda: c.songlist.unlike_song(info, credential=cred)),
+            ):
                 try:
-                    ok = await c.songlist.unlike_song(info, credential=cred)
+                    if await fn():
+                        ok = True
+                        log(f"[like] 取消红心用 {label} 已发出")
+                        break
                 except Exception as e:  # noqa: BLE001
-                    log(f"[like] unlike_song 失败: {type(e).__name__}: {e}")
+                    log(f"[like] {label} 失败: {type(e).__name__}: {e}")
+    # 注意：True 只代表"请求被接受"，服务端有约 2 秒延迟；界面会过几秒再核对一次红心状态
     return {"ok": bool(ok), "liked": on, "song_id": song_id}
 
 

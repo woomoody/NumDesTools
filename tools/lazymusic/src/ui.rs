@@ -120,6 +120,11 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(table, area, &mut app.queue_state);
 }
 
+/// 已加红心的显示标记（集合里查一下）
+fn app_liked(set: &std::collections::HashSet<String>, mid: &str) -> bool {
+    !mid.is_empty() && set.contains(mid)
+}
+
 fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
     // 二级界面：只画栈顶这一层，标题用面包屑（来源 › 我的音乐 › 自建歌单）
     let mut items: Vec<ListItem> = Vec::new();
@@ -189,10 +194,12 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
         .enumerate()
         .map(|(i, s)| {
             let playing = s.mid == playing_mid && !playing_mid.is_empty();
-            let idx = if playing {
-                format!("♪{}", i + 1)
-            } else {
-                format!("{}", i + 1)
+            let liked = app_liked(&app.liked, &s.mid);
+            let idx = match (playing, liked) {
+                (true, true) => format!("♪{}♥", i + 1),
+                (true, false) => format!("♪{}", i + 1),
+                (false, true) => format!("{}♥", i + 1),
+                (false, false) => format!("{}", i + 1),
             };
             let mut cells = vec![
                 Cell::from(idx),
@@ -330,7 +337,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
     } else if app.view == View::Queue {
-        "播放列表：↑↓ 选择 · Enter 播放 · d 移除 · f 收藏 · 2 留在本页 · 1 回主视图 · q 退出"
+        "播放列表：↑↓ 选择 · Enter 播放 · d 移除 · f 红心 · 2 留在本页 · 1 回主视图 · q 退出"
             .to_string()
     } else {
         let back = if app.levels.len() > 1 {
@@ -344,7 +351,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             "Enter 播放"
         };
         format!(
-            "{}   │ {entry} · Tab 切面板{back} · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 收藏 · 1/2/3 视图 · / 搜索 · ? 帮助",
+            "{}   │ {entry} · Tab 切面板{back} · ←→ 快进退 · n/p 切歌 · Space 暂停 · +/- 音量 · m {} · a 加播放列表 · f 红心 · 1/2/3 视图 · / 搜索 · ? 帮助",
             app.status,
             app.mode.label()
         )

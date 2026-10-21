@@ -67,12 +67,16 @@ struct Ctl {
     last_pos: f64,
     /// 上次换歌的时间（宽限期内不重复判定播完）
     last_load: Option<Instant>,
+    /// 收藏后过几秒再核对一次红心集合（服务端有延迟）
+    recheck_liked_at: Option<Instant>,
 }
 
 /// 后台加载的结果
 enum LoadMsg {
     /// 节点 id、节点名、歌曲
     Songs(String, String, Result<Vec<crate::backend::Song>, String>),
+    /// 已加红心的歌（mid 列表）
+    Liked(Vec<String>),
     /// 节点 id、标题、子节点
     Menu(String, String, Result<Vec<app::MenuItem>, String>),
 }
@@ -235,6 +239,7 @@ fn run(quality: String) -> Result<(), String> {
         login_done_at: None,
         last_pos: 0.0,
         last_load: None,
+        recheck_liked_at: None,
     };
 
     // 终端接管（异常退出也要还原）
@@ -273,6 +278,7 @@ fn event_loop(
                 app.status = format!("已登录 {} · 后端:{}", app.account, ctl.be.port());
                 load_root(ctl, &mut app);
                 restore_state(ctl, &mut app);
+                request_liked(ctl);
             } else {
                 app.status = "未登录：按 L 扫码登录".into();
             }
@@ -332,6 +338,20 @@ fn event_loop(
                         }
                     }
                 }
+                LoadMsg::Liked(mids) => {
+                    app.liked = mids.into_iter().collect();
+                    // 刚做过的红心操作，服务端认了吗？没认就如实说，别让界面骗人
+                    if let Some((mid, want)) = app.like_intent.take() {
+                        let got = app.liked.contains(&mid);
+                        if got != want {
+                            app.status = if want {
+                                "服务端没接受这次加红心，可再按一次 f".into()
+                            } else {
+                                "服务端没接受这次取消红心，可再按一次 f".into()
+                            };
+                        }
+                    }
+                }
                 LoadMsg::Menu(node, title, res) => {
                     if ctl.loading.as_deref() == Some(node.as_str()) {
                         ctl.loading = None;
@@ -363,6 +383,14 @@ fn event_loop(
             && ctl.moved_at.elapsed() >= Duration::from_millis(350)
         {
             request_songs(ctl, &mut app, false);
+        }
+
+        // 收藏后 3 秒核对一次红心集合（服务端有约 2 秒延迟）
+        if let Some(t) = ctl.recheck_liked_at {
+            if t.elapsed() >= Duration::from_secs(3) {
+                ctl.recheck_liked_at = None;
+                request_liked(ctl);
+            }
         }
 
         // 登录成功提示 5 秒后自动收起
@@ -685,6 +713,18 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
     });
 }
 
+/// 拉「我喜欢」的 mid 集合（后台；用来显示 ♥ 和判断加/取消）
+fn request_liked(ctl: &mut Ctl) {
+    let tx = ctl.load_tx.clone();
+    let port = ctl.be.port();
+    std::thread::spawn(move || {
+        let mids = backend::fetch_songs(port, "/list/songs:favs?limit=1000")
+            .map(|v| v.into_iter().map(|s| s.mid).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let _ = tx.send(LoadMsg::Liked(mids));
+    });
+}
+
 /// 展开文件夹（同样走后台线程）
 fn request_menu(ctl: &mut Ctl, app: &mut App, node: String, title: String) {
     app.status = format!("展开 {title}…");
@@ -769,26 +809,39 @@ fn toggle_like(ctl: &mut Ctl, app: &mut App) {
         app.status = "没有选中的歌".into();
         return;
     };
-    // 已经是我喜欢的 → 取消；否则收藏（状态栏显示结果）
+    // 已是红心 → 取消；否则加红心（进「我喜欢」）。跟 QQ 一样是切换，不是只能加。
+    let liked_now = app.is_liked(&song.mid);
+    let (on, after) = App::like_request(liked_now);
     match ctl.be.get_json(&format!(
-        "/like?id={}&type={}&on=1",
+        "/like?id={}&type={}&on={on}",
         song.id,
         song.song_type.max(1)
     )) {
         Ok(v) => {
             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-            app.status = if ok {
-                format!("已收藏到「我喜欢」：{}", song.name)
+            if ok {
+                if after {
+                    app.liked.insert(song.mid.clone());
+                } else {
+                    app.liked.remove(&song.mid);
+                }
+                app.status = if after {
+                    format!("已加红心 →「我喜欢」：{}", song.name)
+                } else {
+                    format!("已取消红心：{}", song.name)
+                };
+                app.like_intent = Some((song.mid.clone(), after)); // 稍后与服务端核对
+                ctl.recheck_liked_at = Some(Instant::now());
+                if app.cur_source_id() == "songs:favs" || app.cur_source_id() == "pl:3892963" {
+                    let id = app.cur_source_id();
+                    ctl.cache.remove(&id);
+                    request_songs(ctl, app, false);
+                }
             } else {
-                format!("收藏未成功：{}", song.name)
-            };
-            if app.cur_source_id() == "songs:favs" || app.cur_source_id() == "pl:3892963" {
-                let id = app.cur_source_id();
-                ctl.cache.remove(&id); // 正在看「我喜欢」就清缓存重拉
-                request_songs(ctl, app, false);
+                app.status = format!("红心操作未成功：{}", song.name);
             }
         }
-        Err(e) => app.status = format!("收藏失败: {e}"),
+        Err(e) => app.status = format!("红心操作失败: {e}"),
     }
 }
 
