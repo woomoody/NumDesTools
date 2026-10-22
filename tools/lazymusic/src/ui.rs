@@ -111,6 +111,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // 播放列表视图（2）：QQ 就叫「播放列表」
     if app.view == View::Queue {
+        app.hit.queue = area;
         draw_queue(f, app, area);
         draw_status(f, app, area);
         return;
@@ -140,6 +141,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .constraints([Constraint::Length(left_w), Constraint::Min(20)])
         .split(chunks[0]);
 
+    app.hit.sources = body[0];
+    app.hit.songs = body[1];
+    app.hit.player = chunks[1];
     draw_sources(f, app, body[0]);
     draw_songs(f, app, body[1]);
     draw_player(f, app, chunks[1], viz_h);
@@ -574,7 +578,7 @@ fn help_lines() -> Vec<&'static str> {
         "L          扫码登录（二维码直接画在终端里）· 未登录时播放条会提示",
         "r          重新拉取来源与歌曲",
         "i          配色跟随封面主色 开/关",
-        "?          本帮助    q 退出",
+        "?          本帮助 · 鼠标可点选条目 / 滚轮上下 · q 退出",
         "配置       %LOCALAPPDATA%\\lazymusic\\config.toml（主色/音质/音量/频谱）",
     ]
 }

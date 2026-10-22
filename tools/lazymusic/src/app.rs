@@ -118,6 +118,35 @@ impl Level {
     }
 }
 
+/// 各面板在屏幕上的位置（每帧由 ui 写入，供鼠标命中判断）
+#[derive(Default, Clone, Copy)]
+pub struct HitAreas {
+    pub sources: ratatui::layout::Rect,
+    pub songs: ratatui::layout::Rect,
+    pub queue: ratatui::layout::Rect,
+    pub player: ratatui::layout::Rect,
+}
+
+impl HitAreas {
+    /// 点到了某个区域里的第几行（0 = 第一行内容；边框/表头已扣掉）
+    pub fn row_in(
+        &self,
+        area: ratatui::layout::Rect,
+        x: u16,
+        y: u16,
+        skip_top: u16,
+    ) -> Option<usize> {
+        if x < area.x || x >= area.x + area.width || y < area.y || y >= area.y + area.height {
+            return None;
+        }
+        let top = area.y + skip_top;
+        if y < top {
+            return None;
+        }
+        Some((y - top) as usize)
+    }
+}
+
 /// 封面数据：歌 mid + 渲染好的半块字符行 + 主色 + 降采样图片
 pub struct CoverData {
     pub mid: String,
@@ -196,6 +225,8 @@ pub struct App {
     pub cover_theme: bool,
     /// 当前封面：歌 mid + 渲染好的行 + 主色 + 图片
     pub cover: Option<CoverData>,
+    /// 面板位置（鼠标用）
+    pub hit: HitAreas,
     /// 唱片当前转角（弧度）；暂停时停止累加
     pub disc_angle: f64,
     /// 歌词滚动的当前位置（浮点，做平滑滚动）
@@ -273,7 +304,7 @@ impl App {
             levels,
             songs: Vec::new(),
             song_state,
-            focus: Focus::Songs,
+            focus: Focus::Sources,
             status: "启动中…".into(),
             now: None,
             quality: String::new(),
@@ -312,6 +343,7 @@ impl App {
             last_rms: 0.0,
             cover_theme: false,
             cover: None,
+            hit: HitAreas::default(),
             disc_angle: 0.0,
             lyric_scroll: 0.0,
         }
@@ -1084,6 +1116,29 @@ mod tests {
         });
         assert_eq!(at, 1);
         assert_eq!(app.queue[1].mid, "x", "应插在当前播放之后");
+    }
+
+    #[test]
+    fn row_in_subtracts_borders_and_header() {
+        let h = HitAreas::default();
+        let area = ratatui::layout::Rect {
+            x: 10,
+            y: 5,
+            width: 20,
+            height: 10,
+        };
+        assert_eq!(h.row_in(area, 10, 5, 1), None, "边框行不算内容");
+        assert_eq!(h.row_in(area, 10, 6, 1), Some(0), "列表首行");
+        assert_eq!(h.row_in(area, 10, 7, 2), Some(0), "表头下面第一行");
+        assert_eq!(h.row_in(area, 10, 9, 2), Some(2));
+        assert_eq!(h.row_in(area, 9, 6, 1), None, "区域左侧外");
+        assert_eq!(h.row_in(area, 35, 6, 1), None, "区域右侧外");
+        assert_eq!(h.row_in(area, 10, 15, 1), None, "区域下边界外");
+    }
+
+    #[test]
+    fn default_focus_is_sources() {
+        assert_eq!(App::new().focus, Focus::Sources, "启动时焦点应在来源面板");
     }
 
     #[test]

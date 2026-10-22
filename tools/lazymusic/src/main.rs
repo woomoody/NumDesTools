@@ -6,7 +6,9 @@ mod mpv;
 mod ui;
 
 use app::{App, Focus, View};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -514,12 +516,12 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
     // 终端接管（异常退出也要还原）
     enable_raw_mode().map_err(|e| e.to_string())?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen).map_err(|e| e.to_string())?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
         let mut o = stdout();
-        let _ = execute!(o, LeaveAlternateScreen);
+        let _ = execute!(o, LeaveAlternateScreen, DisableMouseCapture);
         default_hook(info);
     }));
 
@@ -527,7 +529,11 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
     let res = event_loop(&mut terminal, &mut ctl, cfg);
 
     let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+    let _ = execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    );
     let _ = terminal.show_cursor();
     res
 }
@@ -567,7 +573,12 @@ fn event_loop(
             .map_err(|e| e.to_string())?;
 
         if event::poll(Duration::from_millis(33)).map_err(|e| e.to_string())? {
-            if let Event::Key(k) = event::read().map_err(|e| e.to_string())? {
+            let ev = event::read().map_err(|e| e.to_string())?;
+            if let Event::Mouse(m) = ev {
+                handle_mouse(ctl, &mut app, m);
+                continue;
+            }
+            if let Event::Key(k) = ev {
                 if k.kind == KeyEventKind::Press {
                     handle_key(ctl, &mut app, k.code, k.modifiers);
                 }
@@ -1136,6 +1147,99 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
             }
         }
         KeyCode::Backspace | KeyCode::Char('h') if app.levels.len() > 1 => go_back(app),
+        _ => {}
+    }
+}
+
+/// 鼠标：点选面板/条目、滚轮上下移动
+fn handle_mouse(ctl: &mut Ctl, app: &mut App, m: crossterm::event::MouseEvent) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let (x, y) = (m.column, m.row);
+
+    // 滚轮：光标在哪个面板就移动哪个面板的选择
+    if matches!(
+        m.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    ) {
+        let down = matches!(m.kind, MouseEventKind::ScrollDown);
+        if app.view == View::Main {
+            if app.hit.row_in(app.hit.sources, x, y, 1).is_some() {
+                app.focus = Focus::Sources;
+                if down {
+                    app.move_down();
+                } else {
+                    app.move_up();
+                }
+                ctl.moved_at = Instant::now();
+                return;
+            }
+            if app.hit.row_in(app.hit.songs, x, y, 2).is_some() {
+                app.focus = Focus::Songs;
+                if down {
+                    app.move_down();
+                } else {
+                    app.move_up();
+                }
+                return;
+            }
+        } else if app.view == View::Queue && app.hit.row_in(app.hit.queue, x, y, 2).is_some() {
+            let n = app.queue.len();
+            if n > 0 {
+                let i = app.queue_state.selected().unwrap_or(0);
+                let next = if down { (i + 1) % n } else { (i + n - 1) % n };
+                app.queue_state.select(Some(next));
+            }
+        }
+        return;
+    }
+
+    if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return;
+    }
+
+    match app.view {
+        View::Main => {
+            // 点来源：选中该项（分区标题行不可选）
+            if let Some(row) = app.hit.row_in(app.hit.sources, x, y, 1) {
+                app.focus = Focus::Sources;
+                if let Some(lv) = app.levels.last_mut() {
+                    let idx = lv.state.offset() + row;
+                    if lv.rows.get(idx).and_then(|r| *r).is_some() {
+                        lv.state.select(Some(idx));
+                        ctl.moved_at = Instant::now(); // 让右栏跟着刷新
+                    }
+                }
+                return;
+            }
+            // 点歌曲：选中该行（过滤状态下按可见行算）
+            if let Some(row) = app.hit.row_in(app.hit.songs, x, y, 2) {
+                app.focus = Focus::Songs;
+                let n = app.vis_len();
+                if n > 0 {
+                    let vis = (app.song_state.offset() + row).min(n - 1);
+                    app.song_state.select(Some(vis));
+                }
+                return;
+            }
+            // 点播放条：暂停/继续
+            if app.hit.row_in(app.hit.player, x, y, 0).is_some() {
+                let paused = app.paused;
+                if let Err(e) = ctl.mpv.set_pause(!paused) {
+                    app.status = format!("暂停失败: {e}");
+                } else {
+                    app.paused = !paused;
+                }
+            }
+        }
+        View::Queue => {
+            if let Some(row) = app.hit.row_in(app.hit.queue, x, y, 2) {
+                let n = app.queue.len();
+                if n > 0 {
+                    let idx = (app.queue_state.offset() + row).min(n - 1);
+                    app.queue_state.select(Some(idx));
+                }
+            }
+        }
         _ => {}
     }
 }
