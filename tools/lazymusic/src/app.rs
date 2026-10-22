@@ -227,6 +227,8 @@ pub struct App {
     pub cover: Option<CoverData>,
     /// 终端字符格的高/宽比（唱片按它算列数才画得圆）
     pub disc_aspect: f32,
+    /// 正在载入什么（None = 空闲）；界面用它显示转圈
+    pub loading: Option<String>,
     /// 面板位置（鼠标用）
     pub hit: HitAreas,
     /// 唱片当前转角（弧度）；暂停时停止累加
@@ -346,6 +348,7 @@ impl App {
             cover_theme: false,
             cover: None,
             disc_aspect: 2.0,
+            loading: None,
             hit: HitAreas::default(),
             disc_angle: 0.0,
             lyric_scroll: 0.0,
@@ -427,6 +430,13 @@ impl App {
         if let Some(l) = self.level_mut() {
             l.move_cursor(delta);
         }
+    }
+
+    /// 载入动画的一帧（braille 转圈）
+    pub fn spinner(&self) -> char {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let i = (self.anim_start.elapsed().as_millis() / 80) as usize % FRAMES.len();
+        FRAMES[i]
     }
 
     /// 红心操作的目标歌：播放/歌词视图作用于正在播的那首，队列视图作用于选中的队列项

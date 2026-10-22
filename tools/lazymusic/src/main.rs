@@ -706,6 +706,7 @@ fn event_loop(
                     if ctl.loading.as_deref() == Some(node.as_str()) {
                         ctl.loading = None;
                     }
+                    app.loading = None;
                     match res {
                         Ok(songs) => {
                             ctl.cache
@@ -816,11 +817,23 @@ fn event_loop(
                     if ctl.loading.as_deref() == Some(node.as_str()) {
                         ctl.loading = None;
                     }
+                    app.loading = None;
                     match res {
                         Ok(items) => {
                             let n = items.len();
                             if n == 0 {
-                                app.status = format!("{title}：没有内容");
+                                // 空文件夹也要"进去"，不然按 Enter 像没反应
+                                app.push_level(
+                                    title.clone(),
+                                    vec![app::MenuItem {
+                                        id: "__empty__".to_string(),
+                                        name: "（这里还没有内容）".to_string(),
+                                        kind: app::Kind::Songs,
+                                        group: None,
+                                        count: None,
+                                    }],
+                                );
+                                app.status = format!("{title}：空的");
                             } else {
                                 app.status = format!("{title}：{n} 项");
                                 app.push_level(title, items);
@@ -1369,6 +1382,10 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         return; // 文件夹节点没有歌，内容在下一层
     }
     let id = app.cur_source_id();
+    if id == "__empty__" {
+        app.status = "这里还没有内容".to_string();
+        return;
+    }
     // 猜你喜欢是电台流：一次一首、听完再取，不用固定列表
     if id == "songs:guess" {
         if focus_songs {
@@ -1403,6 +1420,7 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         }
     }
     let name = app.cur_source_name();
+    app.loading = Some(name.clone());
     app.status = format!("加载 {name}…");
     app.loaded_source_name = name.clone();
     if focus_songs {
@@ -1476,6 +1494,7 @@ fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
     if !first {
         ctl.guess_play_pending = true;
     }
+    app.loading = Some("猜你喜欢".to_string());
     if first {
         app.status = "猜你喜欢：取歌中…".into();
     } else {
@@ -1528,6 +1547,7 @@ fn request_liked(ctl: &mut Ctl) {
 
 /// 展开文件夹（同样走后台线程）
 fn request_menu(ctl: &mut Ctl, app: &mut App, node: String, title: String) {
+    app.loading = Some(title.clone());
     app.status = format!("展开 {title}…");
     ctl.loading = Some(node.clone());
     let tx = ctl.load_tx.clone();

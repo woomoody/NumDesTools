@@ -334,12 +334,14 @@ async def api_children(node: str) -> dict:
         elif node == "folder:favlists":
             # 收藏类接口要的是加密 uin（encrypt_uin），不是 musicid
             page = await c.user.get_fav_songlist(enc_u, page=1, num=60, credential=cred)
-            for pl in (getattr(page, "songlists", None) or []):
+            # 库的返回字段叫 playlists（不是 songlists）；这个账号目前 total=0，所以是空列表
+            for pl in (getattr(page, "playlists", None) or []):
                 d = pl.model_dump() if hasattr(pl, "model_dump") else {}
                 items.append({
-                    "id": f"pl:{d.get('id')}",
-                    "name": (d.get("title") or "").strip(),
-                    "kind": "songs", "count": d.get("songnum"),
+                    "id": f"pl:{d.get('id') or d.get('dissid')}",
+                    "name": (d.get("title") or d.get("name") or d.get("dissname") or "").strip(),
+                    "kind": "songs",
+                    "count": d.get("songnum") or d.get("song_num"),
                 })
         elif node == "folder:singers":
             page = await c.user.get_follow_singers(enc_u, page=1, num=60, credential=cred)

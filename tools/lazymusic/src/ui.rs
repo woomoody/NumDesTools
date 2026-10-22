@@ -287,6 +287,31 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     let header =
         Row::new(header_cells).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
 
+    // 正在载入且还没有内容：居中转个圈，让人知道在干活
+    if app.songs.is_empty() {
+        if let Some(name) = &app.loading {
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("{}", app.spinner()),
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("正在载入 {name}…"),
+                    Style::default().fg(DIM),
+                )),
+            ];
+            f.render_widget(
+                Paragraph::new(lines)
+                    .alignment(ratatui::layout::Alignment::Center)
+                    .block(pane(format!(" {name} "), false)),
+                area,
+            );
+            return;
+        }
+    }
+
     // 当前选中的是文件夹：右栏没有歌，给一句提示
     if app.cur_kind() == Some(crate::app::Kind::Folder) {
         f.render_widget(
@@ -533,6 +558,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         format!(
             "        {}  │  4/1 切视图 · Esc 返回 · Space 暂停（唱片停转） · f 红心 · ←→ 快进退",
             app.status
+        )
+    } else if let Some(name) = &app.loading {
+        format!(
+            "{}  载入 {}…（数据在后端取，界面不会卡住）",
+            app.spinner(),
+            name
         )
     } else if app.view == View::Lyrics {
         "歌词：↑↓ 微调 · [ ] 平移 · 3/l 切回 · q 退出".to_string()
