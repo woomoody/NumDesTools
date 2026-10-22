@@ -832,6 +832,20 @@ fn event_loop(
             }
         }
 
+        // 光标停在文件夹上：清掉上一个来源的旧列表，并提示怎么进去
+        if app.view == View::Main
+            && app.focus == Focus::Sources
+            && app.cur_kind() == Some(app::Kind::Folder)
+            && !app.loaded_source_id.is_empty()
+        {
+            app.songs.clear();
+            app.filtered.clear();
+            app.filter = None;
+            app.loaded_source_id.clear();
+            app.loaded_source_name.clear();
+            app.status = format!("「{}」是文件夹 · Enter 或点一下展开", app.cur_source_name());
+        }
+
         // 左栏换来源 → 右栏自动加载（防抖 350ms；命中缓存立即出，不抢焦点）
         if app.logged_in
             && app.input.is_none()
@@ -1298,12 +1312,21 @@ fn handle_mouse(ctl: &mut Ctl, app: &mut App, m: crossterm::event::MouseEvent) {
             // 点来源：选中该项（分区标题行不可选）
             if let Some(row) = app.hit.row_in(app.hit.sources, x, y, 1) {
                 app.focus = Focus::Sources;
+                let mut hit_folder = false;
                 if let Some(lv) = app.levels.last_mut() {
                     let idx = lv.state.offset() + row;
                     if lv.rows.get(idx).and_then(|r| *r).is_some() {
                         lv.state.select(Some(idx));
                         ctl.moved_at = Instant::now(); // 让右栏跟着刷新
+                        hit_folder = lv
+                            .cur()
+                            .map(|i| i.kind == app::Kind::Folder)
+                            .unwrap_or(false);
                     }
+                }
+                // 点文件夹就直接展开（内容在下一层，不展开的话右栏永远是空的）
+                if hit_folder {
+                    enter_item(ctl, app);
                 }
                 return;
             }

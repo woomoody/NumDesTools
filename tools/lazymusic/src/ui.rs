@@ -287,6 +287,28 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     let header =
         Row::new(header_cells).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
 
+    // 当前选中的是文件夹：右栏没有歌，给一句提示
+    if app.cur_kind() == Some(crate::app::Kind::Folder) {
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("「{}」是个文件夹", app.cur_source_name()),
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Enter 或鼠标点一下展开（内容在左边下一层）",
+                    Style::default().fg(DIM),
+                )),
+            ])
+            .alignment(ratatui::layout::Alignment::Center)
+            .block(pane(format!(" {} · 文件夹 ", app.cur_source_name()), false)),
+            area,
+        );
+        return;
+    }
+
     // 过滤时只画可见行；行号用真实序号
     let idxs: Vec<usize> = if app.filtered.is_empty() {
         (0..app.songs.len()).collect()
@@ -1104,6 +1126,27 @@ mod tests {
         assert!(first
             .iter()
             .any(|l| l.trim().is_empty() || l.starts_with('│') || l.starts_with(' ')));
+    }
+
+    #[test]
+    fn folder_node_shows_hint_in_songs_pane() {
+        let mut app = App::new();
+        app.logged_in = true;
+        // 光标停在文件夹节点上
+        app.set_level(
+            "来源",
+            vec![crate::app::MenuItem {
+                id: "folder:mylists".into(),
+                name: "自建歌单".into(),
+                kind: crate::app::Kind::Folder,
+                group: None,
+                count: None,
+            }],
+        );
+        let screen = render(&mut app, 110, 28).join("\n");
+        let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("是个文件夹"), "文件夹节点右栏应有提示");
+        assert!(flat.contains("展开"), "提示里要说明怎么展开");
     }
 
     #[test]
