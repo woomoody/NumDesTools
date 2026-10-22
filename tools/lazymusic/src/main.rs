@@ -88,6 +88,8 @@ struct Ctl {
     last_cover_mid: Option<String>,
     /// 上一帧渲染时刻（算频谱插值的 dt）
     last_viz_tick: Instant,
+    /// mpv 是否真的装载过文件（false = 只恢复了界面状态，还没起播）
+    file_loaded: bool,
 }
 
 /// 后台加载的结果
@@ -117,6 +119,7 @@ fn main() {
     let mut disc_test = false;
     let mut disc_test_cover: Option<String> = None;
     let mut disc_png: Option<String> = None;
+    let mut startup_check = false;
     let mut dump_node: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -126,6 +129,10 @@ fn main() {
             }
             "--viz-test" => {
                 viz_test = true;
+                continue;
+            }
+            "--startup-check" => {
+                startup_check = true;
                 continue;
             }
             "--disc-test" => {
@@ -402,7 +409,7 @@ fn main() {
         }
         return;
     }
-    if let Err(e) = run(quality, cfg) {
+    if let Err(e) = run(quality, cfg, startup_check) {
         eprintln!("lazymusic: {e}");
         std::process::exit(1);
     }
@@ -478,7 +485,7 @@ fn run_dump(node: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn run(quality: String, cfg: config::Config) -> Result<(), String> {
+fn run(quality: String, cfg: config::Config, startup_check: bool) -> Result<(), String> {
     let be = backend::Backend::start()?;
     let mpv = mpv::Mpv::spawn()?;
     let (tx, rx) = mpsc::channel();
@@ -511,7 +518,39 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
         guess_play_pending: false,
         last_cover_mid: None,
         last_viz_tick: Instant::now(),
+        file_loaded: false,
     };
+
+    if startup_check {
+        // 无头跑一遍与正常启动完全相同的流程：账号 → 来源树 → 存档恢复
+        let app = bootstrap(&mut ctl, &cfg);
+        let log =
+            std::fs::read_to_string(state::runtime_dir().join("startup.log")).unwrap_or_default();
+        println!("=== startup.log ===");
+        print!("{log}");
+        println!("=== 恢复结果 ===");
+        println!(
+            "now = {:?}",
+            app.now
+                .as_ref()
+                .map(|s| format!("{} - {}", s.name, s.singer))
+        );
+        println!("pos = {:.1} 秒 | paused = {}", app.pos, app.paused);
+        println!(
+            "列表 = {} 首 | 队列 = {} 首 | 队列位置 = {}",
+            app.songs.len(),
+            app.queue.len(),
+            app.queue_pos
+        );
+        println!(
+            "来源路径 = {:?}",
+            app.levels
+                .iter()
+                .filter_map(|l| l.cur().map(|i| i.id.clone()))
+                .collect::<Vec<_>>()
+        );
+        return Ok(());
+    }
 
     // 终端接管（异常退出也要还原）
     enable_raw_mode().map_err(|e| e.to_string())?;
@@ -538,35 +577,80 @@ fn run(quality: String, cfg: config::Config) -> Result<(), String> {
     res
 }
 
-fn event_loop(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-    ctl: &mut Ctl,
-    cfg: config::Config,
-) -> Result<(), String> {
+/// 启动流程：账号 + 来源树 + 存档恢复（终端接管之前跑，无头自检也调它）
+fn bootstrap(ctl: &mut Ctl, cfg: &config::Config) -> App {
     let mut app = App::new();
     app.disc_aspect = cfg.disc_aspect.unwrap_or(2.0);
 
-    // 初始状态 + 首屏数据
+    // 初始音量
     app.volume = cfg
         .volume
         .unwrap_or_else(|| ctl.mpv.get_volume().round() as i64);
     if let Some(v) = cfg.volume {
         let _ = ctl.mpv.set_volume(v as f64);
     }
-    match ctl.be.get_json("/state") {
-        Ok(_) => {
-            refresh_account(ctl, &mut app);
-            if app.logged_in {
-                app.status = format!("已登录 {} · 后端:{}", app.account, ctl.be.port());
-                load_root(ctl, &mut app);
-                restore_state(ctl, &mut app);
-                request_liked(ctl);
-            } else {
-                app.status = "未登录：按 L 扫码登录".into();
+
+    // 启动诊断日志（每次启动覆盖写）：出问题看 startup.log
+    diag_reset();
+
+    // 后端刚起来时 /state 可能还没就绪，重试几次
+    let mut state_ok = false;
+    for attempt in 1..=3 {
+        match ctl.be.get_json("/state") {
+            Ok(_) => {
+                state_ok = true;
+                break;
+            }
+            Err(e) => {
+                diag(&format!("/state 第 {attempt} 次失败: {e}"));
+                std::thread::sleep(std::time::Duration::from_millis(300));
             }
         }
-        Err(e) => app.status = format!("后端异常: {e}"),
     }
+    if state_ok {
+        refresh_account(ctl, &mut app);
+    }
+    diag(&format!(
+        "/state ok={state_ok} logged_in={} account={}",
+        app.logged_in, app.account
+    ));
+
+    // 来源树和本地存档都不依赖登录态：不能因为一次 /state 失败就整块跳过
+    load_root(ctl, &mut app);
+    diag(&format!(
+        "来源树 {} 项",
+        app.level().map(|l| l.items.len()).unwrap_or(0)
+    ));
+    restore_state(ctl, &mut app);
+    diag(&format!(
+        "恢复：now={:?} pos={:.1} 列表={} 队列={} 路径={:?}",
+        app.now.as_ref().map(|s| s.name.clone()),
+        app.pos,
+        app.songs.len(),
+        app.queue.len(),
+        app.levels
+            .iter()
+            .filter_map(|l| l.cur().map(|i| i.id.clone()))
+            .collect::<Vec<_>>()
+    ));
+
+    if app.logged_in {
+        app.status = format!("已登录 {} · 后端:{}", app.account, ctl.be.port());
+        request_liked(ctl);
+    } else if state_ok {
+        app.status = "未登录：按 L 扫码登录".into();
+    } else {
+        app.status = "后端异常：看 startup.log".into();
+    }
+    app
+}
+
+fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    ctl: &mut Ctl,
+    cfg: config::Config,
+) -> Result<(), String> {
+    let mut app = bootstrap(ctl, &cfg);
 
     while !app.quit {
         terminal
@@ -794,8 +878,10 @@ fn event_loop(
                 if let Some(d) = ctl.mpv.get_f64("duration") {
                     app.dur = d;
                 }
-                if let Some(paused) = ctl.mpv.get_bool("pause") {
-                    app.paused = paused;
+                if ctl.file_loaded {
+                    if let Some(paused) = ctl.mpv.get_bool("pause") {
+                        app.paused = paused;
+                    }
                 }
                 // mpv 播放列表自己往前走了 = 预排的那首已经无缝接上
                 if let Some(pos) = ctl.mpv.get_i64("playlist-pos") {
@@ -1128,10 +1214,19 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         KeyCode::Char('+') | KeyCode::Char('=') => volume(ctl, app, 5.0),
         KeyCode::Char('-') | KeyCode::Char('_') => volume(ctl, app, -5.0),
-        KeyCode::Char(' ') => match ctl.mpv.toggle_pause() {
-            Ok(_) => app.status = "暂停/继续".into(),
-            Err(e) => app.status = format!("播放控制失败: {e}"),
-        },
+        KeyCode::Char(' ') => {
+            // 启动时恢复的只是界面状态（mpv 还没装载）：先按上次的位置起播
+            if !ctl.file_loaded {
+                if let Some(song) = app.now.clone() {
+                    play_song(ctl, app, song);
+                    return;
+                }
+            }
+            match ctl.mpv.toggle_pause() {
+                Ok(_) => app.status = "暂停/继续".into(),
+                Err(e) => app.status = format!("播放控制失败: {e}"),
+            }
+        }
         KeyCode::Char('s') => {
             let _ = ctl.mpv.stop();
             app.now = None;
@@ -1445,6 +1540,7 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
                 app.dur = song.duration as f64;
                 app.paused = false;
                 app.now = Some(song.clone());
+                ctl.file_loaded = true;
                 ctl.pending_lyric = Some(song.mid.clone());
                 fetch_cover(ctl, &song);
                 if let Some((_, pos)) = resume {
@@ -1677,6 +1773,24 @@ fn snapshot(app: &App, ctl: &Ctl) -> state::State {
 }
 
 /// 启动时恢复：音量/模式/播放列表/来源路径/断点
+/// 启动诊断日志（每次启动覆盖写）
+fn diag_reset() {
+    let p = state::runtime_dir().join("startup.log");
+    let _ = std::fs::write(&p, "lazymusic 启动诊断\n");
+}
+
+fn diag(msg: &str) {
+    use std::io::Write;
+    let p = state::runtime_dir().join("startup.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 fn restore_state(ctl: &mut Ctl, app: &mut App) {
     let st = state::load();
     if !st.quality.is_empty() {
@@ -1694,19 +1808,49 @@ fn restore_state(ctl: &mut Ctl, app: &mut App) {
         app.sync_queue_cursor();
     }
     if let Some(song) = st.song.clone() {
+        // 把上次那首摆到播放条上（显示为暂停）：不自动出声，按空格才从原位置起播
+        app.now = Some(song.clone());
+        app.pos = st.pos.max(0.0);
+        app.dur = song.duration as f64;
+        app.paused = true;
+        app.lyric.clear();
         if st.pos > 1.0 {
             app.status = format!(
-                "上次听到「{}」{} · 播放这首会从这里继续",
+                "上次听到「{}」{} · 按空格继续",
                 song.name,
                 backend::fmt_time(st.pos)
             );
             ctl.resume = Some((song.mid.clone(), st.pos));
         }
+        // 封面/歌词也补上，播放模式一进去就是完整的
+        ctl.pending_lyric = Some(song.mid.clone());
+        fetch_cover(ctl, &song);
     }
     if !st.node_ids.is_empty() {
         restore_path(ctl, app, &st.node_ids);
-    } else {
-        request_songs(ctl, app, false);
+    }
+
+    // 同步载入当前节点的列表：启动首屏就该是完整的（异步拉会让首屏空白，还会和后续状态竞争）
+    if app.songs.is_empty() && app.cur_kind() == Some(app::Kind::Songs) {
+        if let Some(id) = app.level().and_then(|l| l.cur()).map(|i| i.id.clone()) {
+            let name = app.cur_source_name();
+            let t0 = Instant::now();
+            match backend::fetch_songs(ctl.be.port(), &format!("/list/{id}?limit=50")) {
+                Ok(songs) => {
+                    let n = songs.len();
+                    ctl.cache
+                        .insert(id.clone(), (songs.clone(), Instant::now()));
+                    app.loaded_source_id = id;
+                    app.loaded_source_name = name.clone();
+                    app.set_songs(songs);
+                    diag(&format!(
+                        "同步载入「{name}」：{n} 首（{} ms）",
+                        t0.elapsed().as_millis()
+                    ));
+                }
+                Err(e) => diag(&format!("同步载入「{name}」失败: {e}")),
+            }
+        }
     }
 }
 
@@ -1733,9 +1877,6 @@ fn restore_path(ctl: &mut Ctl, app: &mut App, ids: &[String]) {
                 }
             }
         }
-    }
-    if app.cur_kind() == Some(app::Kind::Songs) {
-        request_songs(ctl, app, false);
     }
 }
 
