@@ -509,7 +509,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         }
     } else if app.view == View::Playback {
         format!(
-            "        {}  │  播放模式 · 4/1 切视图 · Esc 返回 · Space 暂停（暂停唱片就停转）",
+            "        {}  │  4/1 切视图 · Esc 返回 · Space 暂停（唱片停转） · f 红心 · ←→ 快进退",
             app.status
         )
     } else if app.view == View::Lyrics {

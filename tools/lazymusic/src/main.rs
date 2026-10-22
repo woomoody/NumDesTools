@@ -1484,13 +1484,7 @@ fn play_song(ctl: &mut Ctl, app: &mut App, song: crate::backend::Song) {
 
 /// 收藏 / 取消收藏（f）
 fn toggle_like(ctl: &mut Ctl, app: &mut App) {
-    let song = if app.view == View::Queue {
-        app.queue
-            .get(app.queue_state.selected().unwrap_or(0))
-            .cloned()
-    } else {
-        app.songs.get(app.song_index()).cloned()
-    };
+    let song = app.like_target();
     let Some(song) = song else {
         app.status = "没有选中的歌".into();
         return;

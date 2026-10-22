@@ -426,6 +426,18 @@ impl App {
         }
     }
 
+    /// 红心操作的目标歌：播放/歌词视图作用于正在播的那首，队列视图作用于选中的队列项
+    pub fn like_target(&self) -> Option<Song> {
+        match self.view {
+            View::Queue => self
+                .queue
+                .get(self.queue_state.selected().unwrap_or(0))
+                .cloned(),
+            View::Playback | View::Lyrics => self.now.clone(),
+            View::Main => self.songs.get(self.song_index()).cloned(),
+        }
+    }
+
     /// 用缓存恢复猜你喜欢列表：不动播放队列、不动正在播的歌
     pub fn restore_guess(&mut self) {
         if self.guess_cache.is_empty() {
@@ -1134,6 +1146,29 @@ mod tests {
         assert_eq!(h.row_in(area, 9, 6, 1), None, "区域左侧外");
         assert_eq!(h.row_in(area, 35, 6, 1), None, "区域右侧外");
         assert_eq!(h.row_in(area, 10, 15, 1), None, "区域下边界外");
+    }
+
+    #[test]
+    fn like_target_targets_now_in_playback() {
+        let mut app = App::new();
+        let playing = Song {
+            mid: "now".into(),
+            name: "正在播".into(),
+            ..Song::default()
+        };
+        app.now = Some(playing.clone());
+        app.set_songs(vec![Song {
+            mid: "list".into(),
+            name: "列表里的".into(),
+            ..Song::default()
+        }]);
+        // 主视图：作用于列表选中项
+        assert_eq!(app.like_target().map(|s| s.mid), Some("list".into()));
+        // 播放模式 / 歌词：作用于正在播的那首
+        app.view = View::Playback;
+        assert_eq!(app.like_target().map(|s| s.mid), Some("now".into()));
+        app.view = View::Lyrics;
+        assert_eq!(app.like_target().map(|s| s.mid), Some("now".into()));
     }
 
     #[test]
