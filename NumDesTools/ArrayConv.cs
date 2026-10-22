@@ -235,6 +235,9 @@ public static partial class PubMetToExcel
                     case "UIItemConfigs.xlsx":
                         filePath = workbookPath + @"\UIs\UIItemConfigs.xlsx";
                         break;
+                    case "UIConfigsKlondike.xlsx":
+                        filePath = workbookPath + @"\UIs\UIConfigsKlondike.xlsx";
+                        break;
                     default:
                         filePath = workbookPath + @"\Tables\" + selectSheetName;
                         break;

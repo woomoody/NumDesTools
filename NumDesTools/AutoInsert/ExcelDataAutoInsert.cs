@@ -128,6 +128,7 @@ public static class ExcelDataAutoInsert
             "Localizations.xlsx" => newPath + @"\Excels\Localizations\Localizations.xlsx",
             "UIConfigs.xlsx" => newPath + @"\Excels\UIs\UIConfigs.xlsx",
             "UIItemConfigs.xlsx" => newPath + @"\Excels\UIs\UIItemConfigs.xlsx",
+            "UIConfigsKlondike.xlsx" => newPath + @"\Excels\UIs\UIConfigsKlondike.xlsx",
             _ => excelPath + @"\" + fileName,
         };
     }
@@ -219,6 +220,9 @@ public static class ExcelDataAutoInsert
                 break;
             case "UIItemConfigs.xlsx":
                 path = newPath + @"\Excels\UIs\UIItemConfigs.xlsx";
+                break;
+            case "UIConfigsKlondike.xlsx":
+                path = newPath + @"\Excels\UIs\UIConfigsKlondike.xlsx";
                 break;
             default:
                 path = excelPath + @"\" + excelName;

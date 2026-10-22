@@ -186,6 +186,9 @@ namespace NumDesTools
                     case "UIItemConfigs.xlsx":
                         table = workbookPath + @"\UIs\UIItemConfigs.xlsx";
                         break;
+                    case "UIConfigsKlondike.xlsx":
+                        table = workbookPath + @"\UIs\UIConfigsKlondike.xlsx";
+                        break;
                     default:
                         table = workbookPath + @"\Tables\" + table;
                         break;

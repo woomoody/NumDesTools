@@ -107,6 +107,9 @@ public static partial class PubMetToExcel
                 case "UIItemConfigs.xlsx":
                     path = newPath + @"\Excels\UIs\UIItemConfigs.xlsx";
                     break;
+                case "UIConfigsKlondike.xlsx":
+                    path = newPath + @"\Excels\UIs\UIConfigsKlondike.xlsx";
+                    break;
                 default:
                     path = excelPath + @"\" + excelRealName;
                     break;

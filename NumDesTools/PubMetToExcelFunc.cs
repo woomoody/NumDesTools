@@ -152,6 +152,9 @@ public static class PubMetToExcelFunc
                     case "UIItemConfigs.xlsx":
                         selectCellValue = workbookPath + @"\UIs\UIItemConfigs.xlsx";
                         break;
+                    case "UIConfigsKlondike.xlsx":
+                        selectCellValue = workbookPath + @"\UIs\UIConfigsKlondike.xlsx";
+                        break;
                     default:
                         selectCellValue = workbookPath + @"\Tables\" + selectCellValue;
                         break;
@@ -377,6 +380,9 @@ public static class PubMetToExcelFunc
                         case "UIItemConfigs.xlsx":
                             indexCellValue = workbookPath + @"\UIs\UIItemConfigs.xlsx";
                             break;
+                        case "UIConfigsKlondike.xlsx":
+                            indexCellValue = workbookPath + @"\UIs\UIConfigsKlondike.xlsx";
+                            break;
                         default:
                             indexCellValue = workbookPath + @"\Tables\" + indexCellValue;
                             break;
@@ -417,6 +423,7 @@ public static class PubMetToExcelFunc
                     indexCellValue.Contains("Localizations.xlsx")
                     || indexCellValue.Contains("UIConfigs.xlsx")
                     || indexCellValue.Contains("UIItemConfigs.xlsx")
+                    || indexCellValue.Contains("UIConfigsKlondike.xlsx")
                 )
                 {
                     pattern = @".*";
