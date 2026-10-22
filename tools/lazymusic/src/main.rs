@@ -544,6 +544,7 @@ fn event_loop(
     cfg: config::Config,
 ) -> Result<(), String> {
     let mut app = App::new();
+    app.disc_aspect = cfg.disc_aspect.unwrap_or(2.0);
 
     // 初始状态 + 首屏数据
     app.volume = cfg

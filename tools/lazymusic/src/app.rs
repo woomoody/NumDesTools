@@ -225,6 +225,8 @@ pub struct App {
     pub cover_theme: bool,
     /// 当前封面：歌 mid + 渲染好的行 + 主色 + 图片
     pub cover: Option<CoverData>,
+    /// 终端字符格的高/宽比（唱片按它算列数才画得圆）
+    pub disc_aspect: f32,
     /// 面板位置（鼠标用）
     pub hit: HitAreas,
     /// 唱片当前转角（弧度）；暂停时停止累加
@@ -343,6 +345,7 @@ impl App {
             last_rms: 0.0,
             cover_theme: false,
             cover: None,
+            disc_aspect: 2.0,
             hit: HitAreas::default(),
             disc_angle: 0.0,
             lyric_scroll: 0.0,

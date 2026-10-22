@@ -21,6 +21,8 @@ pub struct Config {
     pub quality: Option<String>,
     pub volume: Option<i64>,
     pub viz: Option<bool>,
+    /// 终端字符格的高/宽比（唱片要画成正圆就得按它算列数；常见 1.8~2.2）
+    pub disc_aspect: Option<f32>,
 }
 
 pub fn path() -> PathBuf {
@@ -52,6 +54,10 @@ volume = 100
 
 # 播放条上的频谱（WASAPI 环回，默认开）
 viz = true
+
+# 终端字符格的高/宽比（唱片要画成正圆就靠它；看起来是椭圆就调这个，常见 1.8~2.2）
+# Windows Terminal 常见字体默认 2.0
+disc_aspect = 2.0
 "##;
 
 pub fn load() -> Config {
@@ -78,6 +84,9 @@ pub fn load() -> Config {
                 }
             }
             "volume" => cfg.volume = v.parse::<i64>().ok().map(|n| n.clamp(0, 130)),
+            "disc_aspect" | "disc-aspect" => {
+                cfg.disc_aspect = v.parse::<f32>().ok().filter(|f| (1.2..=3.0).contains(f))
+            }
             "viz" => {
                 cfg.viz = Some(matches!(
                     v.to_lowercase().as_str(),
@@ -132,6 +141,7 @@ mod tests {
                 "quality" => cfg.quality = Some(v.to_string()),
                 "volume" => cfg.volume = v.parse().ok(),
                 "viz" => cfg.viz = Some(v == "true"),
+                "disc_aspect" => cfg.disc_aspect = v.parse().ok(),
                 _ => {}
             }
         }
@@ -139,5 +149,6 @@ mod tests {
         assert_eq!(cfg.quality.as_deref(), Some("auto"));
         assert_eq!(cfg.volume, Some(100));
         assert_eq!(cfg.viz, Some(true));
+        assert_eq!(cfg.disc_aspect, Some(2.0));
     }
 }

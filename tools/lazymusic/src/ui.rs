@@ -678,19 +678,21 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let info_area;
     if wide {
-        // 盘面尺寸：高度优先，宽度给右侧留 46 列
+        // 盘面尺寸：高度优先。列数 = 行数 × 字符格高宽比（这样才能是正圆）
+        let aspect = app.disc_aspect.clamp(1.2, 3.0);
         let rows = main_area
             .height
-            .min(main_area.width.saturating_sub(46) / 2)
+            .min(((main_area.width.saturating_sub(52)) as f32 / aspect) as u16)
             .min(main_area.height);
-        let cols = rows * 2;
+        let cols = ((rows as f32 * aspect).round() as u16).max(4);
+        // 盘面右侧留 6 列空隙，歌词/信息别贴着转盘
         let cols_split = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(cols + 2), Constraint::Min(20)])
+            .constraints([Constraint::Length(cols + 6), Constraint::Min(20)])
             .split(main_area);
         let dy = main_area.height.saturating_sub(rows) / 2;
         disc_area = Rect {
-            x: cols_split[0].x + 1,
+            x: cols_split[0].x + 2,
             y: main_area.y + dy,
             width: cols,
             height: rows,
@@ -700,10 +702,11 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
         // 窄屏：盘在上、歌词在下；太矮就不画盘
         let rows = (main_area.height / 2).min(main_area.width / 2);
         if rows >= 6 {
-            let cols = rows * 2;
+            let aspect = app.disc_aspect.clamp(1.2, 3.0);
+            let cols = ((rows as f32 * aspect).round() as u16).max(4);
             let split = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(rows), Constraint::Min(3)])
+                .constraints([Constraint::Length(rows + 1), Constraint::Min(3)])
                 .split(main_area);
             disc_area = Rect {
                 x: main_area.x + main_area.width.saturating_sub(cols) / 2,
