@@ -68,7 +68,8 @@ pub fn render(url: &str, cols: u16, rows: u16) -> Result<Rendered, String> {
     let img = image::load_from_memory(&bytes).map_err(|e| format!("封面解码失败: {e}"))?;
     let accent = dominant(&img);
     // 唱片标签按像素采样，160 足够（终端最多几十像素宽）
-    let small = img.resize_exact(160, 160, FilterType::Triangle).to_rgb8();
+    // 唱片标签只有 ~20 像素，双线性会糊成一团；最近邻保留硬边的"像素画"观感
+    let small = img.resize_exact(160, 160, FilterType::Nearest).to_rgb8();
     Ok(Rendered {
         lines: render_image(&img, cols, rows),
         accent,

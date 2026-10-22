@@ -10,7 +10,7 @@ use ratatui::style::{Color, Style as TStyle};
 use ratatui::text::{Line, Span};
 
 /// 标签半径（占盘面半径的比例）
-const LABEL_R: f64 = 0.34;
+const LABEL_R: f64 = 0.40;
 /// 外圈亮边起始半径
 const RIM_R: f64 = 0.965;
 
@@ -53,6 +53,12 @@ pub fn sample(
                 ((v * (img.height() - 1) as f64) as u32).min(img.height().saturating_sub(1)),
             );
             let mut c = [px[0] as f64, px[1] as f64, px[2] as f64];
+            // 小图上加点对比和饱和度，20 像素大的图才"立得住"
+            let lum = (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114) / 255.0;
+            for v in c.iter_mut() {
+                *v = ((*v / 255.0 - lum) * 1.25 + lum) * 255.0; // 饱和度
+                *v = ((*v - 128.0) * 1.12 + 128.0).clamp(0.0, 255.0); // 对比度
+            }
             // 标签外缘压暗一点，和盘面接得自然
             let edge = ((r - (LABEL_R - 0.05)) / 0.05).clamp(0.0, 1.0);
             for v in c.iter_mut() {
@@ -178,7 +184,14 @@ mod tests {
     fn label_uses_cover_colors() {
         let img = cover();
         let c = sample(0.05, 0.05, 0.0, Some(&img), (0, 0, 0)).unwrap();
-        assert_eq!(c, Color::Rgb(200, 60, 60), "标签区域应取封面颜色");
+        // 标签会做对比/饱和度增强，颜色不会和原图逐通道相等，但色相必须保持
+        let Color::Rgb(r, g, b) = c else {
+            panic!("应为 RGB");
+        };
+        assert!(
+            r > g + 40 && r > b + 40,
+            "标签应保持封面的红色基调，实际 {c:?}"
+        );
     }
 
     #[test]
