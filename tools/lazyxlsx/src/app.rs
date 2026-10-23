@@ -2963,6 +2963,28 @@ mod tests {
         );
     }
 
+    // 宽表横向滚动后进入/取消编辑：视口不应该被改动（GUI 里敲字不会让表格自己滚走）
+    #[test]
+    fn begin_and_cancel_edit_keep_horizontal_scroll() {
+        let mut app = test_multi_sheet_app();
+        app.set_viewport(20, 8);
+        app.cursor = CellAddress { row: 10, col: 30 };
+        app.ensure_cursor_visible();
+        let (row_off, col_off) = (app.row_offset, app.col_offset);
+        assert!(col_off > 0, "前提：光标在第 30 列时应已横向滚动，实际 {col_off}");
+
+        apply_action(&mut app, AppAction::BeginEdit).expect("begin edit");
+        assert_eq!(app.mode, Mode::Insert);
+        assert_eq!(app.col_offset, col_off, "进入编辑不应改横向偏移");
+        assert_eq!(app.row_offset, row_off, "进入编辑不应改纵向偏移");
+
+        apply_action(&mut app, AppAction::CancelEdit).expect("cancel edit");
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.col_offset, col_off, "取消编辑不应改横向偏移");
+        assert_eq!(app.row_offset, row_off, "取消编辑不应改纵向偏移");
+        assert_eq!(app.cursor, CellAddress { row: 10, col: 30 });
+    }
+
     #[test]
     fn sheet_switch_clamps_cursor_from_large_to_small_without_freeze() {
         let mut app = test_multi_sheet_app();
