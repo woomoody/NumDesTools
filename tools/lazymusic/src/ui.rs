@@ -2,6 +2,7 @@
 
 use crate::app::{App, Focus, View};
 use crate::backend::fmt_time;
+use crate::layout::{layout_tier, Tier};
 use crate::theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -33,6 +34,11 @@ fn sel_style() -> Style {
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let tier = layout_tier(area.width, area.height, app.tier);
+    app.tier = Some(tier);
 
     // 全屏歌词视图（l / 3 切换）
     if app.view == View::Lyrics {
@@ -43,7 +49,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     // 播放模式（4）：转着的黑胶 + 歌词 + 歌曲信息
     if app.view == View::Playback {
-        draw_playback_view(f, app, area);
+        draw_playback_view(f, app, area, tier);
         draw_status(f, app, area);
         return;
     }
@@ -56,6 +62,22 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
 
+    match tier {
+        Tier::Wide | Tier::Standard => draw_main_split(f, app, area),
+        Tier::Narrow => draw_main_single(f, app, area),
+        Tier::Mini => draw_main_mini(f, app, area),
+    }
+
+    if app.help {
+        draw_help(f, app, area);
+    }
+    if let Some(qr) = app.qr_data.clone() {
+        draw_qr_popup(f, area, &qr, app.qr_remaining, app.login_done);
+    }
+}
+
+/// 宽/标准档：来源 + 歌曲双栏 + 完整播放条
+fn draw_main_split(f: &mut Frame, app: &mut App, area: Rect) {
     // 频谱高度跟着终端长：屏幕够高就给 5 行，够用给 3 行，实在窄就退回 1 行
     let viz_h: u16 = if area.height >= 30 {
         5
@@ -87,12 +109,49 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_songs(f, app, body[1]);
     draw_player(f, app, chunks[1], viz_h);
     draw_status(f, app, chunks[2]);
+}
 
-    if app.help {
-        draw_help(f, app, area);
+/// 窄档：单栏（Tab 切来源/歌曲）+ 2 行播放条（含单行歌词，无频谱/唱片）
+fn draw_main_single(f: &mut Frame, app: &mut App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(4), // 边框 + 2 行内容
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    let panel = chunks[0];
+    if app.focus == Focus::Sources {
+        app.hit.sources = panel;
+        app.hit.songs = Rect::default();
+        draw_sources(f, app, panel);
+    } else {
+        app.hit.songs = panel;
+        app.hit.sources = Rect::default();
+        draw_songs(f, app, panel);
     }
-    if let Some(qr) = app.qr_data.clone() {
-        draw_qr_popup(f, area, &qr, app.qr_remaining, app.login_done);
+    app.hit.player = chunks[1];
+    draw_player_narrow(f, app, chunks[1]);
+    draw_status(f, app, chunks[2]);
+}
+
+/// 迷你档：只剩 1~2 行播放条
+fn draw_main_mini(f: &mut Frame, app: &mut App, area: Rect) {
+    app.hit.sources = Rect::default();
+    app.hit.songs = Rect::default();
+    if area.height >= 2 {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(area.height - 1), Constraint::Length(1)])
+            .split(area);
+        app.hit.player = chunks[0];
+        draw_player_narrow(f, app, chunks[0]);
+        draw_status(f, app, chunks[1]);
+    } else {
+        app.hit.player = area;
+        draw_player_narrow(f, app, area);
     }
 }
 
@@ -347,9 +406,9 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_stateful_widget(table, area, &mut app.song_state);
 }
 
-fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
-    // 边框标题常显状态与账号（谁登着、是不是会员、播没在播）
-    let who = if !app.logged_in {
+/// 账号/会员态（播放条标题常显）
+fn account_line(app: &App) -> String {
+    if !app.logged_in {
         "未登录 · 按 L 扫码".to_string()
     } else {
         let name = if app.account.is_empty() {
@@ -362,14 +421,24 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
         } else {
             name
         }
-    };
-    let playing = app.now.is_some() && !app.paused;
-    let state = match (&app.now, app.paused) {
+    }
+}
+
+/// 播放状态（含点点动画）
+fn play_state(app: &App) -> String {
+    match (&app.now, app.paused) {
         (Some(_), true) => "已暂停".to_string(),
         (Some(_), false) => format!("播放中{}", app.dots_now()),
         (None, _) => "播放".to_string(),
-    };
-    let block = pane(format!(" {state} · {who} "), playing);
+    }
+}
+
+fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
+    let playing = app.now.is_some() && !app.paused;
+    let block = pane(
+        format!(" {} · {} ", play_state(app), account_line(app)),
+        playing,
+    );
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -452,6 +521,72 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
     );
 }
 
+/// 窄/迷你档播放条：2 行，第 1 行歌名+歌手，第 2 行进度 + 单行歌词（无频谱）
+fn draw_player_narrow(f: &mut Frame, app: &App, area: Rect) {
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
+    let playing = app.now.is_some() && !app.paused;
+    let block = pane(
+        format!(" {} · {} ", play_state(app), account_line(app)),
+        playing,
+    );
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .split(inner);
+
+    // 第一行：♪ 歌名 — 歌手
+    let line1 = match &app.now {
+        Some(s) => Line::from(vec![
+            Span::styled("♪ ", Style::default().fg(theme::theme().accent_dim)),
+            Span::styled(
+                s.name.clone(),
+                Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", s.singer), Style::default().fg(theme::theme().dim)),
+        ]),
+        None => Line::from(Span::styled(
+            "在歌曲上按 Enter 开始播放",
+            Style::default().fg(theme::theme().dim).add_modifier(Modifier::ITALIC),
+        )),
+    };
+    f.render_widget(Paragraph::new(line1), rows[0]);
+
+    // 第二行：时间 + 细进度条 + 单行歌词
+    let lyric = app.current_lyric().unwrap_or_default();
+    let lyric = if lyric.is_empty() {
+        " ".to_string()
+    } else {
+        lyric
+    };
+    let (el, total) = (fmt_time(app.pos), fmt_time(app.dur));
+    let bar_w = (rows[1].width as usize)
+        .saturating_sub(el.len() + total.len() + 2)
+        .max(4);
+    let ratio = app.progress().clamp(0.0, 1.0);
+    let filled = ((ratio * bar_w as f64) as usize).min(bar_w.saturating_sub(1));
+    let played = "━".repeat(filled);
+    let rest = "─".repeat(bar_w.saturating_sub(filled + 1));
+    let line2 = Line::from(vec![
+        Span::styled(el, Style::default().fg(theme::theme().dim)),
+        Span::raw(" "),
+        Span::styled(played, Style::default().fg(theme::theme().accent)),
+        Span::styled(
+            "●",
+            Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(rest, Style::default().fg(theme::theme().muted)),
+        Span::raw(" "),
+        Span::styled(total, Style::default().fg(theme::theme().dim)),
+        Span::raw("  "),
+        Span::styled(lyric, Style::default().fg(theme::theme().lyric_active)),
+    ]);
+    f.render_widget(Paragraph::new(line2), rows[1]);
+}
+
 /// 频谱：一列一根彩色细柱 + 峰值余辉
 fn viz_block(f: &mut Frame, area: Rect, app: &App) {
     if area.height == 0 || area.width == 0 {
@@ -487,6 +622,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     } else {
         app.status.clone()
     };
+    let avail = area.width as usize;
     let text = if let Some(input) = &app.input {
         if app.input_filter {
             format!("过滤: {input}_   (Enter 应用 · 空回车清除 · Esc 取消)")
@@ -520,11 +656,21 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         } else {
             "Enter 播放"
         };
-        format!(
-            "{}  │  ↑↓ 选择 · {entry} · Tab 面板{back} · n/p 切歌 · ←→ 快进退 · Space 暂停 · +/- 音量 · m {} · f 红心 · / 过滤 · S 搜索 · ? 帮助",
-            status_live,
-            app.mode.label()
-        )
+        let hints = vec![
+            "↑↓ 选择".to_string(),
+            entry.to_string(),
+            format!("Tab 面板{back}"),
+            "n/p 切歌".to_string(),
+            "←→ 快进退".to_string(),
+            "Space 暂停".to_string(),
+            "+/- 音量".to_string(),
+            format!("m {}", app.mode.label()),
+            "f 红心".to_string(),
+            "/ 过滤".to_string(),
+            "S 搜索".to_string(),
+            "? 帮助".to_string(),
+        ];
+        status_line(&status_live, &hints, avail)
     };
     let style = if app.input.is_some() {
         Style::default()
@@ -543,6 +689,43 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         height: 1,
     };
     f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), bar);
+}
+
+/// 显示宽度：ASCII 算 1 列，其余（CJK/符号）按 2 列估
+fn disp_w(s: &str) -> usize {
+    s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// 按显示宽度截断（只在连前缀都放不下时兜底用）
+fn trunc_w(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = if c.is_ascii() { 1 } else { 2 };
+        if w + cw > max {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out
+}
+
+/// 状态栏：前缀（真实状态）永远保留，键位提示从末尾（低优先级）开始丢弃直到放得下
+fn status_line(prefix: &str, hints: &[String], avail: usize) -> String {
+    for keep in (0..=hints.len()).rev() {
+        let text = if keep == 0 {
+            prefix.to_string()
+        } else if keep == hints.len() {
+            format!("{prefix}  │  {}", hints.join(" · "))
+        } else {
+            format!("{prefix}  │  {}", hints[..keep].join(" · "))
+        };
+        if disp_w(&text) <= avail {
+            return text;
+        }
+    }
+    trunc_w(prefix, avail)
 }
 
 /// 帮助里的键位说明（抽出来是为了能测：别再把最后几行裁掉）
@@ -617,7 +800,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 
 /// 全屏歌词：当前行高亮居中，↑↓ 微调、`[`/`]` 平移
 /// 播放模式：左边转着的黑胶（封面上）、右边歌曲信息 + 平滑滚动歌词
-fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect, tier: Tier) {
     let body = Rect {
         height: area.height.saturating_sub(1),
         ..area
@@ -647,7 +830,11 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     app.lyric_scroll += diff * 0.20;
 
     // 底部留一条全宽频谱（跟主视图同一套渲染，宽度越宽越细）
-    let viz_h: u16 = if inner.height >= 30 {
+    // 窄/迷你档没有唱片和频谱，把空间全让给歌词
+    let compact = matches!(tier, Tier::Narrow | Tier::Mini);
+    let viz_h: u16 = if compact {
+        0
+    } else if inner.height >= 30 {
         5
     } else if inner.height >= 22 {
         3
@@ -661,7 +848,7 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     let main_area = parts[0];
     let viz_area = parts[1];
 
-    let wide = main_area.width >= 96 && main_area.height >= 20;
+    let wide = main_area.width >= 96 && main_area.height >= 20 && !compact;
     let mut disc_area = Rect {
         x: inner.x,
         y: inner.y,
@@ -693,7 +880,7 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         // 窄屏：盘在上、歌词在下；太矮就不画盘
         let rows = (main_area.height / 2).min(main_area.width / 2);
-        if rows >= 6 {
+        if rows >= 6 && !compact {
             let aspect = app.disc_aspect.clamp(1.2, 3.0);
             let cols = ((rows as f32 * aspect).round() as u16).max(4);
             let split = Layout::default()
@@ -1057,20 +1244,49 @@ mod tests {
             tall.join("\n")
         );
 
-        // 矮终端：退回 1 行但不崩
+        // 矮终端（100x20 → Mini）：只留播放条，频谱整个隐藏
         let short = render(&mut app, 100, 20);
         assert_eq!(short.len(), 20);
-        // 矮终端只有 1 行，柱子可能是半格（▇），所以按"任意块字符"数
         const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
         let short_bars = short
             .iter()
             .filter(|l| l.chars().filter(|c| BLOCKS.contains(c)).count() > 20)
             .count();
-        assert!(
-            short_bars >= 1,
-            "矮终端至少要有一行频谱\n{}",
-            short.join("\n")
-        );
+        assert_eq!(short_bars, 0, "Mini 档不该画频谱\n{}", short.join("\n"));
+    }
+
+    #[test]
+    fn tiny_sizes_render_without_panic() {
+        let mut app = App::new();
+        app.logged_in = true;
+        app.account = "六爷".into();
+        for (w, h) in [(10u16, 3u16), (1u16, 1u16), (0u16, 0u16)] {
+            let screen = render(&mut app, w, h);
+            assert_eq!(screen.len(), h as usize, "{w}x{h} 行数应等于高度");
+        }
+    }
+
+    #[test]
+    fn status_line_drops_low_priority_hints() {
+        let hints = vec![
+            "↑↓ 选择".to_string(),
+            "Enter 展开".to_string(),
+            "n/p 切歌".to_string(),
+            "f 红心".to_string(),
+            "? 帮助".to_string(),
+        ];
+        // 宽度够：全部提示都在
+        let full = status_line("播放中", &hints, 200);
+        assert!(full.contains("↑↓ 选择") && full.contains("? 帮助"), "{full}");
+        // 宽度只够前缀 + 前 2 条：低优先级的 f/? 整个被丢，而不是截半截
+        let narrow = status_line("播放中", &hints, disp_w("播放中  │  ↑↓ 选择 · Enter 展开"));
+        assert!(narrow.contains("↑↓ 选择"), "{narrow}");
+        assert!(narrow.contains("Enter 展开"), "{narrow}");
+        assert!(!narrow.contains("f 红心"), "低优先级提示应整条丢弃 {narrow}");
+        assert!(!narrow.contains("? 帮助"), "低优先级提示应整条丢弃 {narrow}");
+        // 连前缀都放不下：前缀按显示宽度兜底截断（1 个汉字 = 2 列）
+        let tiny = status_line("播放中", &hints, 2);
+        assert_eq!(tiny, "播");
     }
 
     #[test]

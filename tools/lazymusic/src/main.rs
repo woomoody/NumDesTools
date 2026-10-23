@@ -22,6 +22,7 @@ use std::sync::mpsc;
 mod config;
 mod cover;
 mod disc;
+mod layout;
 mod state;
 mod visualizer;
 mod viz;

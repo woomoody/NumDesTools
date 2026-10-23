@@ -1,6 +1,7 @@
 //! 界面状态（纯数据，方便测）。
 
 use crate::backend::Song;
+use crate::layout::Tier;
 use ratatui::widgets::{ListState, TableState};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -235,6 +236,8 @@ pub struct App {
     pub disc_angle: f64,
     /// 歌词滚动的当前位置（浮点，做平滑滚动）
     pub lyric_scroll: f32,
+    /// 上一帧的响应式档位（滞回用）
+    pub tier: Option<Tier>,
 }
 
 impl Default for App {
@@ -352,6 +355,7 @@ impl App {
             hit: HitAreas::default(),
             disc_angle: 0.0,
             lyric_scroll: 0.0,
+            tier: None,
         }
     }
 
