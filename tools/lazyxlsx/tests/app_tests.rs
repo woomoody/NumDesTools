@@ -1432,3 +1432,98 @@ fn edit_mode_maps_home_end_ctrl_arrows_and_ctrl_u() {
         Some(AppAction::EditKillToStart)
     ));
 }
+
+fn key_in(mode: Mode, code: KeyCode) -> Option<AppAction> {
+    map_event(
+        Event::Key(KeyEvent::new_with_kind(
+            code,
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+        )),
+        mode,
+        test_grid(),
+    )
+}
+
+#[test]
+fn entry_mode_types_over_cell_and_enter_moves_down() {
+    let mut app = sample_app();
+    apply_action(&mut app, AppAction::BeginEntry).expect("i");
+    assert_eq!(app.mode, Mode::Entry);
+    apply_action(&mut app, AppAction::EntryChar('x')).expect("char");
+    apply_action(&mut app, AppAction::EditChar('y')).expect("char2");
+    apply_action(&mut app, AppAction::CommitEdit).expect("enter");
+    assert_eq!(app.workbook.sheets[0].cells[0][0], "xy");
+    assert_eq!(
+        (app.cursor.row, app.cursor.col, app.mode),
+        (1, 0, Mode::Entry)
+    );
+}
+
+#[test]
+fn entry_tab_moves_right_and_esc_cancels_cell_before_exiting() {
+    let mut app = sample_app();
+    apply_action(&mut app, AppAction::BeginEntry).expect("i");
+    apply_action(&mut app, AppAction::EntryChar('q')).expect("char");
+    apply_action(
+        &mut app,
+        AppAction::CommitEditMove {
+            row_delta: 0,
+            col_delta: 1,
+        },
+    )
+    .expect("tab");
+    assert_eq!((app.cursor.row, app.cursor.col), (0, 1));
+    apply_action(&mut app, AppAction::EntryChar('z')).expect("char");
+    apply_action(&mut app, AppAction::CancelEdit).expect("esc");
+    assert_eq!(app.mode, Mode::Entry);
+    assert_eq!(app.workbook.sheets[0].cells[0][1], "");
+    apply_action(&mut app, AppAction::ExitEntry).expect("esc2");
+    assert_eq!(app.mode, Mode::Normal);
+}
+
+#[test]
+fn entry_clear_empties_cell_and_normal_enter_stays_put() {
+    let mut app = sample_app();
+    apply_action(&mut app, AppAction::BeginEntry).expect("i");
+    apply_action(&mut app, AppAction::EntryClear).expect("del");
+    assert_eq!(app.workbook.sheets[0].cells[0][0], "");
+    assert_eq!(app.mode, Mode::Entry);
+    apply_action(&mut app, AppAction::ExitEntry).expect("exit");
+    apply_action(&mut app, AppAction::BeginEdit).expect("edit");
+    apply_action(&mut app, AppAction::CommitEdit).expect("commit");
+    assert_eq!((app.cursor.row, app.mode), (0, Mode::Normal));
+}
+
+#[test]
+fn entry_stops_at_last_row_and_keymap_is_isolated() {
+    let mut app = sample_app();
+    app.cursor = CellAddress { row: 2, col: 0 };
+    apply_action(&mut app, AppAction::BeginEntry).expect("i");
+    apply_action(&mut app, AppAction::EntryChar('k')).expect("char");
+    apply_action(&mut app, AppAction::CommitEdit).expect("enter");
+    assert_eq!(app.cursor.row, 2);
+    assert!(matches!(
+        key_in(Mode::Normal, KeyCode::Char('i')),
+        Some(AppAction::BeginEntry)
+    ));
+    assert!(matches!(
+        key_in(Mode::Normal, KeyCode::Esc),
+        Some(AppAction::Quit)
+    ));
+    assert!(matches!(
+        key_in(Mode::Entry, KeyCode::Char('q')),
+        Some(AppAction::EntryChar('q'))
+    ));
+    assert!(matches!(
+        key_in(Mode::Entry, KeyCode::Esc),
+        Some(AppAction::ExitEntry)
+    ));
+    assert!(matches!(
+        key_in(Mode::Insert, KeyCode::BackTab),
+        Some(AppAction::CommitEditMove {
+            row_delta: 0,
+            col_delta: -1
+        })
+    ));
+}

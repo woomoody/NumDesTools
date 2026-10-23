@@ -59,6 +59,7 @@ fn map_paste(text: String, mode: Mode) -> Option<AppAction> {
     match mode {
         Mode::Normal => Some(AppAction::Paste { text }),
         Mode::Insert => Some(AppAction::EditInsertText(text)),
+        Mode::Entry => None,
         _ => None,
     }
 }
@@ -122,7 +123,8 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::End => Some(AppAction::RowEnd),
             KeyCode::Tab => Some(AppAction::SheetNext),
             KeyCode::BackTab => Some(AppAction::SheetPrevious),
-            KeyCode::Enter => Some(AppAction::BeginEdit),
+            KeyCode::Enter | KeyCode::F(2) => Some(AppAction::BeginEdit),
+            KeyCode::Char('i') => Some(AppAction::BeginEntry),
             KeyCode::Esc | KeyCode::Char('q') => Some(AppAction::Quit),
             KeyCode::Char('?') => Some(AppAction::ToggleHelp),
             KeyCode::F(6) => Some(AppAction::ToggleSpotlight),
@@ -160,9 +162,40 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char('g') => Some(AppAction::FirstRow),
             _ => None,
         },
+        Mode::Entry => match key.code {
+            KeyCode::Up => Some(AppAction::Move {
+                row_delta: -1,
+                col_delta: 0,
+            }),
+            KeyCode::Down => Some(AppAction::Move {
+                row_delta: 1,
+                col_delta: 0,
+            }),
+            KeyCode::Left | KeyCode::BackTab => Some(AppAction::Move {
+                row_delta: 0,
+                col_delta: -1,
+            }),
+            KeyCode::Right | KeyCode::Tab => Some(AppAction::Move {
+                row_delta: 0,
+                col_delta: 1,
+            }),
+            KeyCode::Enter | KeyCode::F(2) => Some(AppAction::BeginEdit),
+            KeyCode::Delete => Some(AppAction::EntryClear),
+            KeyCode::Esc => Some(AppAction::ExitEntry),
+            KeyCode::Char(c) => Some(AppAction::EntryChar(c)),
+            _ => None,
+        },
         Mode::Insert => match key.code {
             KeyCode::Esc => Some(AppAction::CancelEdit),
             KeyCode::Enter => Some(AppAction::CommitEdit),
+            KeyCode::Tab => Some(AppAction::CommitEditMove {
+                row_delta: 0,
+                col_delta: 1,
+            }),
+            KeyCode::BackTab => Some(AppAction::CommitEditMove {
+                row_delta: 0,
+                col_delta: -1,
+            }),
             KeyCode::Left => Some(AppAction::EditLeft),
             KeyCode::Right => Some(AppAction::EditRight),
             KeyCode::Home => Some(AppAction::EditHome),

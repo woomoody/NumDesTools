@@ -29,6 +29,8 @@ pub struct JumpAnimation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
+    /// 连续录入：方向键/Tab 移格，直接敲字覆盖当前格
+    Entry,
     Insert,
     Search,
     Filter,
@@ -239,6 +241,14 @@ pub enum AppAction {
     SheetNext,
     SheetPrevious,
     BeginEdit,
+    BeginEntry,
+    ExitEntry,
+    EntryChar(char),
+    EntryClear,
+    CommitEditMove {
+        row_delta: isize,
+        col_delta: isize,
+    },
     EditChar(char),
     EditLeft,
     EditRight,
@@ -400,6 +410,8 @@ pub struct App {
     pub mode: Mode,
     pub edit_buffer: String,
     pub edit_caret: usize,
+    /// 当前编辑由录入模式发起：提交/取消后回到录入模式
+    pub entry_origin: bool,
     pub dirty: bool,
     pub status: String,
     pub changes: Vec<CellChange>,
@@ -513,6 +525,7 @@ impl App {
             mode: Mode::Normal,
             edit_buffer: String::new(),
             edit_caret: 0,
+            entry_origin: false,
             dirty: false,
             status: String::from("就绪"),
             changes: Vec::new(),

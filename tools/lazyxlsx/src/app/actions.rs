@@ -26,6 +26,46 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             row_delta,
             col_delta,
         } if app.mode == Mode::Normal => move_cursor(app, row_delta, col_delta)?,
+        AppAction::Move {
+            row_delta,
+            col_delta,
+        } if app.mode == Mode::Entry => move_cursor(app, row_delta, col_delta)?,
+        AppAction::BeginEntry if app.mode == Mode::Normal => {
+            if app.is_temp_sheet() {
+                editor::begin_edit(app)?;
+            } else {
+                app.mode = Mode::Entry;
+                app.status = String::from("录入模式：敲字覆盖当前格，Tab/方向键移格，Esc 退出");
+            }
+        }
+        AppAction::ExitEntry if app.mode == Mode::Entry => {
+            app.mode = Mode::Normal;
+            app.status = String::from("已退出录入模式");
+        }
+        AppAction::BeginEdit if app.mode == Mode::Entry => {
+            editor::begin_edit(app)?;
+            app.entry_origin = app.mode == Mode::Insert;
+        }
+        AppAction::EntryChar(c) if app.mode == Mode::Entry => {
+            editor::begin_edit(app)?;
+            if app.mode == Mode::Insert {
+                app.entry_origin = true;
+                app.edit_buffer = c.to_string();
+                app.edit_caret = 1;
+            }
+        }
+        AppAction::EntryClear if app.mode == Mode::Entry => {
+            editor::begin_edit(app)?;
+            if app.mode == Mode::Insert {
+                app.edit_buffer.clear();
+                app.edit_caret = 0;
+                if editor::commit_edit(app)? {
+                    app.mode = Mode::Entry;
+                } else {
+                    app.entry_origin = true;
+                }
+            }
+        }
         AppAction::JumpTo(addr) if app.mode == Mode::Normal => jump_to(app, addr)?,
         AppAction::JumpToAddress(value) if app.mode == Mode::Normal => {
             if let Some(address) = CellAddress::from_a1(value.trim()) {
@@ -348,14 +388,29 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::CommitEdit if app.mode == Mode::Insert => {
             // 类型校验不通过时 commit_edit 返回 false：留在编辑态让用户改
             if editor::commit_edit(app)? {
-                app.mode = Mode::Normal;
+                let entry = std::mem::take(&mut app.entry_origin);
+                app.mode = if entry { Mode::Entry } else { Mode::Normal };
+                if entry {
+                    move_cursor(app, 1, 0)?;
+                }
+            }
+        }
+        AppAction::CommitEditMove {
+            row_delta,
+            col_delta,
+        } if app.mode == Mode::Insert => {
+            if editor::commit_edit(app)? {
+                let entry = std::mem::take(&mut app.entry_origin);
+                app.mode = if entry { Mode::Entry } else { Mode::Normal };
+                move_cursor(app, row_delta, col_delta)?;
             }
         }
         AppAction::CancelEdit if app.mode == Mode::Insert => {
             editor::cancel_edit(app);
-            app.mode = Mode::Normal;
+            let entry = std::mem::take(&mut app.entry_origin);
+            app.mode = if entry { Mode::Entry } else { Mode::Normal };
         }
-        AppAction::Save if app.mode == Mode::Normal || app.mode == Mode::QuitConfirm => {
+        AppAction::Save if matches!(app.mode, Mode::Normal | Mode::Entry | Mode::QuitConfirm) => {
             app.save_requested = true;
             app.save_in_place = false;
         }

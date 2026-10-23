@@ -502,6 +502,7 @@ fn truncate_display(text: &str, limit: usize) -> String {
 fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Normal => "普通",
+        Mode::Entry => "-- 录入 --",
         Mode::Insert => "编辑",
         Mode::Search => "搜索",
         Mode::Filter => "筛选",
@@ -950,6 +951,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
             let hints = crate::keymap::hot_hints(6).join("  ·  ");
             format!("{hints}  ·  ? 全部快捷键")
         }
+        Mode::Entry => String::from(
+            "敲字覆盖当前格 | 方向键/Tab 移格 | Enter 编辑原值 | Delete 清空 | Esc 退出录入",
+        ),
         Mode::Insert => String::from("←/→ 移光标 | Backspace/Delete 删字 | Enter 提交 | Esc 取消"),
         Mode::Search => String::from("输入关键词 | Enter 循环命中 | Tab 范围(本表/全部) | n/N 循环 | Esc 退出"),
         Mode::Filter => String::from("输入正则（不区分大小写）| Enter 应用 | Backspace 删除 | Esc 取消"),
