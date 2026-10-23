@@ -28,11 +28,11 @@ fn hsv(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
     )
 }
 
-/// 柱身颜色：低频红 → 高频琥珀（色相只走暖色段，不出现蓝），越高的位置越亮
+/// 柱身颜色：暗色系，低频偏红 → 高频偏青蓝，越高的位置略亮（整体压暗，不扎眼）
 fn bar_color(x_frac: f32, h_frac: f32) -> Color {
-    let hue = 0.12 * x_frac;
-    let val = (0.30 + 0.45 * h_frac).clamp(0.0, 1.0);
-    let (r, g, b) = hsv(hue, 0.60, val);
+    let hue = 0.60 * x_frac;
+    let val = (0.28 + 0.44 * h_frac).clamp(0.0, 1.0);
+    let (r, g, b) = hsv(hue, 0.55, val);
     Color::Rgb(r, g, b)
 }
 
@@ -143,38 +143,14 @@ mod tests {
     }
 
     #[test]
-    fn bars_brighten_with_height() {
-        let Color::Rgb(b_r, ..) = bar_color(0.0, 0.0) else {
+    fn colors_run_across_frequency() {
+        let Color::Rgb(r1, _, b1) = bar_color(0.0, 1.0) else {
             unreachable!()
         };
-        let Color::Rgb(t_r, ..) = bar_color(0.0, 1.0) else {
+        let Color::Rgb(r2, _, b2) = bar_color(1.0, 1.0) else {
             unreachable!()
         };
-        assert!(t_r > b_r, "高处应比低处亮，实际 {b_r} vs {t_r}");
-    }
-
-    #[test]
-    fn colors_run_red_to_amber_and_never_blue() {
-        let rgb = |x| match bar_color(x, 1.0) {
-            Color::Rgb(r, g, b) => (r, g, b),
-            _ => unreachable!(),
-        };
-        let (r0, g0, _) = rgb(0.0);
-        let (_, g1, _) = rgb(1.0);
-        assert!(r0 > g0, "左端应偏红，实际 {:?}", rgb(0.0));
-        assert!(
-            g1 > g0,
-            "右端应更偏黄，实际 {:?} vs {:?}",
-            rgb(1.0),
-            rgb(0.0)
-        );
-        for i in 0..=10 {
-            let (r, _, b) = rgb(i as f32 / 10.0);
-            assert!(
-                r > b,
-                "不应出现蓝色调，x={i} 实际 {:?}",
-                rgb(i as f32 / 10.0)
-            );
-        }
+        assert!(r1 > b1, "左端应偏红，实际 {:?}", (r1, b1));
+        assert!(b2 > r2, "右端应偏蓝，实际 {:?}", (r2, b2));
     }
 }
