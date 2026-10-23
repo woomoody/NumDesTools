@@ -612,3 +612,42 @@ fn patch_self_closing_cell_does_not_leave_stray_slash() {
     let out = patched(xml, &[change_at("A1", "5")]);
     assert!(out.contains(r#"<c r="A1" s="2"><v>5</v></c>"#), "{out}");
 }
+
+#[test]
+fn patch_new_row_extends_dimension_and_inherits_style_from_row_above() {
+    let xml = r#"<worksheet><dimension ref="A1:B2"/><sheetData><row r="1"><c r="A1" s="3"><v>1</v></c><c r="B1" s="4"><v>2</v></c></row><row r="2"><c r="A2" s="3"><v>2</v></c><c r="B2" s="4"><v>3</v></c></row></sheetData></worksheet>"#;
+    let out = patched(xml, &[change_at("A3", "3"), change_at("B3", "x")]);
+    assert!(out.contains(r#"<dimension ref="A1:B3"/>"#), "{out}");
+    assert!(out.contains(r#"<c r="A3" s="3"><v>3</v></c>"#), "{out}");
+    assert!(out.contains(r#"<c r="B3" s="4" t="inlineStr">"#), "{out}");
+}
+
+#[test]
+fn append_guard_rejects_structures_that_would_break_on_new_rows() {
+    use lazyxlsx::io::io_xml::append_blocker;
+    let ok = r#"<worksheet><dimension ref="A1:B2"/><sheetData/></worksheet>"#;
+    assert_eq!(append_blocker(ok.as_bytes(), 2), None);
+    for (tag, xml) in [
+        (
+            "tableParts",
+            r#"<worksheet><sheetData/><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>"#,
+        ),
+        (
+            "autoFilter",
+            r#"<worksheet><sheetData/><autoFilter ref="A1:B2"/></worksheet>"#,
+        ),
+        (
+            "dataValidation",
+            r#"<worksheet><sheetData/><dataValidations count="1"><dataValidation sqref="A2:A5"/></dataValidations></worksheet>"#,
+        ),
+        (
+            "mergeCell",
+            r#"<worksheet><sheetData/><mergeCells count="1"><mergeCell ref="A2:B2"/></mergeCells></worksheet>"#,
+        ),
+    ] {
+        let reason = append_blocker(xml.as_bytes(), 2).unwrap_or_default();
+        assert!(reason.contains(tag), "{tag}: {reason}");
+    }
+    let far = r#"<worksheet><sheetData/><mergeCells count="1"><mergeCell ref="A9:B9"/></mergeCells></worksheet>"#;
+    assert_eq!(append_blocker(far.as_bytes(), 2), None);
+}

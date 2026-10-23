@@ -21,10 +21,86 @@ pub fn parse_sheet_paths(
 
 pub fn patch_sheet_xml(xml: &[u8], edits: Vec<&CellChange>) -> Result<Vec<u8>, XlsxError> {
     let mut output = xml.to_vec();
+    let max_row = edits.iter().map(|e| e.address.row + 1).max().unwrap_or(0);
+    let max_col = edits.iter().map(|e| e.address.col + 1).max().unwrap_or(0);
     for edit in edits {
         patch_existing_cell(&mut output, edit)?;
     }
+    extend_dimension(&mut output, max_row, max_col);
     Ok(output)
+}
+
+/// 新增格可能超出 `<dimension>`：只增不减，保持原起点。
+fn extend_dimension(xml: &mut Vec<u8>, rows: usize, cols: usize) {
+    let Some(start) = find_bytes(xml, b"<dimension") else {
+        return;
+    };
+    let Some(end) = xml[start..]
+        .iter()
+        .position(|b| *b == b'>')
+        .map(|o| start + o)
+    else {
+        return;
+    };
+    let Ok(tag) = std::str::from_utf8(&xml[start..=end]) else {
+        return;
+    };
+    let Some(ref_start) = tag.find("ref=\"").map(|i| i + 5) else {
+        return;
+    };
+    let Some(ref_len) = tag[ref_start..].find('"') else {
+        return;
+    };
+    let reference = &tag[ref_start..ref_start + ref_len];
+    let first = reference.split_once(':').map_or(reference, |(f, _)| f);
+    let Some((cur_rows, cur_cols)) = parse_dimension_ref(reference) else {
+        return;
+    };
+    if rows <= cur_rows && cols <= cur_cols {
+        return;
+    }
+    let last = CellAddress {
+        row: rows.max(cur_rows) - 1,
+        col: cols.max(cur_cols) - 1,
+    };
+    let new_tag = format!(
+        "{}ref=\"{first}:{}\"{}",
+        &tag[..ref_start - 5],
+        last.to_a1(),
+        &tag[ref_start + ref_len + 1..]
+    );
+    xml.splice(start..=end, new_tag.into_bytes());
+}
+
+/// 表尾追加行前的结构检查：这些结构的范围不会随新行扩展，写出去会让 Excel 里表现不一致。
+/// 返回 `Some(原因)` 表示应拒绝，提示用户改用 Excel。`last_row` 为当前末行（1 起）。
+pub fn append_blocker(xml: &[u8], last_row: usize) -> Option<String> {
+    for (tag, label) in [
+        (&b"<tableParts"[..], "tableParts（含 Table）"),
+        (&b"<autoFilter"[..], "autoFilter（筛选范围）"),
+        (&b"<dataValidation "[..], "dataValidation（数据验证）"),
+    ] {
+        if find_bytes(xml, tag).is_some() {
+            return Some(format!("工作表含 {label}，追加行不会扩展它，请用 Excel"));
+        }
+    }
+    let mut cursor = 0;
+    while let Some(rel) = find_bytes(&xml[cursor..], b"<mergeCell ") {
+        let start = cursor + rel;
+        let end = start + xml[start..].iter().position(|b| *b == b'>')?;
+        let tag = std::str::from_utf8(&xml[start..=end]).ok()?;
+        let covers_last_row = tag
+            .split_once("ref=\"")
+            .and_then(|(_, r)| r.split_once('"'))
+            .and_then(|(r, _)| r.split_once(':'))
+            .and_then(|(a, b)| Some((CellAddress::from_a1(a)?, CellAddress::from_a1(b)?)))
+            .is_some_and(|(a, b)| a.row < last_row && last_row <= b.row + 1);
+        if covers_last_row {
+            return Some(String::from("末行处在 mergeCell（合并区域）内，请用 Excel"));
+        }
+        cursor = end + 1;
+    }
+    None
 }
 
 pub fn parse_sheet_dimension(xml: &[u8]) -> Result<Option<(usize, usize)>, XlsxError> {
@@ -129,8 +205,10 @@ fn patch_existing_cell(xml: &mut Vec<u8>, change: &CellChange) -> Result<(), Xls
 /// 目标格在 XML 里不存在（整行空白的稀疏表常见）：按行号/列序补一个 `<c>`，必要时补 `<row>`。
 fn insert_missing_cell(xml: &mut Vec<u8>, change: &CellChange) -> Result<(), XlsxError> {
     let target = change.address.to_a1();
+    let style =
+        style_above(xml, change.address).map_or_else(String::new, |s| format!(r#" s="{s}""#));
     let cell = build_cell(
-        format!(r#"<c r="{target}">"#).as_bytes(),
+        format!(r#"<c r="{target}"{style}>"#).as_bytes(),
         None,
         &change.value,
     )?;
@@ -188,6 +266,29 @@ fn insert_missing_cell(xml: &mut Vec<u8>, change: &CellChange) -> Result<(), Xls
     .concat();
     xml.splice(end..end, row);
     Ok(())
+}
+
+/// 同列正上方最近一个有样式的格的 `s`：新增行/格沿用列格式（数字格式等）。
+fn style_above(xml: &[u8], address: CellAddress) -> Option<String> {
+    let text = std::str::from_utf8(xml).ok()?;
+    for row in (0..address.row).rev() {
+        let key = format!(
+            r#"<c r="{}""#,
+            CellAddress {
+                row,
+                col: address.col
+            }
+            .to_a1()
+        );
+        let Some(pos) = text.find(&key) else { continue };
+        let header = &text[pos..pos + text[pos..].find('>')?];
+        let Some(at) = header.find(r#" s=""#) else {
+            continue;
+        };
+        let rest = &header[at + 4..];
+        return Some(rest[..rest.find('"')?].to_string());
+    }
+    None
 }
 
 fn row_number(header: &[u8]) -> Option<usize> {
