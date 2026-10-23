@@ -50,7 +50,7 @@ lazymusic --port 14647    # 复用已开着的后端（调试）
 |---|---|
 | 猜你喜欢 | `recommend.get_guess_recommend()` |
 | 我喜欢 | `user.get_fav_song(str_musicid)` |
-| 每日30首 | `recommend.get_radar_recommend(page=1..3)`（10/页，3 页 = 30 首） |
+| 每日30首 | `recommend.get_home_feed` 找当日卡片 + `songlist.get_detail`（30 首） |
 | 我的歌单 | `user.get_created_songlist(uin)` + `songlist.get_detail(id)` |
 
 ## 运行产物在哪
@@ -85,6 +85,5 @@ GET /lyric?mid=..               歌词
 
 ## 已知待办
 
-- 「每日30首」走的是 `recommend.get_home_feed`，目前返回空（结构没吃透），需要再挖
-- 二维码目前用文件路径提示，可改成在终端里直接画（需要在 TUI 侧引入二维码渲染）
-- 歌单详情（自己的任意歌单）还没接
+- 「每日30首」已改为 `recommend.get_home_feed` 找当日卡片再 `songlist.get_detail` 取歌，feed 结构解析已实现；端到端能否取到歌**待核实**（需登录态实测）
+- 「收藏的歌单」走 `user.get_fav_songlist`，当前账号 total=0 返回空**待核实**（是账号没收藏还是字段没吃透）
