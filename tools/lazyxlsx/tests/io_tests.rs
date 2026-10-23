@@ -547,3 +547,68 @@ fn read_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     }
     out
 }
+
+fn change_at(a1: &str, value: &str) -> CellChange {
+    CellChange {
+        sheet_index: 0,
+        address: CellAddress::from_a1(a1).expect("a1"),
+        before: String::new(),
+        value: value.to_string(),
+    }
+}
+
+fn patched(xml: &str, edits: &[CellChange]) -> String {
+    let out = lazyxlsx::io::io_xml::patch_sheet_xml(xml.as_bytes(), edits.iter().collect())
+        .expect("patch");
+    String::from_utf8(out).expect("utf8")
+}
+
+#[test]
+fn patch_inserts_missing_cell_in_column_order_inheriting_nothing() {
+    let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="C1"><v>3</v></c></row></sheetData></worksheet>"#;
+    let out = patched(xml, &[change_at("B1", "x")]);
+    let a = out.find(r#"r="A1""#).expect("A1");
+    let b = out.find(r#"r="B1""#).expect("B1");
+    let c = out.find(r#"r="C1""#).expect("C1");
+    assert!(a < b && b < c, "{out}");
+    assert!(out.contains(r#"<c r="B1" t="inlineStr"><is><t xml:space="preserve">x</t></is></c>"#));
+}
+
+#[test]
+fn patch_appends_cell_at_row_end_and_creates_missing_row_in_order() {
+    let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="3"><c r="A3"><v>3</v></c></row></sheetData></worksheet>"#;
+    let out = patched(xml, &[change_at("B1", "7"), change_at("A2", "mid")]);
+    assert!(
+        out.contains(r#"<c r="A1"><v>1</v></c><c r="B1"><v>7</v></c></row>"#),
+        "{out}"
+    );
+    let r1 = out.find(r#"<row r="1""#).expect("r1");
+    let r2 = out.find(r#"<row r="2""#).expect("r2");
+    let r3 = out.find(r#"<row r="3""#).expect("r3");
+    assert!(r1 < r2 && r2 < r3, "{out}");
+}
+
+#[test]
+fn patch_handles_self_closing_row_and_empty_sheet_data() {
+    let xml = r#"<worksheet><sheetData><row r="1"/></sheetData></worksheet>"#;
+    let out = patched(xml, &[change_at("A1", "9")]);
+    assert!(
+        out.contains(r#"<row r="1"><c r="A1"><v>9</v></c></row>"#),
+        "{out}"
+    );
+
+    let xml = r#"<worksheet><sheetData/></worksheet>"#;
+    let out = patched(xml, &[change_at("A2", "z")]);
+    assert!(
+        out.contains(r#"<sheetData><row r="2"><c r="A2" t="inlineStr">"#),
+        "{out}"
+    );
+    assert!(out.contains("</sheetData>"), "{out}");
+}
+
+#[test]
+fn patch_self_closing_cell_does_not_leave_stray_slash() {
+    let xml = r#"<worksheet><sheetData><row r="1"><c r="A1" s="2"/></row></sheetData></worksheet>"#;
+    let out = patched(xml, &[change_at("A1", "5")]);
+    assert!(out.contains(r#"<c r="A1" s="2"><v>5</v></c>"#), "{out}");
+}

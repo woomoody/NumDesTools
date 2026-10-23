@@ -123,7 +123,132 @@ fn patch_existing_cell(xml: &mut Vec<u8>, change: &CellChange) -> Result<(), Xls
         xml.splice(start..body_end + close.len(), replacement);
         return Ok(());
     }
-    Err(XlsxError::MissingCell(target))
+    insert_missing_cell(xml, change)
+}
+
+/// 目标格在 XML 里不存在（整行空白的稀疏表常见）：按行号/列序补一个 `<c>`，必要时补 `<row>`。
+fn insert_missing_cell(xml: &mut Vec<u8>, change: &CellChange) -> Result<(), XlsxError> {
+    let target = change.address.to_a1();
+    let cell = build_cell(
+        format!(r#"<c r="{target}">"#).as_bytes(),
+        None,
+        &change.value,
+    )?;
+    let row_no = change.address.row + 1;
+    let sheet_data = find_bytes(xml, b"<sheetData")
+        .ok_or_else(|| XlsxError::MalformedWorksheet(target.clone()))?;
+    let open_end = sheet_data
+        + xml[sheet_data..]
+            .iter()
+            .position(|b| *b == b'>')
+            .ok_or_else(|| XlsxError::MalformedWorksheet(target.clone()))?;
+    if xml[open_end - 1] == b'/' {
+        // <sheetData/> 自闭合：展开后放入新行
+        let row = [
+            format!(r#"<row r="{row_no}">"#).as_bytes(),
+            &cell,
+            b"</row></sheetData>",
+        ]
+        .concat();
+        xml.splice(open_end - 1..=open_end, [b">".as_slice(), &row].concat());
+        return Ok(());
+    }
+    let mut cursor = open_end + 1;
+    while let Some(rel) = find_bytes(&xml[cursor..], b"<row") {
+        let start = cursor + rel;
+        let header_end = start
+            + xml[start..]
+                .iter()
+                .position(|b| *b == b'>')
+                .ok_or_else(|| XlsxError::MalformedWorksheet(target.clone()))?;
+        let found = row_number(&xml[start..=header_end]).unwrap_or(0);
+        if found > row_no {
+            let row = [
+                format!(r#"<row r="{row_no}">"#).as_bytes(),
+                &cell,
+                b"</row>",
+            ]
+            .concat();
+            xml.splice(start..start, row);
+            return Ok(());
+        }
+        if found == row_no {
+            return insert_into_row(xml, start, header_end, &cell, change);
+        }
+        cursor = header_end + 1;
+    }
+    let end = find_bytes(&xml[open_end..], b"</sheetData>")
+        .map(|o| open_end + o)
+        .ok_or(XlsxError::MalformedWorksheet(target))?;
+    let row = [
+        format!(r#"<row r="{row_no}">"#).as_bytes(),
+        &cell,
+        b"</row>",
+    ]
+    .concat();
+    xml.splice(end..end, row);
+    Ok(())
+}
+
+fn row_number(header: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(header).ok()?;
+    let rest = &text[text.find(" r=")? + 3..];
+    let quote = rest.chars().next()?;
+    let value = &rest[1..];
+    value[..value.find(quote)?].parse().ok()
+}
+
+fn insert_into_row(
+    xml: &mut Vec<u8>,
+    start: usize,
+    header_end: usize,
+    cell: &[u8],
+    change: &CellChange,
+) -> Result<(), XlsxError> {
+    let target = change.address.to_a1();
+    if xml[header_end - 1] == b'/' {
+        // <row r="N"/> 自闭合：展开
+        let open = xml[start..header_end - 1].to_vec();
+        let new = [open.as_slice(), b">", cell, b"</row>"].concat();
+        xml.splice(start..=header_end, new);
+        return Ok(());
+    }
+    let row_end = find_bytes(&xml[header_end..], b"</row>")
+        .map(|o| header_end + o)
+        .ok_or_else(|| XlsxError::MalformedWorksheet(target.clone()))?;
+    let mut cursor = header_end + 1;
+    while cursor < row_end {
+        let Some(rel) = find_cell_start(&xml[cursor..row_end]) else {
+            break;
+        };
+        let cell_start = cursor + rel;
+        let cell_header_end = cell_start
+            + xml[cell_start..]
+                .iter()
+                .position(|b| *b == b'>')
+                .ok_or_else(|| XlsxError::MalformedWorksheet(target.clone()))?;
+        let col = cell_column(&xml[cell_start..=cell_header_end]).unwrap_or(0);
+        if col > change.address.col {
+            xml.splice(cell_start..cell_start, cell.to_vec());
+            return Ok(());
+        }
+        cursor = if xml[cell_header_end - 1] == b'/' {
+            cell_header_end + 1
+        } else {
+            find_bytes(&xml[cell_header_end..row_end], b"</c>")
+                .map_or(row_end, |o| cell_header_end + o + 4)
+        };
+    }
+    xml.splice(row_end..row_end, cell.to_vec());
+    Ok(())
+}
+
+fn cell_column(header: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(header).ok()?;
+    let rest = &text[text.find(" r=")? + 3..];
+    let quote = rest.chars().next()?;
+    let value = &rest[1..];
+    CellAddress::from_a1(&value[..value.find(quote)?]).map(|a| a.col)
 }
 
 fn find_cell_start(bytes: &[u8]) -> Option<usize> {
@@ -158,7 +283,9 @@ fn build_cell(header: &[u8], body: Option<&[u8]>, value: &str) -> Result<Vec<u8>
     let open_end = header_text
         .find('>')
         .ok_or_else(|| XlsxError::MalformedWorksheet(String::from("cell header")))?;
-    let mut attrs = header_text[2..open_end].replace(" t=\"s\"", "");
+    let mut attrs = header_text[2..open_end]
+        .trim_end_matches('/')
+        .replace(" t=\"s\"", "");
     attrs = attrs.replace(" t=\"inlineStr\"", "");
     attrs = attrs.replace(" t=\"str\"", "");
     attrs = attrs.replace(" t=\"n\"", "");
