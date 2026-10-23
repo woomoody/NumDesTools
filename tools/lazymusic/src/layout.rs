@@ -84,11 +84,11 @@ pub fn playback_viz_height(h: u16, compact: bool) -> u16 {
     if compact {
         0
     } else if h >= 30 {
-        5
+        7
     } else if h >= 22 {
-        3
+        5
     } else {
-        2
+        3
     }
 }
 
@@ -163,9 +163,9 @@ mod tests {
     #[test]
     fn playback_viz_height_hidden_when_compact() {
         assert_eq!(playback_viz_height(40, true), 0);
-        assert_eq!(playback_viz_height(40, false), 5);
-        assert_eq!(playback_viz_height(22, false), 3);
-        assert_eq!(playback_viz_height(21, false), 2);
+        assert_eq!(playback_viz_height(40, false), 7);
+        assert_eq!(playback_viz_height(22, false), 5);
+        assert_eq!(playback_viz_height(21, false), 3);
     }
 
     #[test]
@@ -177,7 +177,12 @@ mod tests {
 
     #[test]
     fn centered_clamps_to_area() {
-        let area = Rect { x: 0, y: 0, width: 10, height: 6 };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 6,
+        };
         let c = centered(area, 4, 2);
         assert_eq!((c.x, c.y, c.width, c.height), (3, 2, 4, 2));
         // 比区域还大就退到区域本身，不越界
