@@ -252,6 +252,10 @@ impl App {
         if self.viz.is_empty() {
             return;
         }
+        // 暂停/没歌时目标恒为 0：环回在系统静音时不出数据包，采集端会停在最后一帧
+        if self.paused || self.now.is_none() {
+            self.viz.iter_mut().for_each(|v| *v = 0.0);
+        }
         if self.viz_disp.len() != self.viz.len() {
             self.viz_disp = self.viz.clone();
             return;
@@ -877,6 +881,32 @@ pub fn prev_index(mode: PlayMode, cur: usize, len: usize, rng: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectrum_decays_to_zero_while_paused_even_if_capture_is_stuck() {
+        let mut app = App::new();
+        app.viz = vec![0.9; 8];
+        app.viz_disp = vec![0.9; 8];
+        app.now = Some(Song::default());
+        app.paused = true;
+        for _ in 0..60 {
+            app.tick_viz(0.05);
+        }
+        assert!(app.viz_disp.iter().all(|v| *v < 0.01), "{:?}", app.viz_disp);
+    }
+
+    #[test]
+    fn spectrum_keeps_following_target_while_playing() {
+        let mut app = App::new();
+        app.viz = vec![0.9; 8];
+        app.viz_disp = vec![0.0; 8];
+        app.now = Some(Song::default());
+        app.paused = false;
+        for _ in 0..20 {
+            app.tick_viz(0.05);
+        }
+        assert!(app.viz_disp.iter().all(|v| *v > 0.8), "{:?}", app.viz_disp);
+    }
 
     #[test]
     fn play_modes_advance_correctly() {
