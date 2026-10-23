@@ -582,7 +582,7 @@ fn run(quality: String, cfg: config::Config, startup_check: bool) -> Result<(), 
 /// 启动流程：账号 + 来源树 + 存档恢复（终端接管之前跑，无头自检也调它）
 fn bootstrap(ctl: &mut Ctl, cfg: &config::Config) -> App {
     let mut app = App::new();
-    app.disc_aspect = cfg.disc_aspect.unwrap_or(2.0);
+    app.disc_aspect = cfg.disc_aspect.unwrap_or(2.2);
 
     // 初始音量
     app.volume = cfg

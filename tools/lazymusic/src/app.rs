@@ -354,7 +354,7 @@ impl App {
             last_rms: 0.0,
             cover_theme: false,
             cover: None,
-            disc_aspect: 2.0,
+            disc_aspect: 2.2,
             loading: None,
             hit: HitAreas::default(),
             disc_angle: 0.0,

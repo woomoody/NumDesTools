@@ -55,9 +55,9 @@ volume = 100
 # 播放条上的频谱（WASAPI 环回，默认开）
 viz = true
 
-# 终端字符格的高/宽比（唱片要画成正圆就靠它；看起来是椭圆就调这个，常见 1.8~2.2）
-# Windows Terminal 常见字体默认 2.0
-disc_aspect = 2.0
+# 终端字符格的高/宽比（唱片要画成正圆就靠它）：盘看起来竖长就调大，横扁就调小
+# JetBrains Mono 约 2.2，多数字体 1.8~2.2
+disc_aspect = 2.2
 "##;
 
 pub fn load() -> Config {
@@ -149,6 +149,6 @@ mod tests {
         assert_eq!(cfg.quality.as_deref(), Some("auto"));
         assert_eq!(cfg.volume, Some(100));
         assert_eq!(cfg.viz, Some(true));
-        assert_eq!(cfg.disc_aspect, Some(2.0));
+        assert_eq!(cfg.disc_aspect, Some(2.2));
     }
 }
