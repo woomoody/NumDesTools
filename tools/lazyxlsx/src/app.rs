@@ -242,6 +242,11 @@ pub enum AppAction {
     EditChar(char),
     EditLeft,
     EditRight,
+    EditHome,
+    EditEnd,
+    EditWordLeft,
+    EditWordRight,
+    EditKillToStart,
     Backspace,
     Delete,
     CommitEdit,
@@ -2014,7 +2019,10 @@ impl App {
         let content = if shown.is_empty() {
             String::from("（空）")
         } else {
-            shown.replace("\r\n", "↵").replace(['\n', '\r'], "↵").replace('\t', "→")
+            shown
+                .replace("\r\n", "↵")
+                .replace(['\n', '\r'], "↵")
+                .replace('\t', "→")
         };
         let kind = match self.column_type_hint(self.cursor.col) {
             Some(ValueType::Int) => "int",
@@ -2023,7 +2031,11 @@ impl App {
             Some(ValueType::Text) => "string",
             None => "-",
         };
-        let formula = if self.cursor_is_formula() { "·公式" } else { "" };
+        let formula = if self.cursor_is_formula() {
+            "·公式"
+        } else {
+            ""
+        };
         format!(
             "{}{}  {kind}{formula}  {content}",
             column_label(self.cursor.col),
@@ -3017,7 +3029,11 @@ mod tests {
     fn detail_line_marks_empty_cell_and_formula() {
         let mut app = test_app();
         app.cursor = CellAddress { row: 5, col: 0 };
-        assert!(app.detail_line().contains("（空）"), "{}", app.detail_line());
+        assert!(
+            app.detail_line().contains("（空）"),
+            "{}",
+            app.detail_line()
+        );
 
         put(&mut app, 6, 0, "42");
         app.formula_sheet = Some(app.sheet_index);
@@ -3044,7 +3060,10 @@ mod tests {
         app.cursor = CellAddress { row: 10, col: 30 };
         app.ensure_cursor_visible();
         let (row_off, col_off) = (app.row_offset, app.col_offset);
-        assert!(col_off > 0, "前提：光标在第 30 列时应已横向滚动，实际 {col_off}");
+        assert!(
+            col_off > 0,
+            "前提：光标在第 30 列时应已横向滚动，实际 {col_off}"
+        );
 
         apply_action(&mut app, AppAction::BeginEdit).expect("begin edit");
         assert_eq!(app.mode, Mode::Insert);

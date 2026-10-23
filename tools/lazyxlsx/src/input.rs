@@ -70,6 +70,9 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
             KeyCode::Char('s') => Some(AppAction::Save),
+            KeyCode::Left if mode == Mode::Insert => Some(AppAction::EditWordLeft),
+            KeyCode::Right if mode == Mode::Insert => Some(AppAction::EditWordRight),
+            KeyCode::Char('u') if mode == Mode::Insert => Some(AppAction::EditKillToStart),
             KeyCode::Char('o') if mode == Mode::Normal => Some(AppAction::BeginOpenPicker),
             KeyCode::Char('d') if mode == Mode::Normal => {
                 Some(AppAction::FullPage { row_delta: 1 })
@@ -162,6 +165,8 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Enter => Some(AppAction::CommitEdit),
             KeyCode::Left => Some(AppAction::EditLeft),
             KeyCode::Right => Some(AppAction::EditRight),
+            KeyCode::Home => Some(AppAction::EditHome),
+            KeyCode::End => Some(AppAction::EditEnd),
             KeyCode::Backspace => Some(AppAction::Backspace),
             KeyCode::Delete => Some(AppAction::Delete),
             KeyCode::Char(c) => Some(AppAction::EditChar(c)),

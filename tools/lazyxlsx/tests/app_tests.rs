@@ -1317,7 +1317,11 @@ fn detail_bar_shows_full_text_when_terminal_is_tall_enough() {
         .set(CellAddress { row: 6, col: 2 }, long.to_string());
     app.cursor = CellAddress { row: 6, col: 2 };
     let mut terminal = Terminal::new(TestBackend::new(100, 28)).expect("terminal");
-    terminal.draw(|frame| { tui::draw(frame, &app); }).expect("draw");
+    terminal
+        .draw(|frame| {
+            tui::draw(frame, &app);
+        })
+        .expect("draw");
 
     let screen = screen_lines(&terminal);
     // TestBackend 给每个宽字符后面补一个占位空格；内容本身不含空格，去掉再比
@@ -1345,6 +1349,86 @@ fn detail_bar_is_hidden_in_short_terminal_to_keep_grid_rows() {
     let app = large_app();
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("terminal");
     let mut geometry = None;
-    terminal.draw(|frame| geometry = Some(tui::draw(frame, &app))).expect("draw");
-    assert_eq!(geometry.unwrap().visible_rows, 13, "20 行终端不能被详情栏挤掉表格行");
+    terminal
+        .draw(|frame| geometry = Some(tui::draw(frame, &app)))
+        .expect("draw");
+    assert_eq!(
+        geometry.unwrap().visible_rows,
+        13,
+        "20 行终端不能被详情栏挤掉表格行"
+    );
+}
+
+fn editing(text: &str, caret: usize) -> App {
+    let mut app = sample_app();
+    app.mode = Mode::Insert;
+    app.edit_buffer = text.to_string();
+    app.edit_caret = caret;
+    app
+}
+
+#[test]
+fn edit_home_end_move_caret_to_buffer_edges() {
+    let mut app = editing("中文abc", 2);
+    apply_action(&mut app, AppAction::EditHome).expect("home");
+    assert_eq!(app.edit_caret, 0);
+    apply_action(&mut app, AppAction::EditEnd).expect("end");
+    assert_eq!(app.edit_caret, 5);
+}
+
+#[test]
+fn edit_word_jump_skips_separators_both_ways() {
+    let mut app = editing("foo bar_baz  qux", 16);
+    apply_action(&mut app, AppAction::EditWordLeft).expect("w-left");
+    assert_eq!(app.edit_caret, 13);
+    apply_action(&mut app, AppAction::EditWordLeft).expect("w-left");
+    assert_eq!(app.edit_caret, 4);
+    apply_action(&mut app, AppAction::EditWordRight).expect("w-right");
+    assert_eq!(app.edit_caret, 11);
+    app.edit_caret = 0;
+    apply_action(&mut app, AppAction::EditWordRight).expect("w-right");
+    assert_eq!(app.edit_caret, 3);
+}
+
+#[test]
+fn edit_kill_to_start_keeps_text_after_caret() {
+    let mut app = editing("abcdef", 3);
+    apply_action(&mut app, AppAction::EditKillToStart).expect("ctrl-u");
+    assert_eq!(app.edit_buffer, "def");
+    assert_eq!(app.edit_caret, 0);
+}
+
+#[test]
+fn edit_mode_maps_home_end_ctrl_arrows_and_ctrl_u() {
+    let key = |code, modifiers| {
+        map_event(
+            Event::Key(KeyEvent::new_with_kind(
+                code,
+                modifiers,
+                KeyEventKind::Press,
+            )),
+            Mode::Insert,
+            test_grid(),
+        )
+    };
+    assert!(matches!(
+        key(KeyCode::Home, KeyModifiers::NONE),
+        Some(AppAction::EditHome)
+    ));
+    assert!(matches!(
+        key(KeyCode::End, KeyModifiers::NONE),
+        Some(AppAction::EditEnd)
+    ));
+    assert!(matches!(
+        key(KeyCode::Left, KeyModifiers::CONTROL),
+        Some(AppAction::EditWordLeft)
+    ));
+    assert!(matches!(
+        key(KeyCode::Right, KeyModifiers::CONTROL),
+        Some(AppAction::EditWordRight)
+    ));
+    assert!(matches!(
+        key(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        Some(AppAction::EditKillToStart)
+    ));
 }

@@ -297,6 +297,37 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::EditRight if app.mode == Mode::Insert => {
             app.edit_caret = (app.edit_caret + 1).min(app.edit_buffer.chars().count());
         }
+        AppAction::EditHome if app.mode == Mode::Insert => app.edit_caret = 0,
+        AppAction::EditEnd if app.mode == Mode::Insert => {
+            app.edit_caret = app.edit_buffer.chars().count();
+        }
+        AppAction::EditWordLeft if app.mode == Mode::Insert => {
+            let chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let mut i = app.edit_caret.min(chars.len());
+            while i > 0 && !is_word_char(chars[i - 1]) {
+                i -= 1;
+            }
+            while i > 0 && is_word_char(chars[i - 1]) {
+                i -= 1;
+            }
+            app.edit_caret = i;
+        }
+        AppAction::EditWordRight if app.mode == Mode::Insert => {
+            let chars = app.edit_buffer.chars().collect::<Vec<_>>();
+            let mut i = app.edit_caret.min(chars.len());
+            while i < chars.len() && !is_word_char(chars[i]) {
+                i += 1;
+            }
+            while i < chars.len() && is_word_char(chars[i]) {
+                i += 1;
+            }
+            app.edit_caret = i;
+        }
+        AppAction::EditKillToStart if app.mode == Mode::Insert => {
+            let caret = app.edit_caret.min(app.edit_buffer.chars().count());
+            app.edit_buffer = app.edit_buffer.chars().skip(caret).collect();
+            app.edit_caret = 0;
+        }
         AppAction::Backspace if app.mode == Mode::Insert => {
             let mut chars = app.edit_buffer.chars().collect::<Vec<_>>();
             let caret = app.edit_caret.min(chars.len());
@@ -1324,4 +1355,9 @@ fn request_quit(app: &mut App) {
         return;
     }
     app.quit_requested = true;
+}
+
+/// 词字符：字母数字（含中文）与下划线；其余算分隔符
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
