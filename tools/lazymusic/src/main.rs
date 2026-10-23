@@ -3,6 +3,7 @@
 mod app;
 mod backend;
 mod mpv;
+mod theme;
 mod ui;
 
 use app::{App, Focus, View};
@@ -394,7 +395,7 @@ fn main() {
     // 配置：首次运行写示例，然后生效（命令行 -q 优先于配置）
     config::ensure_sample();
     let cfg = config::load();
-    ui::set_theme(cfg.accent);
+    theme::set_theme(cfg.accent);
     let quality = if !quality_from_cli {
         cfg.quality.clone().unwrap_or(quality)
     } else {
@@ -788,7 +789,7 @@ fn event_loop(
                     let accent = data.accent;
                     app.cover = Some(data);
                     let _ = accent;
-                    ui::set_cover_accent(app.accent_override());
+                    theme::set_cover_accent(app.accent_override());
                 }
                 LoadMsg::Preload(song, idx, url) => {
                     // 期间用户可能手动跳歌了：只有"它仍是下一首"才接上
@@ -1155,7 +1156,7 @@ fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('i') => {
             app.cover_theme = !app.cover_theme;
             let a = app.accent_override();
-            ui::set_cover_accent(a);
+            theme::set_cover_accent(a);
             app.status = if app.cover_theme {
                 "配色：跟随封面".into()
             } else {

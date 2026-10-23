@@ -2,93 +2,32 @@
 
 use crate::app::{App, Focus, View};
 use crate::backend::fmt_time;
+use crate::theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
-// 配色：主色可从 config.toml 覆盖（默认薄荷绿）
-const DEF_ACCENT: (u8, u8, u8) = (120, 200, 160);
-const DIM: Color = Color::Rgb(126, 132, 140);
-const LYR: Color = Color::Rgb(198, 198, 132);
-
-static THEME: std::sync::OnceLock<(u8, u8, u8)> = std::sync::OnceLock::new();
-/// 封面主色（i 开启"跟随封面"时覆盖配置主色）
-static COVER_ACCENT: std::sync::Mutex<Option<(u8, u8, u8)>> = std::sync::Mutex::new(None);
-
-/// 设置/清除封面主色（None = 用配置里的主色）
-pub fn set_cover_accent(rgb: Option<(u8, u8, u8)>) {
-    // 封面色只当作"低饱和暗色"用：混到主色里、亮度压下来，避免亮红/亮黄扎眼
-    let muted = rgb.map(|(r, g, b)| {
-        let base = THEME.get().copied().unwrap_or(DEF_ACCENT);
-        let mix = |c: u8, t: u8| -> u8 {
-            (((c as f32) * 0.45 + (t as f32) * 0.55) * 0.62).clamp(0.0, 255.0) as u8
-        };
-        (mix(r, base.0), mix(g, base.1), mix(b, base.2))
-    });
-    if let Ok(mut c) = COVER_ACCENT.lock() {
-        *c = muted;
-    }
-}
-
-/// 启动时调一次，把配置里的主色装进来
-pub fn set_theme(rgb: Option<(u8, u8, u8)>) {
-    let _ = THEME.set(rgb.unwrap_or(DEF_ACCENT));
-}
-
-fn accent_rgb() -> (u8, u8, u8) {
-    if let Ok(c) = COVER_ACCENT.lock() {
-        if let Some(rgb) = *c {
-            return rgb;
-        }
-    }
-    THEME.get().copied().unwrap_or(DEF_ACCENT)
-}
-
-fn accent() -> Color {
-    let (r, g, b) = accent_rgb();
-    Color::Rgb(r, g, b)
-}
-
-/// 主色的暗版（进度条已播段/次要强调）
-fn accent_soft() -> Color {
-    let (r, g, b) = accent_rgb();
-    Color::Rgb(
-        (r as f32 * 0.72) as u8,
-        (g as f32 * 0.75) as u8,
-        (b as f32 * 0.76) as u8,
-    )
-}
-
-/// 选中行底色：主色压暗到很低饱和
-fn sel_bg() -> Color {
-    let (r, g, b) = accent_rgb();
-    Color::Rgb(
-        (r as f32 * 0.17) as u8 + 8,
-        (g as f32 * 0.17) as u8 + 10,
-        (b as f32 * 0.19) as u8 + 12,
-    )
-}
-
 use ratatui::widgets::block::BorderType;
 
 /// 统一外观：圆角边框 + 只有聚焦面板亮边
 fn pane(title: impl Into<String>, focused: bool) -> Block<'static> {
+    let t = theme::theme();
+    let edge = if focused { t.accent } else { t.border };
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .title(title.into())
-        .title_style(Style::default().fg(if focused { accent() } else { DIM }))
-        .border_style(Style::default().fg(if focused { accent() } else { DIM }))
+        .title_style(Style::default().fg(edge))
+        .border_style(Style::default().fg(edge))
 }
 
 /// 选中行：低饱和底色 + 主色字（替代黑底荧光块）
 fn sel_style() -> Style {
-    // 暗色风格：选中行只是"提亮一点 + 压暗的底色"，不用主色荧光字（扎眼）
     Style::default()
-        .fg(Color::Rgb(206, 218, 212))
-        .bg(sel_bg())
+        .fg(theme::theme().fg)
+        .bg(theme::sel_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -161,7 +100,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
     let playing_mid = app.now.as_ref().map(|s| s.mid.clone()).unwrap_or_default();
     let header = Row::new(vec!["#", "标题", "歌手", "时长"])
-        .style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
+        .style(Style::default().fg(theme::theme().dim).add_modifier(Modifier::BOLD));
     let rows: Vec<Row> = app
         .queue
         .iter()
@@ -181,7 +120,7 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(fmt_time(s.duration as f64)),
             ])
             .style(if cur {
-                Style::default().fg(accent()).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             })
@@ -207,12 +146,12 @@ fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(accent())),
+            .border_style(Style::default().fg(theme::theme().accent)),
     )
     .row_highlight_style(
         Style::default()
             .fg(Color::Black)
-            .bg(accent())
+            .bg(theme::theme().accent)
             .add_modifier(Modifier::BOLD),
     )
     .highlight_symbol("▶ ");
@@ -237,7 +176,7 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
                 if let Some(g) = it.group.clone() {
                     items.push(ListItem::new(Line::from(Span::styled(
                         format!("  {g}"),
-                        Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+                        Style::default().fg(theme::theme().dim).add_modifier(Modifier::BOLD),
                     ))));
                 }
                 last_group = it.group.clone();
@@ -249,7 +188,7 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
             };
             let mut spans = vec![Span::raw(format!("  {mark} {}", it.name))];
             if let Some(c) = it.count {
-                spans.push(Span::styled(format!("  ({c})"), Style::default().fg(DIM)));
+                spans.push(Span::styled(format!("  ({c})"), Style::default().fg(theme::theme().dim)));
             }
             items.push(ListItem::new(Line::from(spans)));
         }
@@ -258,13 +197,13 @@ fn draw_sources(f: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .border_style(Style::default().fg(if focused { accent() } else { DIM }));
+        .border_style(Style::default().fg(if focused { theme::theme().accent } else { theme::theme().dim }));
     let list = List::new(items)
         .block(block)
         .highlight_style(
             Style::default()
                 .fg(Color::Black)
-                .bg(accent())
+                .bg(theme::theme().accent)
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("▶ ");
@@ -285,7 +224,7 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
     }
     header_cells.push("时长".to_string());
     let header =
-        Row::new(header_cells).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
+        Row::new(header_cells).style(Style::default().fg(theme::theme().dim).add_modifier(Modifier::BOLD));
 
     // 正在载入且还没有内容：居中转个圈，让人知道在干活
     if app.songs.is_empty() {
@@ -294,12 +233,12 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("{}", app.spinner()),
-                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("正在载入 {name}…"),
-                    Style::default().fg(DIM),
+                    Style::default().fg(theme::theme().dim),
                 )),
             ];
             f.render_widget(
@@ -319,12 +258,12 @@ fn draw_songs(f: &mut Frame, app: &mut App, area: Rect) {
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("「{}」是个文件夹", app.cur_source_name()),
-                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
                     "Enter 或鼠标点一下展开（内容在左边下一层）",
-                    Style::default().fg(DIM),
+                    Style::default().fg(theme::theme().dim),
                 )),
             ])
             .alignment(ratatui::layout::Alignment::Center)
@@ -453,21 +392,21 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
                 format!("  [{}]", app.quality)
             };
             Line::from(vec![
-                Span::styled("♪ ", Style::default().fg(accent_soft())),
+                Span::styled("♪ ", Style::default().fg(theme::theme().accent_dim)),
                 Span::styled(
                     s.name.clone(),
-                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("  {}", s.singer), Style::default().fg(DIM)),
+                Span::styled(format!("  {}", s.singer), Style::default().fg(theme::theme().dim)),
                 Span::styled(
                     format!("{q}  {}  🔊{}", app.mode.label(), app.volume),
-                    Style::default().fg(DIM),
+                    Style::default().fg(theme::theme().dim),
                 ),
             ])
         }
         None => Line::from(Span::styled(
             "在歌曲上按 Enter 开始播放",
-            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            Style::default().fg(theme::theme().dim).add_modifier(Modifier::ITALIC),
         )),
     };
     f.render_widget(Paragraph::new(line1), rows[0]);
@@ -482,16 +421,16 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
     let played: String = "━".repeat(filled);
     let rest: String = "─".repeat(bar_w.saturating_sub(filled + 1));
     let bar = Line::from(vec![
-        Span::styled(el, Style::default().fg(DIM)),
+        Span::styled(el, Style::default().fg(theme::theme().dim)),
         Span::raw(" "),
-        Span::styled(played, Style::default().fg(accent())),
+        Span::styled(played, Style::default().fg(theme::theme().accent)),
         Span::styled(
             "●",
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+            Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(rest, Style::default().fg(Color::Rgb(70, 78, 82))),
+        Span::styled(rest, Style::default().fg(theme::theme().muted)),
         Span::raw(" "),
-        Span::styled(total, Style::default().fg(DIM)),
+        Span::styled(total, Style::default().fg(theme::theme().dim)),
     ]);
     f.render_widget(Paragraph::new(bar), rows[1]);
 
@@ -507,7 +446,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, viz_h: u16) {
             } else {
                 lyric
             },
-            Style::default().fg(LYR),
+            Style::default().fg(theme::theme().lyric_active),
         ))),
         rows[3],
     );
@@ -522,7 +461,7 @@ fn viz_block(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "（频谱不可用）",
-                Style::default().fg(Color::Rgb(70, 78, 82)),
+                Style::default().fg(theme::theme().muted),
             ))),
             area,
         );
@@ -536,7 +475,7 @@ fn viz_block(f: &mut Frame, area: Rect, app: &App) {
         } else {
             &app.viz
         },
-        accent_rgb(),
+        theme::accent_rgb(),
     );
     f.render_widget(Paragraph::new(lines), area);
 }
@@ -590,11 +529,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let style = if app.input.is_some() {
         Style::default()
             .fg(Color::Black)
-            .bg(Color::Rgb(200, 200, 120))
+            .bg(theme::theme().warn)
     } else if app.logged_in {
-        Style::default().fg(DIM)
+        Style::default().fg(theme::theme().dim)
     } else {
-        Style::default().fg(Color::Rgb(220, 160, 90))
+        Style::default().fg(theme::theme().warn)
     };
     // 不管传进来的是整屏还是单行条，都画在区域最后一行（全屏视图才不会跑到顶上去）
     let bar = Rect {
@@ -653,7 +592,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     };
     let mut all: Vec<Line> = help_lines().into_iter().map(Line::from).collect();
     all.push(Line::from(""));
-    all.push(Line::from(Span::styled(who, Style::default().fg(accent()))));
+    all.push(Line::from(Span::styled(who, Style::default().fg(theme::theme().accent))));
     let lines = all;
     // 高度按内容算，别再写死行数（写死会把「扫码登录」这种尾部条目裁掉）
     let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2).max(3));
@@ -670,7 +609,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" 帮助 ")
-                .border_style(Style::default().fg(accent())),
+                .border_style(Style::default().fg(theme::theme().accent)),
         )
         .wrap(Wrap { trim: true });
     f.render_widget(p, rect);
@@ -780,7 +719,7 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect) {
             disc_area.height as usize,
             app.disc_angle,
             img,
-            accent_rgb(),
+            theme::accent_rgb(),
         );
         f.render_widget(Paragraph::new(disc_lines), disc_area);
     }
@@ -801,11 +740,11 @@ fn draw_now_info(f: &mut Frame, app: &App, area: Rect, lyrics: &[(f64, String)],
         Some(s) => {
             out.push(Line::from(Span::styled(
                 s.name.clone(),
-                Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
             )));
             out.push(Line::from(Span::styled(
                 format!("{}  ·  {}", s.singer, s.album),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::theme().dim),
             )));
             let q = if app.quality.is_empty() {
                 String::new()
@@ -819,12 +758,12 @@ fn draw_now_info(f: &mut Frame, app: &App, area: Rect, lyrics: &[(f64, String)],
             };
             out.push(Line::from(Span::styled(
                 format!("{q}{}   🔊{}{heart}", app.mode.label(), app.volume),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::theme().dim),
             )));
         }
         None => out.push(Line::from(Span::styled(
             "在歌曲上按 Enter 开始播放",
-            Style::default().fg(DIM),
+            Style::default().fg(theme::theme().dim),
         ))),
     }
 
@@ -842,9 +781,9 @@ fn draw_now_info(f: &mut Frame, app: &App, area: Rect, lyrics: &[(f64, String)],
         "─".repeat(w.saturating_sub(filled))
     );
     out.push(Line::from(vec![
-        Span::styled(format!("{} ", fmt_time(app.pos)), Style::default().fg(DIM)),
-        Span::styled(bar, Style::default().fg(accent_soft())),
-        Span::styled(format!(" {}", fmt_time(app.dur)), Style::default().fg(DIM)),
+        Span::styled(format!("{} ", fmt_time(app.pos)), Style::default().fg(theme::theme().dim)),
+        Span::styled(bar, Style::default().fg(theme::theme().accent_dim)),
+        Span::styled(format!(" {}", fmt_time(app.dur)), Style::default().fg(theme::theme().dim)),
     ]));
     out.push(Line::from(""));
 
@@ -854,17 +793,19 @@ fn draw_now_info(f: &mut Frame, app: &App, area: Rect, lyrics: &[(f64, String)],
         if lyrics.is_empty() {
             out.push(Line::from(Span::styled(
                 "（没有歌词，或还没拉到）",
-                Style::default().fg(DIM),
+                Style::default().fg(theme::theme().dim),
             )));
         } else {
             let start = cur.saturating_sub(h / 2);
             for (i, (_, text)) in lyrics.iter().enumerate().skip(start).take(h) {
                 let style = if i == cur {
-                    Style::default().fg(accent()).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(theme::theme().lyric_active)
+                        .add_modifier(Modifier::BOLD)
                 } else if i < cur {
-                    Style::default().fg(Color::Rgb(96, 102, 108))
+                    Style::default().fg(theme::theme().dim)
                 } else {
-                    Style::default().fg(Color::Rgb(150, 152, 158))
+                    Style::default().fg(theme::theme().lyric)
                 };
                 out.push(Line::from(Span::styled(text.clone(), style)));
             }
@@ -932,7 +873,7 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
     if lines.is_empty() {
         f.render_widget(
             Paragraph::new("（这首歌没有歌词，或还没拉到）")
-                .style(Style::default().fg(DIM))
+                .style(Style::default().fg(theme::theme().dim))
                 .wrap(Wrap { trim: true }),
             lyric_area,
         );
@@ -950,11 +891,13 @@ fn draw_lyric_view(f: &mut Frame, app: &App, area: Rect) {
         .take(h)
         .map(|(i, (_, text))| {
             let style = if i == cur {
-                Style::default().fg(accent()).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme::theme().lyric_active)
+                    .add_modifier(Modifier::BOLD)
             } else if i < cur {
-                Style::default().fg(DIM)
+                Style::default().fg(theme::theme().dim)
             } else {
-                Style::default().fg(Color::Rgb(170, 170, 180))
+                Style::default().fg(theme::theme().lyric)
             };
             Line::from(Span::styled(text.clone(), style))
         })
@@ -972,7 +915,7 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, don
             Paragraph::new(vec![
                 Line::from(Span::styled(
                     "✓ 登录成功",
-                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme::theme().accent).add_modifier(Modifier::BOLD),
                 )),
                 Line::from("正在载入账号与歌单…"),
             ])
@@ -1024,7 +967,7 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, don
         Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(accent())),
+            .border_style(Style::default().fg(theme::theme().accent)),
     );
     f.render_widget(p, rect);
 }

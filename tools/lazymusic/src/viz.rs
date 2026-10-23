@@ -5,35 +5,14 @@
 use ratatui::style::{Color, Style as TStyle};
 use ratatui::text::{Line, Span};
 
-/// HSV → RGB（h/s/v 均为 0~1）
-fn hsv(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
-    let h = h.rem_euclid(1.0);
-    let i = (h * 6.0).floor();
-    let f = h * 6.0 - i;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    let (r, g, b) = match (i as i32).rem_euclid(6) {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    (
-        (r * 255.0).clamp(0.0, 255.0) as u8,
-        (g * 255.0).clamp(0.0, 255.0) as u8,
-        (b * 255.0).clamp(0.0, 255.0) as u8,
+/// 柱身颜色：主色的单色明度阶梯（越高越亮），不走彩虹
+fn bar_color(base: (u8, u8, u8), h_frac: f32) -> Color {
+    let k = (0.30 + 0.70 * h_frac).clamp(0.0, 1.0);
+    Color::Rgb(
+        (base.0 as f32 * k) as u8,
+        (base.1 as f32 * k) as u8,
+        (base.2 as f32 * k) as u8,
     )
-}
-
-/// 柱身颜色：暗色系，低频偏红 → 高频偏青蓝，越高的位置略亮（整体压暗，不扎眼）
-fn bar_color(x_frac: f32, h_frac: f32) -> Color {
-    let hue = 0.60 * x_frac;
-    let val = (0.28 + 0.44 * h_frac).clamp(0.0, 1.0);
-    let (r, g, b) = hsv(hue, 0.55, val);
-    Color::Rgb(r, g, b)
 }
 
 /// 最近邻取样（不做插值：相邻柱要有差别，才看得出"一根一根在跳"）
@@ -57,7 +36,7 @@ pub fn spectrum(
     width: usize,
     height: usize,
     bands: &[f32],
-    _base: (u8, u8, u8),
+    base: (u8, u8, u8),
 ) -> Vec<Line<'static>> {
     const LV: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     if width == 0 || height == 0 || bands.is_empty() {
@@ -78,11 +57,6 @@ pub fn spectrum(
                 continue;
             }
             let bi = (x / step).min(cols.len().saturating_sub(1));
-            let x_frac = if nbars > 1 {
-                bi as f32 / (nbars - 1) as f32
-            } else {
-                0.0
-            };
             let v = cols.get(bi).copied().unwrap_or(0.0);
             let units = v.clamp(0.0, 1.0) * 8.0 * height as f32;
             let here = (units - from_bottom * 8.0).clamp(0.0, 8.0);
@@ -95,7 +69,7 @@ pub fn spectrum(
             };
             spans.push(Span::styled(
                 ch.to_string(),
-                TStyle::default().fg(bar_color(x_frac, h_frac)),
+                TStyle::default().fg(bar_color(base, h_frac)),
             ));
         }
         lines.push(Line::from(spans));
@@ -143,14 +117,18 @@ mod tests {
     }
 
     #[test]
-    fn colors_run_across_frequency() {
-        let Color::Rgb(r1, _, b1) = bar_color(0.0, 1.0) else {
+    fn bars_brighten_with_height() {
+        let Color::Rgb(b_r, b_g, b_b) = bar_color((120, 200, 160), 0.0) else {
             unreachable!()
         };
-        let Color::Rgb(r2, _, b2) = bar_color(1.0, 1.0) else {
+        let Color::Rgb(t_r, t_g, t_b) = bar_color((120, 200, 160), 1.0) else {
             unreachable!()
         };
-        assert!(r1 > b1, "左端应偏红，实际 {:?}", (r1, b1));
-        assert!(b2 > r2, "右端应偏蓝，实际 {:?}", (r2, b2));
+        assert!(
+            t_r > b_r && t_g > b_g && t_b > b_b,
+            "高处应比低处亮，实际 {:?} vs {:?}",
+            (b_r, b_g, b_b),
+            (t_r, t_g, t_b)
+        );
     }
 }
