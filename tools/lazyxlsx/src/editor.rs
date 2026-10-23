@@ -62,6 +62,7 @@ pub fn commit_edit(app: &mut App) -> Result<bool, AppError> {
         };
         app.undo_stack.push(CellChangeBatch {
             changes: vec![change.clone()],
+            appended_rows: 0,
         });
         app.redo_stack.clear();
         app.refresh_change(app.cursor);

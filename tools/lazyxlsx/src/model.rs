@@ -33,6 +33,8 @@ pub struct CellChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellChangeBatch {
     pub changes: Vec<CellChange>,
+    /// 该批次在表尾追加的行数：撤销时截断、重做时补回（0 = 普通单元格改动）
+    pub appended_rows: usize,
 }
 
 impl WorkbookModel {
@@ -87,6 +89,24 @@ impl SheetModel {
         }
         self.cells.extend(rows);
         self.rows = self.rows.max(self.cells.len());
+    }
+
+    /// 表尾追加 `count` 个空行（宽度补齐到 `cols`）。
+    pub fn append_blank_rows(&mut self, count: usize) {
+        let at = self.rows;
+        while self.cells.len() < at {
+            self.cells.push(Vec::new());
+        }
+        for _ in 0..count {
+            self.cells.push(vec![String::new(); self.cols]);
+        }
+        self.rows = at + count;
+    }
+
+    /// 去掉表尾 `count` 行（撤销追加行用）。
+    pub fn truncate_tail_rows(&mut self, count: usize) {
+        self.rows = self.rows.saturating_sub(count);
+        self.cells.truncate(self.rows);
     }
 
     pub fn get(&self, address: CellAddress) -> Option<&str> {

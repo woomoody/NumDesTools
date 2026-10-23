@@ -2164,7 +2164,10 @@ impl App {
         for change in &changes {
             self.refresh_change(change.address);
         }
-        self.undo_stack.push(CellChangeBatch { changes });
+        self.undo_stack.push(CellChangeBatch {
+            changes,
+            appended_rows: 0,
+        });
         self.redo_stack.clear();
         self.status = format!(
             "已向下填充 {applied} 行（{} 列 = {}）",
@@ -2746,6 +2749,13 @@ impl App {
                 .ok_or(AppError::InvalidSheet(change.sheet_index))?
                 .set(change.address, change.before.clone());
         }
+        if batch.appended_rows > 0 {
+            if let Some(change) = batch.changes.first() {
+                if let Some(sheet) = self.workbook.sheet_mut(change.sheet_index) {
+                    sheet.truncate_tail_rows(batch.appended_rows);
+                }
+            }
+        }
         if let Some(change) = batch.changes.first() {
             self.sheet_index = change.sheet_index;
             self.cursor = change.address;
@@ -2762,6 +2772,13 @@ impl App {
         let Some(batch) = self.redo_stack.pop() else {
             return Ok(());
         };
+        if batch.appended_rows > 0 {
+            if let Some(change) = batch.changes.first() {
+                if let Some(sheet) = self.workbook.sheet_mut(change.sheet_index) {
+                    sheet.append_blank_rows(batch.appended_rows);
+                }
+            }
+        }
         for change in &batch.changes {
             self.workbook
                 .sheet_mut(change.sheet_index)

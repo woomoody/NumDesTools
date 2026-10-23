@@ -443,6 +443,10 @@ fn create_dimension_fixture_xlsx(path: &Path) {
 }
 
 fn create_fixture_xlsx(path: &Path) {
+    create_fixture_with_sheet1(path, None);
+}
+
+fn create_fixture_with_sheet1(path: &Path, sheet1: Option<&str>) {
     let file = fs::File::create(path).expect("create fixture");
     let mut writer = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -502,7 +506,8 @@ fn create_fixture_xlsx(path: &Path) {
         &mut writer,
         "xl/worksheets/sheet1.xml",
         options,
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        sheet1.unwrap_or(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet>
   <sheetData>
     <row r="1">
@@ -511,6 +516,7 @@ fn create_fixture_xlsx(path: &Path) {
     </row>
   </sheetData>
 </worksheet>"#,
+        ),
     );
     write_entry(
         &mut writer,
@@ -650,4 +656,58 @@ fn append_guard_rejects_structures_that_would_break_on_new_rows() {
     }
     let far = r#"<worksheet><sheetData/><mergeCells count="1"><mergeCell ref="A9:B9"/></mergeCells></worksheet>"#;
     assert_eq!(append_blocker(far.as_bytes(), 2), None);
+}
+
+#[test]
+fn check_append_allowed_reads_sheet_xml_from_disk() {
+    let dir = TempDir::new().expect("tmpdir");
+    let file_path = dir.path().join("fixture.xlsx");
+    create_fixture_xlsx(&file_path);
+    assert_eq!(
+        lazyxlsx::io::check_append_allowed(&file_path, "Sheet1", 1).expect("check"),
+        None
+    );
+    assert!(lazyxlsx::io::check_append_allowed(&file_path, "Nope", 1).is_err());
+}
+
+#[test]
+fn addrow_survives_save_and_reload_with_next_id() {
+    use lazyxlsx::app::{apply_action, App, AppAction};
+    let dir = TempDir::new().expect("tmpdir");
+    let file_path = dir.path().join("table.xlsx");
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet><dimension ref="A1:B5"/><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>#</t></is></c><c r="B1" t="inlineStr"><is><t>name</t></is></c></row>
+<row r="2"><c r="B2" t="inlineStr"><is><t>名</t></is></c></row>
+<row r="3"><c r="B3" t="inlineStr"><is><t>string</t></is></c></row>
+<row r="4"><c r="A4" s="5"><v>1</v></c><c r="B4" t="inlineStr"><is><t>a</t></is></c></row>
+<row r="5"><c r="A5" s="5"><v>2</v></c><c r="B5" t="inlineStr"><is><t>b</t></is></c></row>
+</sheetData></worksheet>"#;
+    create_fixture_with_sheet1(&file_path, Some(sheet1));
+
+    let workbook = load_workbook(&file_path).expect("load");
+    let mut app = App::new_with_settings(workbook, None).expect("app");
+    app.set_workbook_path(&file_path);
+    apply_action(&mut app, AppAction::CommandBegin).expect("begin");
+    for c in "addrow".chars() {
+        apply_action(&mut app, AppAction::CommandChar(c)).expect("char");
+    }
+    apply_action(&mut app, AppAction::CommandSubmit).expect("submit");
+    assert!(app.status.contains("已追加第 6 行"), "{}", app.status);
+
+    save_workbook(&file_path, &app.workbook, &app.changes).expect("save");
+    let reloaded = load_workbook(&file_path).expect("reload");
+    let sheet = &reloaded.sheets[0];
+    assert_eq!(sheet.rows, 6);
+    assert_eq!(sheet.get(CellAddress { row: 5, col: 0 }), Some("3"));
+    let xml = String::from_utf8(
+        read_entries(&fs::read(&file_path).expect("bytes"))
+            .into_iter()
+            .find(|(n, _)| n == "xl/worksheets/sheet1.xml")
+            .expect("sheet1")
+            .1,
+    )
+    .expect("utf8");
+    assert!(xml.contains(r#"<dimension ref="A1:B6"/>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="A6" s="5">"#), "{xml}");
 }

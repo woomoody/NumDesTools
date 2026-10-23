@@ -205,6 +205,24 @@ pub fn load_sheet_rows(
     Ok(out)
 }
 
+/// 表尾追加行前的磁盘结构检查：返回 `Some(原因)` 表示该 sheet 含无法随新行扩展的结构。
+pub fn check_append_allowed(
+    path: &Path,
+    sheet_name: &str,
+    last_row: usize,
+) -> Result<Option<String>, XlsxError> {
+    let source_bytes = fs::read(path)?;
+    let sheet_paths = read_sheet_paths(&source_bytes)?;
+    let sheet_path = sheet_paths
+        .iter()
+        .find(|(name, _)| name == sheet_name)
+        .map(|(_, p)| p.clone())
+        .ok_or_else(|| XlsxError::MissingWorksheetXml(sheet_name.to_string()))?;
+    let mut archive = ZipArchive::new(Cursor::new(source_bytes))?;
+    let xml = read_entry_bytes(&mut archive, &sheet_path)?;
+    Ok(io_xml::append_blocker(&xml, last_row))
+}
+
 pub fn save_workbook(
     path: &Path,
     model: &WorkbookModel,

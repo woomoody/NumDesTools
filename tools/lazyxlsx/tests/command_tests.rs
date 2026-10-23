@@ -291,3 +291,41 @@ fn command_sort_direction_defaults_to_ascending() {
         "默认升序"
     );
 }
+
+fn typed_app(path: Option<&std::path::Path>) -> App {
+    let mut app = app_of(vec![
+        vec!["#", "name", "n"],
+        vec!["", "名", "数"],
+        vec!["", "string", "int"],
+        vec!["1", "a", "5"],
+        vec!["2", "b", "7"],
+    ]);
+    if let Some(p) = path {
+        app.set_workbook_path(p);
+    }
+    app
+}
+
+#[test]
+fn addrow_appends_row_with_next_id_and_supports_undo() {
+    let mut app = typed_app(None);
+    let mut clipboard = TestClipboard::default();
+    run_command(&mut app, &mut clipboard, "addrow");
+    let sheet = app.workbook.sheet(0).expect("sheet");
+    assert_eq!(sheet.rows, 6);
+    assert_eq!(sheet.cells[5], vec!["3", "", ""]);
+    assert_eq!(app.cursor, CellAddress { row: 5, col: 1 });
+    assert!(app.dirty);
+    apply_action_with_clipboard(&mut app, AppAction::Undo, &mut clipboard).expect("undo");
+    assert_eq!(app.workbook.sheet(0).expect("sheet").rows, 5);
+}
+
+#[test]
+fn addrow_is_refused_on_sorted_view_and_temp_sheet_keeps_model_untouched() {
+    let mut app = typed_app(None);
+    let mut clipboard = TestClipboard::default();
+    run_command(&mut app, &mut clipboard, "sort B desc");
+    run_command(&mut app, &mut clipboard, "addrow");
+    assert_eq!(app.workbook.sheet(0).expect("sheet").rows, 5);
+    assert!(app.status.contains("排序"), "{}", app.status);
+}

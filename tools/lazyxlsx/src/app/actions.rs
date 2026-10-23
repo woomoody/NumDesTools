@@ -757,7 +757,10 @@ fn paste_tsv(app: &mut App, text: &str, source: &str) -> Result<(), AppError> {
             .set(change.address, change.value.clone());
         app.refresh_change_at(change.sheet_index, change.address);
     }
-    app.undo_stack.push(CellChangeBatch { changes });
+    app.undo_stack.push(CellChangeBatch {
+        changes,
+        appended_rows: 0,
+    });
     app.redo_stack.clear();
     app.status = format!(
         "{source}：剪贴板 {} 字节 · 区域 {height}x{width} · 已写入 {}",
@@ -1004,6 +1007,7 @@ fn execute_command(
                 app.status = format!(":header 只支持 apply，或省略参数仅检测（收到 {rest}）");
             }
         }
+        "addrow" => add_row(app),
         "group" => {
             let mut tokens = rest.split_whitespace();
             match tokens.next() {
@@ -1415,4 +1419,88 @@ fn request_quit(app: &mut App) {
 /// 词字符：字母数字（含中文）与下划线；其余算分隔符
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// `:addrow`：在数据表末尾追加一行，`#` 列自动填 max+1。只做受限版本——
+/// 排序/筛选视图、临时表、未加载完的懒加载表、含 Table/筛选/合并等结构的 sheet 一律拒绝。
+fn add_row(app: &mut App) {
+    if app.is_temp_sheet() {
+        app.status = String::from(":addrow 不能用于只读临时表");
+        return;
+    }
+    if app.view_active() {
+        app.status = String::from(":addrow 前请先取消排序/筛选（\\ 清除）");
+        return;
+    }
+    let sheet_index = app.sheet_index;
+    let Some(sheet) = app.workbook.sheet(sheet_index) else {
+        return;
+    };
+    if sheet.loaded_rows() < sheet.rows {
+        app.status = String::from(":addrow 需要整表已加载完成，请等加载结束或用 Excel");
+        return;
+    }
+    let (rows, name) = (sheet.rows, sheet.name.clone());
+    if let Some(path) = app.workbook_path() {
+        match crate::io::check_append_allowed(path, &name, rows) {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                app.status = format!(":addrow 已拒绝：{reason}");
+                return;
+            }
+            Err(err) => {
+                app.status = format!(":addrow 无法检查工作表结构：{err}");
+                return;
+            }
+        }
+    }
+    let new_row = rows;
+    let next_id = (crate::blame::ROW_DATA_START..rows)
+        .filter_map(|r| {
+            sheet
+                .get(CellAddress { row: r, col: 0 })
+                .and_then(|v| v.trim().parse::<i64>().ok())
+        })
+        .max()
+        .map(|m| m + 1);
+    let Some(sheet) = app.workbook.sheet_mut(sheet_index) else {
+        return;
+    };
+    sheet.append_blank_rows(1);
+    let mut changes = Vec::new();
+    if let Some(id) = next_id {
+        let address = CellAddress {
+            row: new_row,
+            col: 0,
+        };
+        sheet.set(address, id.to_string());
+        changes.push(CellChange {
+            sheet_index,
+            address,
+            before: String::new(),
+            value: id.to_string(),
+        });
+    }
+    app.undo_stack.push(CellChangeBatch {
+        changes: changes.clone(),
+        appended_rows: 1,
+    });
+    app.redo_stack.clear();
+    for change in &changes {
+        app.refresh_change_at(change.sheet_index, change.address);
+    }
+    app.dirty = true;
+    app.cursor = CellAddress {
+        row: new_row,
+        col: usize::from(next_id.is_some()).min(
+            app.current_sheet_rows_cols()
+                .map_or(0, |(_, c)| c.saturating_sub(1)),
+        ),
+    };
+    app.set_viewport(app.viewport_rows, app.viewport_cols);
+    app.status = format!(
+        "已追加第 {} 行{}（别的 sheet 里写死的范围引用不会自动扩展）",
+        new_row + 1,
+        next_id.map_or_else(String::new, |id| format!("，# = {id}"))
+    );
 }
