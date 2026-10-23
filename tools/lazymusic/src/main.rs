@@ -737,6 +737,7 @@ fn event_loop(
                     if ctl.loading.as_deref() == Some("songs:guess") {
                         ctl.loading = None;
                     }
+                    app.loading = None;
                     let Some(first_song) = batch.first().cloned() else {
                         continue;
                     };
@@ -970,7 +971,12 @@ fn event_loop(
                         "expired" | "error" => {
                             app.qr_data = None;
                             app.qr_remaining = None;
-                            app.status = format!("扫码登录失败/超时（{st}）：按 L 重试");
+                            let why = v.get("error").and_then(|x| x.as_str()).unwrap_or("");
+                            app.status = if why.is_empty() {
+                                format!("扫码登录失败/超时（{st}）：按 L 重试")
+                            } else {
+                                format!("扫码登录失败/超时（{st}：{why}）：按 L 重试")
+                            };
                             ctl.login_pending = None;
                         }
                         _ => {
