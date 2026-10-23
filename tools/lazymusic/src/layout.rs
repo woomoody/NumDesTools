@@ -1,4 +1,7 @@
-//! 响应式档位：按终端尺寸（先高度后宽度）分档，带滞回避免拖动窗口闪烁。
+//! 响应式档位与区域计算：按终端尺寸（先高度后宽度）分档，带滞回避免拖动窗口闪烁。
+//! 渲染里的几何布局也收在这里，ui.rs 只负责把 Widget 画到算好的 Rect 上。
+
+use ratatui::layout::Rect;
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Tier {
@@ -65,6 +68,47 @@ pub fn layout_tier(w: u16, h: u16, prev: Option<Tier>) -> Tier {
     }
 }
 
+/// 主视图（双栏）底部频谱行数：屏幕越高给越多
+pub fn viz_height(h: u16) -> u16 {
+    if h >= 30 {
+        5
+    } else if h >= 24 {
+        3
+    } else {
+        1
+    }
+}
+
+/// 播放模式底部频谱行数：窄/迷你档整个隐藏，否则随高度分档
+pub fn playback_viz_height(h: u16, compact: bool) -> u16 {
+    if compact {
+        0
+    } else if h >= 30 {
+        5
+    } else if h >= 22 {
+        3
+    } else {
+        2
+    }
+}
+
+/// 主视图左栏宽度：随终端宽一点（18~30 列），窄屏也不把歌单名截得太狠
+pub fn left_col_width(w: u16) -> u16 {
+    ((w as f32 * 0.22) as u16).clamp(18, 30)
+}
+
+/// 在 area 内居中放一个 w×h 的小框（弹出层用）
+pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +150,38 @@ mod tests {
             assert_eq!(layout_tier(w, h, Some(Tier::Wide)), Tier::Mini, "{w}x{h}");
             assert_eq!(layout_tier(w, h, None), Tier::Mini, "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn viz_height_scales_with_height() {
+        assert_eq!(viz_height(30), 5);
+        assert_eq!(viz_height(24), 3);
+        assert_eq!(viz_height(23), 1);
+        assert_eq!(viz_height(0), 1);
+    }
+
+    #[test]
+    fn playback_viz_height_hidden_when_compact() {
+        assert_eq!(playback_viz_height(40, true), 0);
+        assert_eq!(playback_viz_height(40, false), 5);
+        assert_eq!(playback_viz_height(22, false), 3);
+        assert_eq!(playback_viz_height(21, false), 2);
+    }
+
+    #[test]
+    fn left_col_width_clamps() {
+        assert_eq!(left_col_width(80), 18);
+        assert_eq!(left_col_width(160), 30);
+        assert!(left_col_width(120) >= 18 && left_col_width(120) <= 30);
+    }
+
+    #[test]
+    fn centered_clamps_to_area() {
+        let area = Rect { x: 0, y: 0, width: 10, height: 6 };
+        let c = centered(area, 4, 2);
+        assert_eq!((c.x, c.y, c.width, c.height), (3, 2, 4, 2));
+        // 比区域还大就退到区域本身，不越界
+        let big = centered(area, 100, 100);
+        assert_eq!((big.width, big.height), (10, 6));
     }
 }

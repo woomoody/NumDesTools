@@ -2,7 +2,9 @@
 
 use crate::app::{App, Focus, View};
 use crate::backend::fmt_time;
-use crate::layout::{layout_tier, Tier};
+use crate::layout::{
+    centered, layout_tier, left_col_width, playback_viz_height, viz_height, Tier,
+};
 use crate::theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -79,13 +81,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 /// 宽/标准档：来源 + 歌曲双栏 + 完整播放条
 fn draw_main_split(f: &mut Frame, app: &mut App, area: Rect) {
     // 频谱高度跟着终端长：屏幕够高就给 5 行，够用给 3 行，实在窄就退回 1 行
-    let viz_h: u16 = if area.height >= 30 {
-        5
-    } else if area.height >= 24 {
-        3
-    } else {
-        1
-    };
+    let viz_h = viz_height(area.height);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -96,7 +92,7 @@ fn draw_main_split(f: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     // 左栏随终端宽一点（18~30 列），窄屏也不会把歌单名截得太狠
-    let left_w = ((area.width as f32 * 0.22) as u16).clamp(18, 30);
+    let left_w = left_col_width(area.width);
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(left_w), Constraint::Min(20)])
@@ -832,15 +828,7 @@ fn draw_playback_view(f: &mut Frame, app: &mut App, area: Rect, tier: Tier) {
     // 底部留一条全宽频谱（跟主视图同一套渲染，宽度越宽越细）
     // 窄/迷你档没有唱片和频谱，把空间全让给歌词
     let compact = matches!(tier, Tier::Narrow | Tier::Mini);
-    let viz_h: u16 = if compact {
-        0
-    } else if inner.height >= 30 {
-        5
-    } else if inner.height >= 22 {
-        3
-    } else {
-        2
-    };
+    let viz_h = playback_viz_height(inner.height, compact);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(8), Constraint::Length(viz_h)])
@@ -1157,17 +1145,6 @@ fn draw_qr_popup(f: &mut Frame, area: Rect, data: &str, remain: Option<u64>, don
             .border_style(Style::default().fg(theme::theme().accent)),
     );
     f.render_widget(p, rect);
-}
-
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
-    }
 }
 
 #[cfg(test)]
