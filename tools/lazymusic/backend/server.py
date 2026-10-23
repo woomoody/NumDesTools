@@ -113,8 +113,20 @@ def client(cred: Credential | None = None) -> Client:
     return Client(cred, device_path=str(DEVICE))
 
 
+for _stream in (sys.stdout, sys.stderr):
+    # Windows 管道默认走控制台代码页（GBK），Rust 侧按 UTF-8 读会乱码甚至读断
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def log(msg: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    # 日志写失败（管道被关等）不能连累业务线程，例如扫码登录线程
+    try:
+        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- 领域逻辑

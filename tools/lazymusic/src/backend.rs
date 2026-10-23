@@ -81,23 +81,11 @@ impl Backend {
         // 通道 1：后台线程逐行读 stdout（顺带把管道读走，避免写满阻塞后端），就绪行经 channel 送回
         let (tx, rx) = std::sync::mpsc::channel::<u16>();
         std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if let Some(rest) =
-                            line.trim().strip_prefix("LAZYMUSIC_BACKEND_READY port=")
-                        {
-                            if let Ok(p) = rest.trim().parse::<u16>() {
-                                let _ = tx.send(p);
-                            }
-                        }
-                    }
+            drain_lines(BufReader::new(stdout), |line| {
+                if let Some(p) = parse_ready_port(line) {
+                    let _ = tx.send(p);
                 }
-            }
+            });
         });
 
         // 通道 2：轮询端口文件。两个通道都不阻塞主线程。
@@ -193,6 +181,30 @@ impl Backend {
 
     pub fn login_status(&self) -> Result<serde_json::Value, String> {
         self.get_json("/login/status")
+    }
+}
+
+/// 解析后端就绪行里的端口
+fn parse_ready_port(line: &str) -> Option<u16> {
+    line.trim()
+        .strip_prefix("LAZYMUSIC_BACKEND_READY port=")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// 逐行读完整个管道。后端在 Windows 上可能吐 GBK 字节，按 UTF-8 严格读会返回 Err，
+/// 读线程一退出管道就没人读了，后端下一次 print 会 OSError——所以坏字节只做有损转换，不停读。
+fn drain_lines<R: BufRead>(mut reader: R, mut on_line: impl FnMut(&str)) {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => on_line(&String::from_utf8_lossy(&buf)),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
 }
 
@@ -320,6 +332,28 @@ mod tests {
         assert_eq!(pct("稻香"), "%E7%A8%BB%E9%A6%99");
         assert_eq!(pct("a b"), "a%20b");
         assert_eq!(pct("A-Z_0.9~"), "A-Z_0.9~");
+    }
+
+    #[test]
+    fn drain_lines_survives_non_utf8_and_still_finds_ready_line() {
+        // GBK 编码的「等待扫码」：严格 UTF-8 读会 Err，读线程退出后管道就没人读了
+        let mut data: Vec<u8> = vec![0xB5, 0xC8, 0xB4, 0xFD, 0xC9, 0xA8, 0xC2, 0xEB, b'\n'];
+        data.extend_from_slice(b"LAZYMUSIC_BACKEND_READY port=4321\n");
+        data.extend_from_slice(b"after\n");
+        let mut seen = Vec::new();
+        drain_lines(std::io::Cursor::new(data), |l| seen.push(l.to_string()));
+        assert_eq!(seen.len(), 3, "坏字节那一行之后还要继续读: {seen:?}");
+        assert_eq!(parse_ready_port(&seen[1]), Some(4321));
+        assert_eq!(seen[2], "after\n");
+    }
+
+    #[test]
+    fn ready_line_parsing() {
+        assert_eq!(
+            parse_ready_port("LAZYMUSIC_BACKEND_READY port=80\r\n"),
+            Some(80)
+        );
+        assert_eq!(parse_ready_port("[12:00:00] hello"), None);
     }
 
     #[test]
