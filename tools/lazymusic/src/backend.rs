@@ -67,7 +67,7 @@ impl Backend {
 
         let mut child = Command::new(&python)
             .arg(dir.join("backend/server.py"))
-            .args(["--port", "0"])
+            .args(["--port", "0", "--parent-pid", &std::process::id().to_string()])
             .current_dir(&dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))

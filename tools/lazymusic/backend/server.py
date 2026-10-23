@@ -633,11 +633,44 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
 
+def _pid_alive(pid: int) -> bool:
+    """Windows 上判断进程是否还在（不引入 psutil）。取不到句柄 = 已退出。"""
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return True
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
+
+
+def _exit_with_parent(pid: int) -> None:
+    """TUI 被直接关窗/强杀时 Rust 的 Drop 不会跑，后端靠这个自尽，免得变成孤儿。"""
+
+    def watch() -> None:
+        while _pid_alive(pid):
+            time.sleep(2)
+        log(f"父进程 {pid} 已退出，后端自行退出")
+        _cleanup_port_file()
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True, name="parent-watch").start()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--parent-pid", type=int, default=0, help="该进程退出后后端自行退出")
     a = ap.parse_args()
+    if a.parent_pid:
+        _exit_with_parent(a.parent_pid)
 
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     port = srv.server_address[1]
