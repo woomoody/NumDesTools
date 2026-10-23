@@ -2003,6 +2003,34 @@ impl App {
         self.is_formula_cell(self.cursor.row, self.cursor.col)
     }
 
+    /// 详情栏文本：`地址  类型[·公式]  完整内容`。不受列宽限制，渲染层只负责按终端宽度收尾。
+    pub fn detail_line(&self) -> String {
+        let raw = self
+            .workbook
+            .sheet(self.sheet_index)
+            .and_then(|sheet| sheet.get(self.cursor))
+            .unwrap_or("");
+        let shown = self.display_text(self.cursor.row, self.cursor.col, raw);
+        let content = if shown.is_empty() {
+            String::from("（空）")
+        } else {
+            shown.replace("\r\n", "↵").replace(['\n', '\r'], "↵").replace('\t', "→")
+        };
+        let kind = match self.column_type_hint(self.cursor.col) {
+            Some(ValueType::Int) => "int",
+            Some(ValueType::Float) => "float",
+            Some(ValueType::Bool) => "bool",
+            Some(ValueType::Text) => "string",
+            None => "-",
+        };
+        let formula = if self.cursor_is_formula() { "·公式" } else { "" };
+        format!(
+            "{}{}  {kind}{formula}  {content}",
+            column_label(self.cursor.col),
+            self.cursor.row + 1
+        )
+    }
+
     /// 该列的类型提示：读前几行里的类型 token（int/string/...）。
     pub fn column_type_hint(&self, col: usize) -> Option<ValueType> {
         let sheet = self.workbook.sheet(self.sheet_index)?;
@@ -2961,6 +2989,51 @@ mod tests {
             app.col_offset,
             cols
         );
+    }
+
+    fn put(app: &mut App, row: usize, col: usize, text: &str) {
+        app.workbook
+            .sheet_mut(app.sheet_index)
+            .unwrap()
+            .set(CellAddress { row, col }, text.to_string());
+    }
+
+    // 详情栏：不受列宽限制，长中文要能完整看到；地址、类型、公式标记一并给出
+    #[test]
+    fn detail_line_shows_full_text_address_and_type() {
+        let mut app = test_app();
+        put(&mut app, 2, 1, "int");
+        let long = "指定场景类型入口显示参数，超过列宽也必须完整可见";
+        put(&mut app, 10, 1, long);
+        app.cursor = CellAddress { row: 10, col: 1 };
+
+        let line = app.detail_line();
+        assert!(line.starts_with("B11"), "应以地址开头: {line}");
+        assert!(line.contains("int"), "应含列类型: {line}");
+        assert!(line.contains(long), "长内容不能被截断: {line}");
+    }
+
+    #[test]
+    fn detail_line_marks_empty_cell_and_formula() {
+        let mut app = test_app();
+        app.cursor = CellAddress { row: 5, col: 0 };
+        assert!(app.detail_line().contains("（空）"), "{}", app.detail_line());
+
+        put(&mut app, 6, 0, "42");
+        app.formula_sheet = Some(app.sheet_index);
+        app.formula_cells.insert((6, 0));
+        app.cursor = CellAddress { row: 6, col: 0 };
+        assert!(app.detail_line().contains("公式"), "{}", app.detail_line());
+    }
+
+    #[test]
+    fn detail_line_flattens_newlines_into_one_line() {
+        let mut app = test_app();
+        put(&mut app, 4, 0, "第一行\n第二行\t尾");
+        app.cursor = CellAddress { row: 4, col: 0 };
+        let line = app.detail_line();
+        assert!(!line.contains('\n') && !line.contains('\t'), "{line:?}");
+        assert!(line.contains("第一行") && line.contains("第二行"), "{line}");
     }
 
     // 宽表横向滚动后进入/取消编辑：视口不应该被改动（GUI 里敲字不会让表格自己滚走）

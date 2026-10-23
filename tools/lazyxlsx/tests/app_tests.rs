@@ -1294,3 +1294,57 @@ fn apply_action_dispatches_copycell_through_clipboard_aware_path() {
         app.status
     );
 }
+
+fn screen_lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area().height)
+        .map(|y| {
+            (0..buffer.area().width)
+                .map(|x| buffer.get(x, y).symbol())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+// 详情栏：高度够时常驻一行，长内容不被列宽截断；编辑态不重复显示（原值/现值区已有）
+#[test]
+fn detail_bar_shows_full_text_when_terminal_is_tall_enough() {
+    let mut app = large_app();
+    let long = "这是一段远远超过列宽的很长很长的中文配置描述";
+    app.workbook
+        .sheet_mut(0)
+        .unwrap()
+        .set(CellAddress { row: 6, col: 2 }, long.to_string());
+    app.cursor = CellAddress { row: 6, col: 2 };
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).expect("terminal");
+    terminal.draw(|frame| { tui::draw(frame, &app); }).expect("draw");
+
+    let screen = screen_lines(&terminal);
+    // TestBackend 给每个宽字符后面补一个占位空格；内容本身不含空格，去掉再比
+    let squeezed: Vec<String> = screen.iter().map(|l| l.replace(' ', "")).collect();
+    let target = long.replace(' ', "");
+    let detail = squeezed
+        .iter()
+        .find(|l| l.starts_with("C7"))
+        .expect("应有以 C7 开头的详情栏");
+    assert!(
+        detail.contains(&target),
+        "详情栏应完整含长内容:\n{}",
+        screen.join("\n")
+    );
+    // 对照：表格里同一格因列宽被截断，说明详情栏确实提供了更多信息
+    let grid = squeezed
+        .iter()
+        .find(|l| l.starts_with("│7"))
+        .expect("第 7 行");
+    assert!(!grid.contains(&target), "表格单元格应被列宽截断");
+}
+
+#[test]
+fn detail_bar_is_hidden_in_short_terminal_to_keep_grid_rows() {
+    let app = large_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("terminal");
+    let mut geometry = None;
+    terminal.draw(|frame| geometry = Some(tui::draw(frame, &app))).expect("draw");
+    assert_eq!(geometry.unwrap().visible_rows, 13, "20 行终端不能被详情栏挤掉表格行");
+}

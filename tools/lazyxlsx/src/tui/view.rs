@@ -17,14 +17,21 @@ const ROW_HEADER_WIDTH: u16 = 6;
 const MIN_COL_WIDTH: u16 = 4;
 const MAX_COL_WIDTH: u16 = 24;
 
+/// 终端至少这么高才常驻详情栏；更矮时宁可不显示，也不挤掉表格行。
+const DETAIL_BAR_MIN_HEIGHT: u16 = 24;
+
 pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
     let status_height = if app.mode == Mode::Insert { 3u16 } else { 1u16 };
+    // 编辑态的「原值/现值」区已经完整展示单元格内容，详情栏只在非编辑态出现，避免重复
+    let detail_height =
+        u16::from(app.mode != Mode::Insert && frame.size().height >= DETAIL_BAR_MIN_HEIGHT);
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(8),
+            Constraint::Length(detail_height),
             Constraint::Length(status_height),
             Constraint::Length(1),
         ])
@@ -33,8 +40,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> GridGeometry {
     draw_title(frame, areas[0], app);
     draw_tabs(frame, areas[1], app);
     let geometry = draw_grid(frame, areas[2], app);
-    draw_status(frame, areas[3], app);
-    draw_help(frame, areas[4], app);
+    if detail_height > 0 {
+        draw_detail(frame, areas[3], app);
+    }
+    draw_status(frame, areas[4], app);
+    draw_help(frame, areas[5], app);
 
     if app.mode == Mode::Help {
         draw_help_overlay(frame, frame.size());
@@ -822,6 +832,14 @@ fn render_current_edit_spans(
         spans.push(Span::styled("▏", Style::default().fg(Color::LightCyan)));
     }
     spans
+}
+
+fn draw_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let text = clip_display(&app.detail_line(), usize::from(area.width));
+    frame.render_widget(
+        Paragraph::new(Span::styled(text, Style::default().fg(Color::Gray))),
+        area,
+    );
 }
 
 fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
