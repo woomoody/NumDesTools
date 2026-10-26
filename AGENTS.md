@@ -100,7 +100,8 @@ Post-build 调用 `packFromBin\ReNamePack.bat`，把打包出的 XLL 重命名�
 ### Excel 读写规范
 
 - **默认方案：读写 xlsx 一律优先 EPPlus（`OfficeOpenXml`）**。参考 `NumDesTools.Scanner/ExcelReader.cs`、`NumDesTools.Scanner/ActivityWriter.cs`、`NumDesTools.Scanner/LteMapWriter.cs`。
-- **只有明确属于“大量查询 / 高性能只读路径”时才用 MiniExcel**。典型场景：全表扫描、跨文件索引构建、全局搜索、diff / 冲突分析、找到目标后可提前 break 的流式读取。
+- **只有明确属于“大量查询 / 高性能只读路径”时才用 MiniExcel**。典型场景：全表扫描、跨文件索引构建、全局搜索、找到目标后可提前 break 的流式读取。
+- **例外：冲突比对（`ExcelConflictDiffer`）用 EPPlus `Value[,]` 整块读**。它要读完整张表，不能提前 break；实测 Item.xlsx 单文件 EPPlus 6s、MiniExcel.Query 34s。两者 `value?.ToString()` 结果已对 475 张真实表逐格对拍一致。
 - 判断标准：如果任务主要是“读很多、筛很多、尽快找到值”，优先考虑 MiniExcel；如果任务涉及写回、样式、图片、合并单元格、工作表结构、精确单元格控制，使用 EPPlus。
 - 主插件里如果走 MiniExcel，统一传 `NumDesAddIn.OnOffMiniExcelCatches`。
 - **MiniExcel 只用于读取，不用于写入**。

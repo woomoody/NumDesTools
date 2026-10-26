@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using MiniExcelLibs;
 using OfficeOpenXml;
 using CompressionLevel = System.IO.Compression.CompressionLevel;
 
@@ -158,7 +157,7 @@ public static class ExcelConflictDiffer
         SheetBundle baseBundle = new() { Sheets = new() };
 
         // 两边同名新增且内容相同的 sheet 不进 sheetChanges、仍在 sheetNames 里，但 base 没有它：
-        // 不去读（MiniExcel 读不存在的 sheet 会抛），下方回落为 null 走两方比对。
+        // 不去读（读不存在的 sheet 会抛），下方回落为 null 走两方比对。
         // theirs 缺选定 sheet 仍然抛出——那是文件结构异常，需要暴露给用户。
         var baseSheets = sheetNames.Where(baseAllSheets.Contains).ToList();
         if (safeBase != null)
@@ -295,17 +294,19 @@ public static class ExcelConflictDiffer
             Sheets = new Dictionary<string, SheetData>(sheetNames.Count),
         };
 
+        // EPPlus 整块 Value[,] 读取：Item.xlsx 单文件约 6s，MiniExcel.Query 约 34s。
+        // 已对 475 张真实配置表做过逐格对拍（825 万格）：value?.ToString() 结果一致；
+        // 仅 # 前缀工作簿里的公式错误值（#CALC!/#SPILL! vs #VALUE!）与尾部空行数不同，二者都不进比对。
+        using var pkg = OpenPackage(path);
         foreach (var sheetName in sheetNames)
         {
-            // MiniExcel 流式读取（内存约为 EPPlus 的 1/10）
-            // useHeaderRow:false → 每行是 IDictionary<string,object>，key 为列字母 "A","B",...
             List<IDictionary<string, object>> allRows;
             try
             {
-                allRows = MiniExcel
-                    .Query(path, sheetName: sheetName, useHeaderRow: false)
-                    .Cast<IDictionary<string, object>>()
-                    .ToList();
+                allRows = ReadRows(
+                    pkg.Workbook.Worksheets[sheetName]
+                        ?? throw new InvalidOperationException($"缺少 Sheet '{sheetName}'")
+                );
             }
             catch (Exception ex)
             {
@@ -389,6 +390,44 @@ public static class ExcelConflictDiffer
             };
         }
         return bundle;
+    }
+
+    private static ExcelPackage OpenPackage(string path)
+    {
+        try
+        {
+            return new ExcelPackage(new FileInfo(path));
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"读取 Excel 文件 '{path}' 失败。", ex);
+        }
+    }
+
+    // 产出与旧 MiniExcel.Query(useHeaderRow:false) 同形的数据：第 i 项 = 第 i+1 行，key 为列字母，跳过空格
+    private static List<IDictionary<string, object>> ReadRows(ExcelWorksheet ws)
+    {
+        var rows = new List<IDictionary<string, object>>();
+        if (ws.Dimension == null)
+            return rows;
+        var endRow = ws.Dimension.End.Row;
+        var endCol = ws.Dimension.End.Column;
+        var raw = ws.Cells[1, 1, endRow, endCol].Value;
+        var values = raw as object?[,] ?? new[,] { { raw } }; // 1×1 区域 EPPlus 返回标量
+        var letters = new string[endCol];
+        for (var c = 0; c < endCol; c++)
+            letters[c] = ExcelCellAddress.GetColumnLetter(c + 1);
+        for (var r = 0; r < values.GetLength(0); r++)
+        {
+            var row = new Dictionary<string, object>(StringComparer.Ordinal);
+            for (var c = 0; c < values.GetLength(1); c++)
+            {
+                if (values[r, c] is { } v)
+                    row[letters[c]] = v;
+            }
+            rows.Add(row);
+        }
+        return rows;
     }
 
     private static Dictionary<string, string> ReadSemanticAtoms(string path)

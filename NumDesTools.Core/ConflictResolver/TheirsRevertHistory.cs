@@ -112,7 +112,7 @@ public sealed class TheirsRevertHistory : IDisposable
         return probes.Count(p => p.cell.IsRevertSuspect);
     }
 
-    // 必须与 Differ 的 MiniExcel 原始值 ToString() 同口径；.Text 是按数字格式渲染的显示文本。
+    // 必须与 Differ 的原始值 ToString() 同口径（两边都是 EPPlus Value）；.Text 是按数字格式渲染的显示文本。
     private static string CellString(ExcelWorksheet ws, int row, int col) =>
         ws.Cells[row, col].Value?.ToString() ?? string.Empty;
 
