@@ -1693,13 +1693,9 @@ fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
 /// 下一首 / 上一首（按播放模式）
 fn next_track(ctl: &mut Ctl, app: &mut App, forward: bool) {
     // 猜你喜欢是流：这批听完了就取下一批（不回头重复），批内正常前进
-    if forward && app.cur_source_id() == "songs:guess" {
-        let last = app.songs.len().saturating_sub(1);
-        let at_end = app.song_index() >= last && app.queue_pos + 1 >= app.queue.len();
-        if at_end {
-            request_guess(ctl, app, false);
-            return;
-        }
+    if forward && app.guess_batch_exhausted() {
+        request_guess(ctl, app, false);
+        return;
     }
     // 有队列就以队列为准（播放模式的推进作用在队列上）
     let (list, cur) = {

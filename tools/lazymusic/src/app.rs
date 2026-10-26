@@ -614,6 +614,15 @@ impl App {
         }
     }
 
+    /// 猜你喜欢当前播放批次是否耗尽（以实际播放队列游标为准，而非列表选中行）。
+    pub fn guess_batch_exhausted(&self) -> bool {
+        if self.cur_source_id() != "songs:guess" {
+            return false;
+        }
+        let (list, cur) = self.playing_list();
+        !list.is_empty() && cur.saturating_add(1) >= list.len()
+    }
+
     /// 预排下一首该排哪一首；None = 不该预排（猜你喜欢这批的最后一首要等新一批）
     pub fn upcoming(&self, rng: usize) -> Option<usize> {
         let (list, cur) = self.playing_list();
@@ -1288,6 +1297,36 @@ mod tests {
         app.filter = None;
         app.reapply_filter();
         assert_eq!(app.vis_len(), 3);
+    }
+
+    #[test]
+    fn guess_batch_end_uses_playback_queue_not_stale_list_selection() {
+        let mut app = App::new();
+        let guess = app.levels[0]
+            .items
+            .iter()
+            .position(|item| item.id == "songs:guess")
+            .expect("猜你喜欢来源应存在");
+        app.levels[0].state.select(Some(guess));
+        app.loaded_source_id = "songs:guess".into();
+        app.set_songs(
+            (0..3)
+                .map(|i| Song {
+                    mid: format!("g{i}"),
+                    ..Song::default()
+                })
+                .collect(),
+        );
+        app.queue_from(&app.songs.clone(), 2);
+
+        // 无缝自动切歌只推进播放队列，歌曲列表光标可能仍停在第一首。
+        app.song_state.select(Some(0));
+        assert_eq!(app.song_index(), 0);
+        assert_eq!(app.queue_pos, 2);
+        app.queue_pos = 1;
+        assert!(!app.guess_batch_exhausted(), "播放队列未到末尾时不应续批");
+        app.queue_pos = 2;
+        assert!(app.guess_batch_exhausted());
     }
 
     #[test]
