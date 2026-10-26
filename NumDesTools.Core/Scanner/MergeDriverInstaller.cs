@@ -18,12 +18,15 @@ namespace NumDesTools.Scanner;
 /// </summary>
 public static class MergeDriverInstaller
 {
-    private static readonly string InstallDir =
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NumDesTools", "Scanner"
-        );
-    private static readonly string InstallExePath = Path.Combine(InstallDir, "NumDesTools.Scanner.exe");
+    private static readonly string InstallDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "NumDesTools",
+        "Scanner"
+    );
+    private static readonly string InstallExePath = Path.Combine(
+        InstallDir,
+        "NumDesTools.Scanner.exe"
+    );
 
     public static int Run(string[] args)
     {
@@ -68,7 +71,9 @@ public static class MergeDriverInstaller
             {
                 File.Copy(InstallExePath, InstallExePath + ".bak", overwrite: true);
             }
-            catch (FileNotFoundException) { /* 首次安装无旧版 */ }
+            catch (FileNotFoundException)
+            { /* 首次安装无旧版 */
+            }
             catch (IOException) { }
             try
             {
@@ -81,7 +86,10 @@ public static class MergeDriverInstaller
         }
 
         var exe = Quote(InstallExePath);
-        var ok1 = GitConfigSet("merge.xlsx.driver", $"{ToPosixPath(exe)} --merge-driver %O %A %B %P");
+        var ok1 = GitConfigSet(
+            "merge.xlsx.driver",
+            $"{ToPosixPath(exe)} --merge-driver %O %A %B %P"
+        );
         var ok2 = GitConfigSet("merge.xlsx.name", "xlsx 三方按 key 合并 (NumDesTools Scanner)");
 
         Console.WriteLine($"[install] exe   : {InstallExePath}");
@@ -108,8 +116,8 @@ public static class MergeDriverInstaller
     private static int Uninstall(bool purgeConfig)
     {
         var selfExe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName ?? "";
-        var runningFromInstallDir = !string.IsNullOrEmpty(selfExe)
-            && PathsEqual(selfExe, InstallExePath);
+        var runningFromInstallDir =
+            !string.IsNullOrEmpty(selfExe) && PathsEqual(selfExe, InstallExePath);
 
         if (Directory.Exists(InstallDir))
         {
@@ -117,14 +125,19 @@ public static class MergeDriverInstaller
             {
                 // 正从安装目录运行：Windows 不允许删除运行中的 exe。
                 // 先把自己挪到 %TEMP%，再用 cmd 延迟清掉安装目录。
-                var selfCopy = Path.Combine(Path.GetTempPath(), "NumDesScanner_uninstall_" + Guid.NewGuid().ToString("N")[..8] + ".exe");
+                var selfCopy = Path.Combine(
+                    Path.GetTempPath(),
+                    "NumDesScanner_uninstall_" + Guid.NewGuid().ToString("N")[..8] + ".exe"
+                );
                 try
                 {
                     File.Copy(selfExe, selfCopy, overwrite: true);
                 }
                 catch (IOException ex)
                 {
-                    Console.Error.WriteLine($"[uninstall] 无法暂存自身（{ex.Message}），请手动删除 {InstallDir}");
+                    Console.Error.WriteLine(
+                        $"[uninstall] 无法暂存自身（{ex.Message}），请手动删除 {InstallDir}"
+                    );
                     return 1;
                 }
                 var psi = new System.Diagnostics.ProcessStartInfo(
@@ -136,7 +149,9 @@ public static class MergeDriverInstaller
                     UseShellExecute = false,
                 };
                 System.Diagnostics.Process.Start(psi);
-                Console.WriteLine($"[uninstall] 安装目录将在 1 秒后删除（当前从该目录运行，已延迟）：{InstallDir}");
+                Console.WriteLine(
+                    $"[uninstall] 安装目录将在 1 秒后删除（当前从该目录运行，已延迟）：{InstallDir}"
+                );
             }
             else
             {
@@ -177,12 +192,15 @@ public static class MergeDriverInstaller
 
     private static int Status()
     {
-        Console.WriteLine($"exe installed : {(File.Exists(InstallExePath) ? "yes" : "no")}  {InstallExePath}");
+        Console.WriteLine(
+            $"exe installed : {(File.Exists(InstallExePath) ? "yes" : "no")}  {InstallExePath}"
+        );
         var driver = GitConfigGet("merge.xlsx.driver");
         var name = GitConfigGet("merge.xlsx.name");
         Console.WriteLine($"merge.driver  : {driver ?? "(unset)"}");
         Console.WriteLine($"merge.name    : {name ?? "(unset)"}");
-        var installed = File.Exists(InstallExePath) && driver != null && driver.Contains("NumDesTools.Scanner");
+        var installed =
+            File.Exists(InstallExePath) && driver != null && driver.Contains("NumDesTools.Scanner");
         Console.WriteLine(installed ? "[status] OK" : "[status] NOT READY");
         return installed ? 0 : 1;
     }
@@ -193,7 +211,9 @@ public static class MergeDriverInstaller
         var (ok, _) = Git($"config --global --replace-all {key} {Quote(value)}");
         return ok;
     }
+
     private static void GitConfigUnset(string key) => Git($"config --global --unset-all {key}");
+
     private static string? GitConfigGet(string key)
     {
         var (ok, output) = Git($"config --global --get {key}");
@@ -222,8 +242,7 @@ public static class MergeDriverInstaller
         }
     }
 
-    private static string Quote(string s) =>
-        s.Contains(' ') ? $"\"{s}\"" : s;
+    private static string Quote(string s) => s.Contains(' ') ? $"\"{s}\"" : s;
 
     private static bool PathsEqual(string a, string b) =>
         string.Equals(

@@ -107,11 +107,19 @@ internal static class ConflictTui
                 ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    using var history = gitRoot == null || relativePath == null ? null
-                        : TheirsRevertHistory.TryCreate(gitRoot, relativePath);
-                    diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath,
+                    using var history =
+                        gitRoot == null || relativePath == null
+                            ? null
+                            : TheirsRevertHistory.TryCreate(gitRoot, relativePath);
+                    diff = ExcelConflictDiffer.Diff(
+                        oursPath,
+                        theirsPath,
+                        basePath,
                         requireManual: true,
-                        logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath));
+                        logicalFileName: relativePath == null
+                            ? null
+                            : Path.GetFileName(relativePath)
+                    );
                     history?.FlagReverts(diff);
                 }
             );
@@ -200,17 +208,28 @@ internal static class ConflictTui
             foreach (var sheet in diff.SheetChanges.Where(s => !s.IsResolved))
             {
                 var choices = new List<string>();
-                if (sheet.Kind is not (SheetChangeKind.RemovedByOurs or SheetChangeKind.AddedByTheirs))
+                if (
+                    sheet.Kind
+                    is not (SheetChangeKind.RemovedByOurs or SheetChangeKind.AddedByTheirs)
+                )
                     choices.Add("保留我的整张 Sheet");
-                if (sheet.Kind is not (SheetChangeKind.RemovedByTheirs or SheetChangeKind.AddedByOurs))
+                if (
+                    sheet.Kind
+                    is not (SheetChangeKind.RemovedByTheirs or SheetChangeKind.AddedByOurs)
+                )
                     choices.Add("保留他的整张 Sheet");
                 choices.Add("删除整张 Sheet");
                 choices.Add("放弃本次解决");
-                AnsiConsole.MarkupLine($"[yellow]⚠ Sheet {Markup.Escape(sheet.SheetName)}：{Markup.Escape(sheet.Reason)}[/]");
-                var selected = AnsiConsole.Prompt(new SelectionPrompt<string>()
-                    .Title("请选择此 Sheet 的最终结果（无默认）")
-                    .AddChoices(choices));
-                if (selected == "放弃本次解决") return false;
+                AnsiConsole.MarkupLine(
+                    $"[yellow]⚠ Sheet {Markup.Escape(sheet.SheetName)}：{Markup.Escape(sheet.Reason)}[/]"
+                );
+                var selected = AnsiConsole.Prompt(
+                    new SelectionPrompt<string>()
+                        .Title("请选择此 Sheet 的最终结果（无默认）")
+                        .AddChoices(choices)
+                );
+                if (selected == "放弃本次解决")
+                    return false;
                 sheet.Decision = selected switch
                 {
                     "保留我的整张 Sheet" => SheetDecision.KeepOurs,

@@ -68,7 +68,9 @@ public static class ConflictApplier
     {
         // 未决 sheet 属于配置冲突；任何入口均不得写回或 git add。
         if (diff.HasUnresolved)
-            throw new InvalidOperationException("仍有未确认的行或 sheet 决策，已阻止写回和 git add。");
+            throw new InvalidOperationException(
+                "仍有未确认的行或 sheet 决策，已阻止写回和 git add。"
+            );
 
         // 以 OURS 文件为基础复制到目标路径（若路径不同）
         if (!outPath.Equals(diff.OursPath, StringComparison.OrdinalIgnoreCase))
@@ -124,13 +126,18 @@ public static class ConflictApplier
             {
                 case SheetDecision.KeepOurs:
                     if (pkg.Workbook.Worksheets[sc.SheetName] == null)
-                        throw new InvalidOperationException($"我方没有 sheet「{sc.SheetName}」，无法保留我方。");
+                        throw new InvalidOperationException(
+                            $"我方没有 sheet「{sc.SheetName}」，无法保留我方。"
+                        );
                     break;
                 case SheetDecision.KeepTheirs:
                 {
                     using var theirsPkg = new ExcelPackage(new FileInfo(diff.TheirsPath));
-                    var srcSheet = theirsPkg.Workbook.Worksheets[sc.SheetName]
-                        ?? throw new InvalidOperationException($"对方没有 sheet「{sc.SheetName}」。");
+                    var srcSheet =
+                        theirsPkg.Workbook.Worksheets[sc.SheetName]
+                        ?? throw new InvalidOperationException(
+                            $"对方没有 sheet「{sc.SheetName}」。"
+                        );
                     if (pkg.Workbook.Worksheets[sc.SheetName] != null)
                         pkg.Workbook.Worksheets.Delete(sc.SheetName);
                     pkg.Workbook.Worksheets.Add(sc.SheetName, srcSheet);
@@ -141,7 +148,9 @@ public static class ConflictApplier
                         pkg.Workbook.Worksheets.Delete(sc.SheetName);
                     break;
                 default:
-                    throw new InvalidOperationException($"sheet「{sc.SheetName}」尚未决定，不能写回。");
+                    throw new InvalidOperationException(
+                        $"sheet「{sc.SheetName}」尚未决定，不能写回。"
+                    );
             }
         }
 

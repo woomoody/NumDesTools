@@ -16,10 +16,15 @@ public static class FileDiffDtoMapper
             OursLabel = oursLabel,
             TheirsLabel = theirsLabel,
             Sheets = diff.Sheets.Select(s => ToDto(s, changedRowsOnly)).ToList(),
-            SheetChanges = diff.SheetChanges.Select(s => new SheetChangeDto
-            {
-                SheetName = s.SheetName, Kind = s.Kind, Decision = s.Decision, Reason = s.Reason,
-            }).ToList(),
+            SheetChanges = diff
+                .SheetChanges.Select(s => new SheetChangeDto
+                {
+                    SheetName = s.SheetName,
+                    Kind = s.Kind,
+                    Decision = s.Decision,
+                    Reason = s.Reason,
+                })
+                .ToList(),
         };
 
     // changedRowsOnly 只给 Rust TUI 用：它只读非 Same 行，大表 7 万行全量序列化达 440MB；WPF 窗口要展示全表
@@ -30,7 +35,9 @@ public static class FileDiffDtoMapper
             AllColumns = sheet.AllColumns,
             TypeRow = sheet.TypeRow,
             LabelRow = sheet.LabelRow,
-            Rows = (changedRowsOnly ? sheet.Rows.Where(r => r.DiffType != RowDiffType.Same) : sheet.Rows)
+            Rows = (
+                changedRowsOnly ? sheet.Rows.Where(r => r.DiffType != RowDiffType.Same) : sheet.Rows
+            )
                 .Select(ToDto)
                 .ToList(),
         };

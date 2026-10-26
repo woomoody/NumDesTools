@@ -6,14 +6,15 @@ namespace NumDesTools.Tests.ConflictResolver;
 /// <summary>大表比对提速后的口径守护：sheet 名单与 EPPlus 一致、TUI DTO 只丢 Same 行、xlsm 纳入比对。</summary>
 public class ConflictPerfAndXlsmTests : IDisposable
 {
-    static ConflictPerfAndXlsmTests() => ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
+    static ConflictPerfAndXlsmTests() =>
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools.Tests");
 
     private readonly List<string> _tmp = [];
 
     public void Dispose()
     {
-        foreach (var f in _tmp)
-            try { File.Delete(f); } catch { /* 临时文件 */ }
+        foreach (var f in _tmp.Where(File.Exists))
+            File.Delete(f);
     }
 
     private string MakeBook(string ext, params string[] sheets)
@@ -46,7 +47,10 @@ public class ConflictPerfAndXlsmTests : IDisposable
         if (!File.Exists(path))
             return; // 只在作者机器上有真实表
         using var pkg = new ExcelPackage(new FileInfo(path));
-        Assert.Equal(pkg.Workbook.Worksheets.Select(w => w.Name).ToList(), ExcelConflictDiffer.ReadSheetNames(path));
+        Assert.Equal(
+            pkg.Workbook.Worksheets.Select(w => w.Name).ToList(),
+            ExcelConflictDiffer.ReadSheetNames(path)
+        );
     }
 
     [Theory]
@@ -63,13 +67,34 @@ public class ConflictPerfAndXlsmTests : IDisposable
     {
         RowConflict Row(string key, RowDiffType type)
         {
-            var r = new RowConflict { SheetName = "Sheet1", RowKey = key, DiffType = type, AllColumns = ["id"] };
+            var r = new RowConflict
+            {
+                SheetName = "Sheet1",
+                RowKey = key,
+                DiffType = type,
+                AllColumns = ["id"],
+            };
             if (type == RowDiffType.Modified)
-                r.Cells.Add(new CellConflict { ColName = "id", OursValue = "1", TheirsValue = "2" });
+                r.Cells.Add(
+                    new CellConflict
+                    {
+                        ColName = "id",
+                        OursValue = "1",
+                        TheirsValue = "2",
+                    }
+                );
             return r;
         }
-        var sheet = new SheetDiff("Sheet1", [Row("1", RowDiffType.Same), Row("2", RowDiffType.Modified),
-            Row("3", RowDiffType.OnlyOurs), Row("4", RowDiffType.OnlyTheirs), Row("5", RowDiffType.Same)]);
+        var sheet = new SheetDiff(
+            "Sheet1",
+            [
+                Row("1", RowDiffType.Same),
+                Row("2", RowDiffType.Modified),
+                Row("3", RowDiffType.OnlyOurs),
+                Row("4", RowDiffType.OnlyTheirs),
+                Row("5", RowDiffType.Same),
+            ]
+        );
         var diff = new FileDiff("o.xlsx", "t.xlsx", [sheet]);
 
         var full = diff.ToDto();

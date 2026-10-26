@@ -43,9 +43,14 @@ public static class ExcelConflictDiffer
     }
 
     /// <param name="basePath">merge-base 版本的 xlsx 路径，有值时对 Modified 行做三方预选</param>
-    public static FileDiff Diff(string oursPath, string theirsPath, string? basePath = null,
-        bool requireManual = false, string? logicalFileName = null,
-        Func<string, string, string, string, bool>? theirsHistoryProbe = null)
+    public static FileDiff Diff(
+        string oursPath,
+        string theirsPath,
+        string? basePath = null,
+        bool requireManual = false,
+        string? logicalFileName = null,
+        Func<string, string, string, string, bool>? theirsHistoryProbe = null
+    )
     {
         var safeOurs = EnsureXmlNamespace(oursPath);
         var safeTheirs = EnsureXmlNamespace(theirsPath);
@@ -69,14 +74,18 @@ public static class ExcelConflictDiffer
 
         // Sheet 结构只对实际配置表比较；非 $ 表维持原来的 Sheet1 约定。
         // 没有共同祖先时不能判断 sheet 是新增还是删除：保持原有逐行比较语义。
-        var relevant = safeBase == null
-            ? new List<string>()
+        var relevant =
+            safeBase == null ? new List<string>()
             : fileName.Contains('$')
                 ? oursAllSheets.Concat(theirsAllSheets).Concat(baseAllSheets).Distinct().ToList()
-                : new List<string> { oursAllSheets.FirstOrDefault(s => s == "Sheet1")
+            : new List<string>
+            {
+                oursAllSheets.FirstOrDefault(s => s == "Sheet1")
                     ?? baseAllSheets.FirstOrDefault(s => s == "Sheet1")
                     ?? theirsAllSheets.FirstOrDefault(s => s == "Sheet1")
-                    ?? oursAllSheets.FirstOrDefault() ?? "Sheet1" };
+                    ?? oursAllSheets.FirstOrDefault()
+                    ?? "Sheet1",
+            };
         var sheetChanges = new List<SheetChange>();
         foreach (var s in relevant)
         {
@@ -88,31 +97,54 @@ public static class ExcelConflictDiffer
 
             SheetChange? change = null;
             if (!inBase && inOurs && !inTheirs)
-                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByOurs,
-                    Decision = SheetDecision.KeepOurs, Reason = "我方单边新增" };
+                change = new SheetChange
+                {
+                    SheetName = s,
+                    Kind = SheetChangeKind.AddedByOurs,
+                    Decision = SheetDecision.KeepOurs,
+                    Reason = "我方单边新增",
+                };
             else if (!inBase && !inOurs && inTheirs)
-                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.AddedByTheirs,
-                    Decision = SheetDecision.KeepTheirs, Reason = "对方单边新增" };
+                change = new SheetChange
+                {
+                    SheetName = s,
+                    Kind = SheetChangeKind.AddedByTheirs,
+                    Decision = SheetDecision.KeepTheirs,
+                    Reason = "对方单边新增",
+                };
             else if (!inBase && inOurs && inTheirs)
             {
                 // 两边同名新增不能单靠 sheet 名称判定相同内容。
                 if (!SheetContentEquals(safeOurs, safeTheirs, s))
-                    change = new SheetChange { SheetName = s, Kind = SheetChangeKind.BothAddedDifferently,
-                        Decision = SheetDecision.Unresolved, Reason = "两边新增同名配置，内容不同" };
+                    change = new SheetChange
+                    {
+                        SheetName = s,
+                        Kind = SheetChangeKind.BothAddedDifferently,
+                        Decision = SheetDecision.Unresolved,
+                        Reason = "两边新增同名配置，内容不同",
+                    };
             }
             else if (inBase && !inOurs && inTheirs)
             {
                 var theirsChanged = !SheetContentEquals(safeBase!, safeTheirs, s);
-                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByOurs,
+                change = new SheetChange
+                {
+                    SheetName = s,
+                    Kind = SheetChangeKind.RemovedByOurs,
                     Decision = theirsChanged ? SheetDecision.Unresolved : SheetDecision.Delete,
-                    Reason = theirsChanged ? "我方删除、对方修改：需要人工决定" : "我方单边删除" };
+                    Reason = theirsChanged ? "我方删除、对方修改：需要人工决定" : "我方单边删除",
+                };
             }
             else if (inBase && inOurs && !inTheirs)
             {
                 var oursChanged = !SheetContentEquals(safeBase!, safeOurs, s);
-                change = new SheetChange { SheetName = s, Kind = SheetChangeKind.RemovedByTheirs,
+                change = new SheetChange
+                {
+                    SheetName = s,
+                    Kind = SheetChangeKind.RemovedByTheirs,
                     Decision = oursChanged ? SheetDecision.Unresolved : SheetDecision.Delete,
-                    Reason = oursChanged ? "对方删除、我方修改：需要人工决定" : "对方单边删除" };
+                    Reason = oursChanged ? "对方删除、我方修改：需要人工决定" : "对方单边删除",
+                };
             }
             if (change != null)
                 sheetChanges.Add(change);
@@ -154,8 +186,9 @@ public static class ExcelConflictDiffer
                 : new SheetData();
             SheetData? baseData =
                 safeBase != null && baseBundle.Sheets.TryGetValue(sheet, out var bd) ? bd : null;
-            sheetDiffs.Add(DiffSheets(requireManual, sheet, oursData, theirsData, baseData,
-                theirsHistoryProbe));
+            sheetDiffs.Add(
+                DiffSheets(requireManual, sheet, oursData, theirsData, baseData, theirsHistoryProbe)
+            );
         }
 
         if (safeOurs != oursPath)
@@ -173,7 +206,8 @@ public static class ExcelConflictDiffer
     {
         using var zip = ZipFile.OpenRead(xlsxPath);
         var workbookPath = ResolveWorkbookPath(zip);
-        var entry = zip.GetEntry(workbookPath)
+        var entry =
+            zip.GetEntry(workbookPath)
             ?? throw new InvalidDataException($"{Path.GetFileName(xlsxPath)} 缺少 {workbookPath}");
         using var stream = entry.Open();
         using var reader = System.Xml.XmlReader.Create(stream);
@@ -200,11 +234,17 @@ public static class ExcelConflictDiffer
         using var reader = System.Xml.XmlReader.Create(stream);
         while (reader.Read())
         {
-            if (reader.NodeType != System.Xml.XmlNodeType.Element || reader.LocalName != "Relationship")
+            if (
+                reader.NodeType != System.Xml.XmlNodeType.Element
+                || reader.LocalName != "Relationship"
+            )
                 continue;
             var type = reader.GetAttribute("Type") ?? "";
             var target = reader.GetAttribute("Target");
-            if (type.EndsWith("/officeDocument", StringComparison.Ordinal) && !string.IsNullOrEmpty(target))
+            if (
+                type.EndsWith("/officeDocument", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(target)
+            )
                 return target.TrimStart('/');
         }
         return "xl/workbook.xml";
@@ -214,16 +254,21 @@ public static class ExcelConflictDiffer
     {
         var left = ReadAllSheets(leftPath, [sheetName], readMeta: true).Sheets[sheetName];
         var right = ReadAllSheets(rightPath, [sheetName], readMeta: true).Sheets[sheetName];
-        if (!left.Columns.SequenceEqual(right.Columns, StringComparer.Ordinal)
-            || !(left.TypeRow ?? new()).OrderBy(x => x.Key).SequenceEqual(
-                (right.TypeRow ?? new()).OrderBy(x => x.Key))
-            || !(left.LabelRow ?? new()).OrderBy(x => x.Key).SequenceEqual(
-                (right.LabelRow ?? new()).OrderBy(x => x.Key)))
+        if (
+            !left.Columns.SequenceEqual(right.Columns, StringComparer.Ordinal)
+            || !(left.TypeRow ?? new())
+                .OrderBy(x => x.Key)
+                .SequenceEqual((right.TypeRow ?? new()).OrderBy(x => x.Key))
+            || !(left.LabelRow ?? new())
+                .OrderBy(x => x.Key)
+                .SequenceEqual((right.LabelRow ?? new()).OrderBy(x => x.Key))
+        )
             return false;
         if (left.Rows.Count != right.Rows.Count)
             return false;
-        return left.Rows.Zip(right.Rows).All(pair =>
-            pair.First.SequenceEqual(pair.Second, StringComparer.Ordinal));
+        return left
+            .Rows.Zip(right.Rows)
+            .All(pair => pair.First.SequenceEqual(pair.Second, StringComparer.Ordinal));
     }
 
     // ── 数据结构 ──────────────────────────────────────────────────────────────
@@ -264,7 +309,10 @@ public static class ExcelConflictDiffer
             }
             catch (Exception ex)
             {
-                throw new InvalidDataException($"读取 Excel 文件 '{path}' 的 Sheet '{sheetName}' 失败。", ex);
+                throw new InvalidDataException(
+                    $"读取 Excel 文件 '{path}' 的 Sheet '{sheetName}' 失败。",
+                    ex
+                );
             }
 
             if (allRows.Count < 2)
@@ -655,7 +703,8 @@ public static class ExcelConflictDiffer
             {
                 cell.Choice = ConflictChoice.Ours;
                 cell.BaseValue = baseVal;
-                cell.IsRevertSuspect = theirsHistoryProbe?.Invoke(sheetName, rowKey, cell.ColName, baseVal) == true;
+                cell.IsRevertSuspect =
+                    theirsHistoryProbe?.Invoke(sheetName, rowKey, cell.ColName, baseVal) == true;
                 cell.IsExplicit = !cell.IsRevertSuspect;
             }
             else if (theirsChanged && !oursChanged)

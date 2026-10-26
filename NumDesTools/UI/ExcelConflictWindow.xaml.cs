@@ -208,23 +208,28 @@ public partial class ExcelConflictWindow : FluentWindow
         {
             var realName = sheetName["__sheetchange__".Length..];
             var sc = _diff.SheetChanges.FirstOrDefault(x => x.SheetName == realName);
-            DetailHint.Text = sc == null
-                ? ""
-                : $"Sheet 级变更：{sc.KindText}「{sc.SheetName}」。{sc.Reason}；" +
-                  (sc.IsResolved
-                      ? $"当前决定：{sc.Decision}。"
-                      : "尚未选择保留哪一侧或删除，不能应用。请在下方明确选择。");
+            DetailHint.Text =
+                sc == null
+                    ? ""
+                    : $"Sheet 级变更：{sc.KindText}「{sc.SheetName}」。{sc.Reason}；"
+                        + (
+                            sc.IsResolved
+                                ? $"当前决定：{sc.Decision}。"
+                                : "尚未选择保留哪一侧或删除，不能应用。请在下方明确选择。"
+                        );
             ConflictList.ItemsSource = new ObservableCollection<RowConflict>();
             SheetDecisionPanel.Children.Clear();
             if (sc != null)
             {
                 SheetDecisionPanel.Visibility = Visibility.Visible;
-                foreach (var (label, decision) in new[]
+                foreach (
+                    var (label, decision) in new[]
                     {
                         ("保留我的整张 Sheet", SheetDecision.KeepOurs),
                         ("保留他的整张 Sheet", SheetDecision.KeepTheirs),
                         ("删除整张 Sheet", SheetDecision.Delete),
-                    })
+                    }
+                )
                 {
                     var sourceHasSheet = decision switch
                     {
@@ -234,7 +239,8 @@ public partial class ExcelConflictWindow : FluentWindow
                             && sc.Kind != SheetChangeKind.AddedByOurs,
                         _ => true,
                     };
-                    if (!sourceHasSheet) continue;
+                    if (!sourceHasSheet)
+                        continue;
                     var button = new Button { Content = label, Margin = new Thickness(4) };
                     button.Click += (_, _) =>
                     {
@@ -919,13 +925,16 @@ public partial class ExcelConflictWindow : FluentWindow
         {
             if (cell.IsRevertSuspect)
             {
-                DetailPanel.Children.Add(new TextBlock
-                {
-                    Text = $"⚠ 合入侧曾把此格改离 base={cell.BaseDisplay}，当前又回到 base；参考采纳{(cell.Choice == ConflictChoice.Ours ? "我的" : "他的")}（仅参考，须明确选边）。",
-                    Foreground = SemanticBrush("#FF9A50", "#B05A00"),
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(4, 4, 4, 2),
-                });
+                DetailPanel.Children.Add(
+                    new TextBlock
+                    {
+                        Text =
+                            $"⚠ 合入侧曾把此格改离 base={cell.BaseDisplay}，当前又回到 base；参考采纳{(cell.Choice == ConflictChoice.Ours ? "我的" : "他的")}（仅参考，须明确选边）。",
+                        Foreground = SemanticBrush("#FF9A50", "#B05A00"),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(4, 4, 4, 2),
+                    }
+                );
             }
             var border = new Border
             {
