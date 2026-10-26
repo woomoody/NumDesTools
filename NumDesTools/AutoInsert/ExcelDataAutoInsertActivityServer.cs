@@ -764,7 +764,7 @@ public static class ExcelDataAutoInsertActivityServer
             {
                 if (a.Item7 != "")
                 {
-                    targetOpenCondition = "\"{{"+ groupId + ",{" + a.Item7.Replace("、", ",") + "}}}\"";
+                    targetOpenCondition = "{{"+ groupId + ",{" + a.Item7.Replace("、", ",") + "}}}";
                 }
             }
             //var targetLifeType = fixDataMatch[lifeType];
