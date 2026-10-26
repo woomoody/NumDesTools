@@ -293,10 +293,7 @@ internal static class ConflictTui
                         var relPath = (entry.Ours ?? entry.Theirs)?.Path;
                         if (relPath == null)
                             continue;
-                        if (
-                            !relPath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
-                            && !relPath.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)
-                        )
+                        if (!ConflictFileTypes.IsDiffableTable(relPath))
                             continue;
                         // 无冲突标记：git status 下 Stage == Both 的是真冲突，已被 TUI 处理过的会 stage clean
                         var absPath = Path.Combine(
@@ -310,10 +307,7 @@ internal static class ConflictTui
                     // 用 git status 找已暂存但未提交的（TUI 写回后 git add 过的）
                     foreach (var entry in repo.RetrieveStatus(new StatusOptions()))
                     {
-                        if (
-                            !entry.FilePath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
-                            && !entry.FilePath.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)
-                        )
+                        if (!ConflictFileTypes.IsDiffableTable(entry.FilePath))
                             continue;
                         if (
                             entry.State.HasFlag(FileStatus.ModifiedInWorkdir)

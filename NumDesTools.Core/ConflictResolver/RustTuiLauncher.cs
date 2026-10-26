@@ -78,7 +78,7 @@ public static class RustTuiLauncher
         try
         {
             // 序列化（UTF8 无 BOM）
-            var dto = diff.ToDto(oursLabel, theirsLabel);
+            var dto = diff.ToDto(oursLabel, theirsLabel, changedRowsOnly: true);
             var json = dto.ToJson();
             File.WriteAllText(diffPath, json, new System.Text.UTF8Encoding(false));
 

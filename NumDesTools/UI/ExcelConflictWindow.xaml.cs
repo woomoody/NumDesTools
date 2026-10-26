@@ -1846,7 +1846,7 @@ public partial class ExcelConflictWindow : FluentWindow
                 var dlg = new Microsoft.Win32.SaveFileDialog
                 {
                     Title = "保存合并结果",
-                    Filter = "Excel 文件|*.xlsx",
+                    Filter = ConflictFileTypes.DialogFilter,
                     FileName = Path.GetFileName(_outPath),
                     InitialDirectory = Path.GetDirectoryName(_outPath),
                 };

@@ -69,7 +69,7 @@ internal static class ConflictManagerTui
                     ExcelConflictEntry.AutoAcceptTheirs(repo, gitRoot, p);
 
                 allXlsx = allConflicted
-                    .Where(p => p.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+                    .Where(ConflictFileTypes.IsDiffableTable)
                     .Where(p => !skipHash || !Path.GetFileName(p).Contains('#'))
                     .ToList();
             }

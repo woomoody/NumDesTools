@@ -53,38 +53,19 @@ public static class ExcelConflictDiffer
 
         var fileName = logicalFileName ?? Path.GetFileName(oursPath);
 
-        // 三方 sheet 名单（并集）：用于检测 sheet 级增删
-        List<string> oursAllSheets;
-        using (var pkg = new ExcelPackage(new FileInfo(safeOurs)))
+        // 三方 sheet 名单（并集）：用于检测 sheet 级增删。
+        // 只读 workbook.xml，不整本打开（Item.xlsx 整本打开约 6s，这里要读三份）
+        var oursAllSheets = ReadSheetNames(safeOurs);
+        var sheetNames = oursAllSheets.ToList();
+        if (!fileName.Contains('$'))
         {
-            oursAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
-        }
-
-        List<string> sheetNames;
-        using (var pkg = new ExcelPackage(new FileInfo(safeOurs)))
-        {
-            sheetNames = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
-            if (!fileName.Contains('$'))
-            {
-                var s1 =
-                    sheetNames.FirstOrDefault(s => s == "Sheet1") ?? sheetNames.FirstOrDefault();
-                sheetNames = s1 != null ? [s1] : sheetNames;
-            }
+            var s1 = sheetNames.FirstOrDefault(s => s == "Sheet1") ?? sheetNames.FirstOrDefault();
+            sheetNames = s1 != null ? [s1] : sheetNames;
         }
 
         // 对方/base 有而我方没有的 sheet（新增/删除检测需要）
-        List<string> theirsAllSheets;
-        using (var pkg = new ExcelPackage(new FileInfo(safeTheirs)))
-        {
-            theirsAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
-        }
-
-        List<string> baseAllSheets = [];
-        if (safeBase != null)
-        {
-            using var pkg = new ExcelPackage(new FileInfo(safeBase));
-            baseAllSheets = pkg.Workbook.Worksheets.Select(w => w.Name).ToList();
-        }
+        var theirsAllSheets = ReadSheetNames(safeTheirs);
+        var baseAllSheets = safeBase != null ? ReadSheetNames(safeBase) : [];
 
         // Sheet 结构只对实际配置表比较；非 $ 表维持原来的 Sheet1 约定。
         // 没有共同祖先时不能判断 sheet 是新增还是删除：保持原有逐行比较语义。
@@ -185,6 +166,48 @@ public static class ExcelConflictDiffer
             TryDelete(safeBase);
 
         return new FileDiff(oursPath, theirsPath, sheetDiffs) { SheetChanges = sheetChanges };
+    }
+
+    /// <summary>按 workbook.xml 里 &lt;sheet&gt; 的顺序返回全部 sheet 名，与 EPPlus Workbook.Worksheets 一致。</summary>
+    internal static List<string> ReadSheetNames(string xlsxPath)
+    {
+        using var zip = ZipFile.OpenRead(xlsxPath);
+        var workbookPath = ResolveWorkbookPath(zip);
+        var entry = zip.GetEntry(workbookPath)
+            ?? throw new InvalidDataException($"{Path.GetFileName(xlsxPath)} 缺少 {workbookPath}");
+        using var stream = entry.Open();
+        using var reader = System.Xml.XmlReader.Create(stream);
+        var names = new List<string>();
+        while (reader.Read())
+        {
+            if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.LocalName == "sheet")
+            {
+                var name = reader.GetAttribute("name");
+                if (name != null)
+                    names.Add(name);
+            }
+        }
+        return names;
+    }
+
+    // workbook 部件一般是 xl/workbook.xml，但规范上以 _rels/.rels 的 officeDocument 关系为准
+    private static string ResolveWorkbookPath(ZipArchive zip)
+    {
+        var rels = zip.GetEntry("_rels/.rels");
+        if (rels == null)
+            return "xl/workbook.xml";
+        using var stream = rels.Open();
+        using var reader = System.Xml.XmlReader.Create(stream);
+        while (reader.Read())
+        {
+            if (reader.NodeType != System.Xml.XmlNodeType.Element || reader.LocalName != "Relationship")
+                continue;
+            var type = reader.GetAttribute("Type") ?? "";
+            var target = reader.GetAttribute("Target");
+            if (type.EndsWith("/officeDocument", StringComparison.Ordinal) && !string.IsNullOrEmpty(target))
+                return target.TrimStart('/');
+        }
+        return "xl/workbook.xml";
     }
 
     private static bool SheetContentEquals(string leftPath, string rightPath, string sheetName)

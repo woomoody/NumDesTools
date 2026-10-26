@@ -25,14 +25,26 @@ public sealed class TheirsRevertHistory : IDisposable
 
         var bySheet = probes.GroupBy(p => p.sheet).ToDictionary(g => g.Key,
             g => g.GroupBy(p => p.row).ToDictionary(r => r.Key, r => r.ToList()));
+        // LibGit2Sharp 对象不保证线程安全：先在本线程取出各版本的字节，再并行解析
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var versions = new List<byte[]>();
         foreach (var commit in _commits)
         {
-            var blob = commit[_relativePath]?.Target as Blob;
-            if (blob == null || !seen.Add(blob.Id.Sha)) continue;
+            if (commit[_relativePath]?.Target is not Blob blob || !seen.Add(blob.Id.Sha)) continue;
+            using var src = blob.GetContentStream();
+            using var buf = new MemoryStream();
+            src.CopyTo(buf);
+            versions.Add(buf.ToArray());
+        }
+
+        // 大表每个版本 EPPlus 解析约 6s、内存数百 MB：并行但限 3 路，避免把内存吃满
+        var gate = new object();
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(3, Environment.ProcessorCount) };
+        Parallel.ForEach(versions, options, (bytes, state) =>
+        {
             try
             {
-                using var stream = blob.GetContentStream();
+                using var stream = new MemoryStream(bytes, writable: false);
                 using var pkg = new ExcelPackage(stream);
                 foreach (var (sheetName, rows) in bySheet)
                 {
@@ -46,10 +58,13 @@ public sealed class TheirsRevertHistory : IDisposable
                         if (!rows.TryGetValue(CellString(ws, r, 2), out var cells)) continue;
                         foreach (var probe in cells)
                         {
-                            if (probe.cell.IsRevertSuspect || !headers.TryGetValue(probe.cell.ColName, out var col)) continue;
+                            if (!headers.TryGetValue(probe.cell.ColName, out var col)) continue;
                             if (string.Equals(CellString(ws, r, col), probe.cell.BaseValue, StringComparison.Ordinal)) continue;
-                            probe.cell.IsRevertSuspect = true;
-                            probe.cell.IsExplicit = false;
+                            lock (gate)
+                            {
+                                probe.cell.IsRevertSuspect = true;
+                                probe.cell.IsExplicit = false;
+                            }
                         }
                     }
                 }
@@ -58,8 +73,11 @@ public sealed class TheirsRevertHistory : IDisposable
             {
                 // 无法读取的版本不作为已证实回退的证据。
             }
-            if (probes.All(p => p.cell.IsRevertSuspect)) break;
-        }
+            lock (gate)
+            {
+                if (probes.All(p => p.cell.IsRevertSuspect)) state.Stop();
+            }
+        });
         return probes.Count(p => p.cell.IsRevertSuspect);
     }
 

@@ -6,7 +6,8 @@ public static class FileDiffDtoMapper
     public static FileDiffDto ToDto(
         this FileDiff diff,
         string? oursLabel = null,
-        string? theirsLabel = null
+        string? theirsLabel = null,
+        bool changedRowsOnly = false
     ) =>
         new()
         {
@@ -14,21 +15,24 @@ public static class FileDiffDtoMapper
             TheirsPath = diff.TheirsPath,
             OursLabel = oursLabel,
             TheirsLabel = theirsLabel,
-            Sheets = diff.Sheets.Select(ToDto).ToList(),
+            Sheets = diff.Sheets.Select(s => ToDto(s, changedRowsOnly)).ToList(),
             SheetChanges = diff.SheetChanges.Select(s => new SheetChangeDto
             {
                 SheetName = s.SheetName, Kind = s.Kind, Decision = s.Decision, Reason = s.Reason,
             }).ToList(),
         };
 
-    private static SheetDiffDto ToDto(SheetDiff sheet) =>
+    // changedRowsOnly 只给 Rust TUI 用：它只读非 Same 行，大表 7 万行全量序列化达 440MB；WPF 窗口要展示全表
+    private static SheetDiffDto ToDto(SheetDiff sheet, bool changedRowsOnly) =>
         new()
         {
             SheetName = sheet.SheetName,
             AllColumns = sheet.AllColumns,
             TypeRow = sheet.TypeRow,
             LabelRow = sheet.LabelRow,
-            Rows = sheet.Rows.Select(ToDto).ToList(),
+            Rows = (changedRowsOnly ? sheet.Rows.Where(r => r.DiffType != RowDiffType.Same) : sheet.Rows)
+                .Select(ToDto)
+                .ToList(),
         };
 
     private static RowConflictDto ToDto(RowConflict row) =>

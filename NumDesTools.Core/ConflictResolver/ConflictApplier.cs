@@ -16,7 +16,7 @@ public static class ConflictApplier
     /// </summary>
     public static bool TryResolveSemanticNoOp(string repoRoot, string relativePath)
     {
-        if (!relativePath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+        if (!ConflictFileTypes.IsDiffableTable(relativePath))
             return false;
 
         var normalizedPath = relativePath.Replace('\\', '/');

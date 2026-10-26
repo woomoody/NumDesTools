@@ -21,7 +21,7 @@ internal static class ConflictSemanticNoOp
                 .Index.Conflicts.Select(conflict =>
                     conflict.Ours?.Path ?? conflict.Theirs?.Path ?? string.Empty
                 )
-                .Where(path => path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+                .Where(ConflictFileTypes.IsDiffableTable)
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(path => path, StringComparer.Ordinal)
                 .ToList();

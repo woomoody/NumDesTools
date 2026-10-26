@@ -51,9 +51,7 @@ public static class ExcelConflictEntry
                     .OrderBy(p => p)
                     .ToList();
 
-                allXlsx = allConflicted
-                    .Where(p => p.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
-                    .ToList();
+                allXlsx = allConflicted.Where(ConflictFileTypes.IsDiffableTable).ToList();
 
                 // .xll 是插件构建产物，始终自动以对方版本为准，不进 picker
                 var xllFiles = allConflicted
@@ -536,7 +534,7 @@ public static class ExcelConflictEntry
         using var dlgA = new OpenFileDialog
         {
             Title = "选择【我的】文件（OURS / 基础版本）",
-            Filter = "Excel 文件|*.xlsx",
+            Filter = ConflictFileTypes.DialogFilter,
         };
         if (dlgA.ShowDialog() != DialogResult.OK)
             return;
@@ -544,7 +542,7 @@ public static class ExcelConflictEntry
         using var dlgB = new OpenFileDialog
         {
             Title = "选择【他的】文件（THEIRS / 对比版本）",
-            Filter = "Excel 文件|*.xlsx",
+            Filter = ConflictFileTypes.DialogFilter,
             InitialDirectory = Path.GetDirectoryName(dlgA.FileName),
         };
         if (dlgB.ShowDialog() != DialogResult.OK)

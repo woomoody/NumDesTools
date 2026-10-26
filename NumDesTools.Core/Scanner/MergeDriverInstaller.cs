@@ -89,7 +89,7 @@ public static class MergeDriverInstaller
         Console.WriteLine($"[install] name  : merge.xlsx.name  = {(ok2 ? "written" : "FAILED")}");
         Console.WriteLine(
             ok1 && ok2
-                ? "[install] 完成。仓库侧还需 .gitattributes:  *.xlsx merge=xlsx"
+                ? "[install] 完成。仓库侧还需 .gitattributes:  *.xlsx merge=xlsx 与 *.xlsm merge=xlsx"
                 : "[install] 部分失败，请检查 git 是否可用"
         );
 
