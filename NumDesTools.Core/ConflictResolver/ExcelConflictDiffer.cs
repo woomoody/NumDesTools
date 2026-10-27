@@ -294,27 +294,10 @@ public static class ExcelConflictDiffer
             Sheets = new Dictionary<string, SheetData>(sheetNames.Count),
         };
 
-        // EPPlus 整块 Value[,] 读取：Item.xlsx 单文件约 6s，MiniExcel.Query 约 34s。
-        // 已对 475 张真实配置表做过逐格对拍（825 万格）：value?.ToString() 结果一致；
-        // 仅 # 前缀工作簿里的公式错误值（#CALC!/#SPILL! vs #VALUE!）与尾部空行数不同，二者都不进比对。
-        using var pkg = OpenPackage(path);
+        var sheetRows = LoadSheetRows(path, sheetNames);
         foreach (var sheetName in sheetNames)
         {
-            List<IDictionary<string, object>> allRows;
-            try
-            {
-                allRows = ReadRows(
-                    pkg.Workbook.Worksheets[sheetName]
-                        ?? throw new InvalidOperationException($"缺少 Sheet '{sheetName}'")
-                );
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidDataException(
-                    $"读取 Excel 文件 '{path}' 的 Sheet '{sheetName}' 失败。",
-                    ex
-                );
-            }
+            var allRows = sheetRows[sheetName];
 
             if (allRows.Count < 2)
             {
@@ -392,6 +375,70 @@ public static class ExcelConflictDiffer
         return bundle;
     }
 
+    /// <summary>
+    /// 读出各 sheet 的行（第 i 项 = 第 i+1 行，key 为列字母，只含非空格）。
+    /// 优先 XmlReader 单遍读（FastIndexScan，Item.xlsx 约 0.6s，与 MiniExcel 取值逐格一致，
+    /// 而 MiniExcel 与 EPPlus 已对 475 张真实表对拍一致）；遇到它没把握的结构整文件回退 EPPlus（约 6s）。
+    /// </summary>
+    private static Dictionary<string, List<IDictionary<string, object>>> LoadSheetRows(
+        string path,
+        List<string> sheetNames
+    )
+    {
+        var sheetLabel = string.Join(",", sheetNames);
+        try
+        {
+            var available = ReadSheetNames(path);
+            var missing = sheetNames.FirstOrDefault(s => !available.Contains(s));
+            if (missing != null)
+            {
+                sheetLabel = missing;
+                throw new InvalidOperationException($"缺少 Sheet '{missing}'");
+            }
+
+            var wanted = new HashSet<string>(sheetNames, StringComparer.Ordinal);
+            var result = sheetNames.ToDictionary(
+                s => s,
+                _ => new List<IDictionary<string, object>>(),
+                StringComparer.Ordinal
+            );
+            var letters = new List<string>();
+            try
+            {
+                ExcelIndex.FastIndexScan.Scan(
+                    path,
+                    wanted.Contains,
+                    (sheet, value, row, col) =>
+                    {
+                        var rows = result[sheet];
+                        while (rows.Count < row)
+                            rows.Add(new Dictionary<string, object>(StringComparer.Ordinal));
+                        while (letters.Count < col)
+                            letters.Add(ExcelCellAddress.GetColumnLetter(letters.Count + 1));
+                        rows[row - 1][letters[col - 1]] = value;
+                    }
+                );
+                return result;
+            }
+            catch (NotSupportedException)
+            {
+                using var pkg = OpenPackage(path);
+                return sheetNames.ToDictionary(
+                    s => s,
+                    s => ReadRows(pkg.Workbook.Worksheets[s]!),
+                    StringComparer.Ordinal
+                );
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException(
+                $"读取 Excel 文件 '{path}' 的 Sheet '{sheetLabel}' 失败。",
+                ex
+            );
+        }
+    }
+
     private static ExcelPackage OpenPackage(string path)
     {
         try
@@ -413,7 +460,12 @@ public static class ExcelConflictDiffer
         var endRow = ws.Dimension.End.Row;
         var endCol = ws.Dimension.End.Column;
         var raw = ws.Cells[1, 1, endRow, endCol].Value;
-        var values = raw as object?[,] ?? new[,] { { raw } }; // 1×1 区域 EPPlus 返回标量
+        var values =
+            raw as object?[,]
+            ?? new[,]
+            {
+                { raw },
+            }; // 1×1 区域 EPPlus 返回标量
         var letters = new string[endCol];
         for (var c = 0; c < endCol; c++)
             letters[c] = ExcelCellAddress.GetColumnLetter(c + 1);
@@ -881,7 +933,9 @@ public static class ExcelConflictDiffer
                     continue;
                 using var stream = entry.Open();
                 using var reader = new StreamReader(stream, Encoding.UTF8);
-                var firstLine = reader.ReadLine() ?? string.Empty;
+                // sheet XML 往往整个文件就一行，ReadLine 会把大表几百 MB 读成一个字符串；根标签一定在开头
+                var head = new char[8192];
+                var firstLine = new string(head, 0, reader.ReadBlock(head, 0, head.Length));
                 if (firstLine.Contains(rPrefix) && !firstLine.Contains(rNs))
                 {
                     needsFix = true;

@@ -50,50 +50,42 @@ public sealed class TheirsRevertHistory : IDisposable
             versions.Add(buf.ToArray());
         }
 
-        // 大表每个版本 EPPlus 解析约 6s、内存数百 MB：并行但限 3 路，避免把内存吃满
+        // 每个版本只单遍扫一次可疑格所在 sheet，且只留下表头、key 列和可疑列（Item.xlsx 约 2.5s/版本）
         var gate = new object();
-        var options = new ParallelOptions
-        {
-            MaxDegreeOfParallelism = Math.Min(3, Environment.ProcessorCount),
-        };
         Parallel.ForEach(
             versions,
-            options,
+            new ParallelOptions
+            {
+                // 流式扫描内存很小，版本数通常个位数：一轮并行跑完，不分批
+                MaxDegreeOfParallelism = Environment.ProcessorCount,
+            },
             (bytes, state) =>
             {
+                var tmp = Path.Combine(Path.GetTempPath(), $"revert_{Guid.NewGuid():N}.xlsx");
                 try
                 {
-                    using var stream = new MemoryStream(bytes, writable: false);
-                    using var pkg = new ExcelPackage(stream);
-                    foreach (var (sheetName, rows) in bySheet)
+                    File.WriteAllBytes(tmp, bytes);
+                    foreach (var (sheetName, cells) in ScanVersion(tmp, bySheet))
+                    foreach (var (rowKey, rowCells) in cells)
                     {
-                        var ws = pkg.Workbook.Worksheets[sheetName];
-                        if (ws?.Dimension == null)
+                        if (!bySheet[sheetName].TryGetValue(rowKey, out var rowProbes))
                             continue;
-                        var headers = new Dictionary<string, int>(StringComparer.Ordinal);
-                        for (var c = 1; c <= ws.Dimension.End.Column; c++)
-                            headers[CellString(ws, 2, c)] = c;
-                        for (var r = 5; r <= ws.Dimension.End.Row; r++)
+                        foreach (var probe in rowProbes)
                         {
-                            if (!rows.TryGetValue(CellString(ws, r, 2), out var cells))
-                                continue;
-                            foreach (var probe in cells)
-                            {
-                                if (!headers.TryGetValue(probe.cell.ColName, out var col))
-                                    continue;
-                                if (
-                                    string.Equals(
-                                        CellString(ws, r, col),
-                                        probe.cell.BaseValue,
-                                        StringComparison.Ordinal
-                                    )
+                            if (!rowCells.TryGetValue(probe.cell.ColName, out var actual))
+                                continue; // 该版本里没有这一列：不作为回退证据
+                            if (
+                                string.Equals(
+                                    actual,
+                                    probe.cell.BaseValue,
+                                    StringComparison.Ordinal
                                 )
-                                    continue;
-                                lock (gate)
-                                {
-                                    probe.cell.IsRevertSuspect = true;
-                                    probe.cell.IsExplicit = false;
-                                }
+                            )
+                                continue;
+                            lock (gate)
+                            {
+                                probe.cell.IsRevertSuspect = true;
+                                probe.cell.IsExplicit = false;
                             }
                         }
                     }
@@ -101,6 +93,17 @@ public sealed class TheirsRevertHistory : IDisposable
                 catch
                 {
                     // 无法读取的版本不作为已证实回退的证据。
+                }
+                finally
+                {
+                    try
+                    {
+                        File.Delete(tmp);
+                    }
+                    catch (IOException)
+                    {
+                        // 临时文件被占用不影响结果
+                    }
                 }
                 lock (gate)
                 {
@@ -112,9 +115,144 @@ public sealed class TheirsRevertHistory : IDisposable
         return probes.Count(p => p.cell.IsRevertSuspect);
     }
 
-    // 必须与 Differ 的原始值 ToString() 同口径（两边都是 EPPlus Value）；.Text 是按数字格式渲染的显示文本。
+    /// <summary>
+    /// 返回 sheet → 每个数据行（第 5 行起）的 (key, 列名→值)；只含被探查的列，缺格视为空串。
+    /// 取值与 Differ 同源（FastIndexScan），保证 BaseValue 与历史版本可直接按字符串比较。
+    /// 同一 key 出现多行时逐行产出，与旧实现逐行检查一致。
+    /// </summary>
+    private static IEnumerable<(
+        string Sheet,
+        List<(string Key, Dictionary<string, string> Cells)>
+    )> ScanVersion(
+        string path,
+        Dictionary<
+            string,
+            Dictionary<string, List<(string sheet, string row, CellConflict cell)>>
+        > bySheet
+    )
+    {
+        try
+        {
+            return ScanVersionFast(path, bySheet).ToList();
+        }
+        catch (NotSupportedException)
+        {
+            // 快读没把握的结构（缺 r、无 dimension 等）回退 EPPlus：漏查回退比慢更危险
+            return ScanVersionEpplus(path, bySheet);
+        }
+    }
+
+    private static List<(
+        string Sheet,
+        List<(string Key, Dictionary<string, string> Cells)>
+    )> ScanVersionEpplus(
+        string path,
+        Dictionary<
+            string,
+            Dictionary<string, List<(string sheet, string row, CellConflict cell)>>
+        > bySheet
+    )
+    {
+        using var pkg = new ExcelPackage(new FileInfo(path));
+        var result = new List<(string, List<(string, Dictionary<string, string>)>)>();
+        foreach (var (sheetName, rowsByKey) in bySheet)
+        {
+            var ws = pkg.Workbook.Worksheets[sheetName];
+            if (ws?.Dimension == null)
+                continue;
+            var wanted = rowsByKey
+                .Values.SelectMany(p => p)
+                .Select(p => p.cell.ColName)
+                .ToHashSet(StringComparer.Ordinal);
+            var cols = new List<(string Name, int Col)>();
+            for (var c = 1; c <= ws.Dimension.End.Column; c++)
+                if (wanted.Contains(CellString(ws, 2, c)))
+                    cols.Add((CellString(ws, 2, c), c));
+            var list = new List<(string, Dictionary<string, string>)>();
+            for (var r = 5; r <= ws.Dimension.End.Row; r++)
+                list.Add(
+                    (
+                        CellString(ws, r, 2),
+                        cols.ToDictionary(
+                            x => x.Name,
+                            x => CellString(ws, r, x.Col),
+                            StringComparer.Ordinal
+                        )
+                    )
+                );
+            result.Add((sheetName, list));
+        }
+        return result;
+    }
+
+    // 与 FastIndexScan 同口径（二者已对 475 张真实表逐格对拍一致）；.Text 是按数字格式渲染的显示文本，不能用
     private static string CellString(ExcelWorksheet ws, int row, int col) =>
         ws.Cells[row, col].Value?.ToString() ?? string.Empty;
+
+    private static IEnumerable<(
+        string Sheet,
+        List<(string Key, Dictionary<string, string> Cells)>
+    )> ScanVersionFast(
+        string path,
+        Dictionary<
+            string,
+            Dictionary<string, List<(string sheet, string row, CellConflict cell)>>
+        > bySheet
+    )
+    {
+        var wantedCols = bySheet.ToDictionary(
+            s => s.Key,
+            s =>
+                s.Value.Values.SelectMany(p => p)
+                    .Select(p => p.cell.ColName)
+                    .ToHashSet(StringComparer.Ordinal)
+        );
+        var headers = bySheet.Keys.ToDictionary(s => s, _ => new Dictionary<int, string>());
+        var rows = bySheet.Keys.ToDictionary(
+            s => s,
+            _ => new SortedDictionary<int, Dictionary<int, string>>()
+        );
+        ExcelIndex.FastIndexScan.Scan(
+            path,
+            bySheet.ContainsKey,
+            (sheet, value, row, col) =>
+            {
+                if (row == 2)
+                {
+                    headers[sheet][col] = value;
+                    return;
+                }
+                if (row < 5)
+                    return;
+                var h = headers[sheet];
+                if (
+                    col != 2
+                    && !(h.TryGetValue(col, out var name) && wantedCols[sheet].Contains(name))
+                )
+                    return;
+                if (!rows[sheet].TryGetValue(row, out var r))
+                    rows[sheet][row] = r = new Dictionary<int, string>();
+                r[col] = value;
+            }
+        );
+        foreach (var sheet in bySheet.Keys)
+        {
+            var h = headers[sheet];
+            var probedCols = h.Where(kv => wantedCols[sheet].Contains(kv.Value)).ToList();
+            var list = new List<(string, Dictionary<string, string>)>();
+            foreach (var (_, cells) in rows[sheet])
+            {
+                var key = cells.GetValueOrDefault(2, string.Empty);
+                var byName = probedCols.ToDictionary(
+                    kv => kv.Value,
+                    kv => cells.GetValueOrDefault(kv.Key, string.Empty),
+                    StringComparer.Ordinal
+                );
+                list.Add((key, byName));
+            }
+            yield return (sheet, list);
+        }
+    }
 
     private TheirsRevertHistory(
         Repository repo,

@@ -103,6 +103,9 @@ internal static class FastIndexScan
                     lastRow = row;
                     continue;
                 case "c":
+                    // 空的带样式格 <c r=".." s=".."/> 占大表 XML 的绝大部分，不产值，直接跳过
+                    if (reader.IsEmptyElement)
+                        continue;
                     break;
                 default:
                     continue;
@@ -136,29 +139,25 @@ internal static class FastIndexScan
     }
 
     // <v> 或 <is> 的原文（与 MiniExcel ReadCellAndSetColumnIndex 一致：后出现的非空值覆盖前面的）。
-    // 调用时 reader 停在 <c> 上，返回时仍在这个 <c> 子树之内或其末尾，外层 Read() 继续即可
+    // 调用时 reader 停在非空 <c> 上，返回时停在 </c>，外层 Read() 继续即可；不用 ReadSubtree，大表每格分配一个子 reader 太贵
     private static string? ReadCellRaw(XmlReader reader)
     {
-        if (reader.IsEmptyElement)
-            return null;
         string? raw = null;
-        using var sub = reader.ReadSubtree();
-        sub.Read();
-        var root = sub.Depth;
-        sub.Read();
-        while (!sub.EOF)
+        var root = reader.Depth;
+        reader.Read();
+        while (!reader.EOF && !(reader.NodeType == XmlNodeType.EndElement && reader.Depth == root))
         {
-            if (sub.NodeType != XmlNodeType.Element || sub.Depth != root + 1)
+            if (reader.NodeType != XmlNodeType.Element || reader.Depth != root + 1)
             {
-                sub.Read();
+                reader.Read();
                 continue;
             }
             var t =
-                sub.LocalName == "v" ? sub.ReadElementContentAsString()
-                : sub.LocalName == "is" ? ReadStringItem(sub)
+                reader.LocalName == "v" ? reader.ReadElementContentAsString()
+                : reader.LocalName == "is" ? ReadStringItem(reader)
                 : null;
             if (t is null)
-                sub.Skip();
+                reader.Skip();
             else if (t.Length > 0)
                 raw = t;
         }
@@ -176,7 +175,7 @@ internal static class FastIndexScan
                     int.TryParse(raw, NumberStyles.Any, inv, out var idx)
                     && idx >= 0
                     && idx < list.Count
-                    ? Decode(list[idx])
+                    ? list[idx]
                     : null;
             case "inlineStr":
             case "str":
@@ -199,8 +198,23 @@ internal static class FastIndexScan
             case "e":
                 return raw;
             default:
-                return double.TryParse(raw, NumberStyles.Any, inv, out var n) ? n.ToString() : raw;
+                return IsPlainInteger(raw) ? raw
+                    : double.TryParse(raw, NumberStyles.Any, inv, out var n) ? n.ToString()
+                    : raw;
         }
+    }
+
+    // 15 位以内无前导零的整数经 double 往返原样不变，省掉解析+格式化（大表绝大多数格是这种）
+    private static bool IsPlainInteger(string raw)
+    {
+        var start = raw[0] == '-' ? 1 : 0;
+        var len = raw.Length - start;
+        if (len is < 1 or > 15 || (raw[start] == '0' && len > 1) || raw == "-0")
+            return false;
+        for (var i = start; i < raw.Length; i++)
+            if (!char.IsAsciiDigit(raw[i]))
+                return false;
+        return true;
     }
 
     // ExcelOpenXmlStyles.ConvertValueByStyleFormat：对 value.ToString() 按当前区域 double.TryParse
@@ -273,7 +287,8 @@ internal static class FastIndexScan
         {
             if (reader is { NodeType: XmlNodeType.Element, LocalName: "si" })
             {
-                list.Add(ReadStringItem(reader));
+                // 解码一次存起来：大表同一字符串被成千上万格引用，逐格跑正则是热点
+                list.Add(Decode(ReadStringItem(reader)));
                 continue;
             }
             reader.Read();
@@ -374,12 +389,12 @@ internal static class FastIndexScan
 
     private static (int Col, int Row) ParseRef(string cellRef)
     {
-        var letters = cellRef.TakeWhile(char.IsAsciiLetter).Count();
-        if (letters == 0 || letters == cellRef.Length)
+        var i = 0;
+        var col = 0;
+        for (; i < cellRef.Length && char.IsAsciiLetter(cellRef[i]); i++)
+            col = col * 26 + (char.ToUpperInvariant(cellRef[i]) - 'A' + 1);
+        if (i == 0 || i == cellRef.Length)
             throw new NotSupportedException($"无法解析引用 {cellRef}");
-        return (
-            SurgicalXlsxWriter.ColIndex(cellRef[..letters].ToUpperInvariant()),
-            int.Parse(cellRef[letters..], CultureInfo.InvariantCulture)
-        );
+        return (col, int.Parse(cellRef.AsSpan(i), CultureInfo.InvariantCulture));
     }
 }
