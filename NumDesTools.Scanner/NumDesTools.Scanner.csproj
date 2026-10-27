@@ -9,6 +9,8 @@
     <AssemblyName>NumDesTools.Scanner</AssemblyName>
     <RootNamespace>NumDesTools.Scanner</RootNamespace>
     <Nullable>enable</Nullable>
+    <!-- 冲突比对多线程流式读大表，Workstation GC 下各线程互等回收；Item.xlsx 实测 13s → 9s，峰值内存不变 -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <!-- dotnet publish -c Release 时生效：单文件独立包，不需要目标机装 .NET -->
