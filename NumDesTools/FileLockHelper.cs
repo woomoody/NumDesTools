@@ -21,6 +21,8 @@ public static class FileLockHelper
             try
             {
                 package.Save();
+                if (package.File is { } file)
+                    NumDesTools.Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(file.FullName);
                 return;
             }
             catch (Exception ex) when (attempt < maxRetries && IsFileLockException(ex))

@@ -24,6 +24,7 @@ internal static class LargeTableSave
     {
         var removed = StripConditionalFormats(package, onlySheets: null);
         package.Save();
+        EpplusStyleRepair.FixDanglingNamedStyles(package.File.FullName);
         if (removed <= 0)
             return;
         lock (BatchGate)

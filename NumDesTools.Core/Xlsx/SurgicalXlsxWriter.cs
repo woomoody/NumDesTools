@@ -524,15 +524,16 @@ internal static class SurgicalXlsxWriter
     internal static string ResolveSheetPath(ZipArchive zip, string sheetName)
     {
         var wb = ReadEntry(zip, "xl/workbook.xml");
+        // Excel 写 <sheet .../>，EPPlus 写 <sheet ...></sheet>：只匹配开标签，两种都认
         var sheet = Regex.Match(
             wb,
-            $@"<sheet\b[^>]*\bname=""{Regex.Escape(EscapeAttr(sheetName))}""[^>]*/>"
+            $@"<sheet\b[^>]*\bname=""{Regex.Escape(EscapeAttr(sheetName))}""[^>]*>"
         );
         if (!sheet.Success)
             throw new SurgicalWriteUnsupportedException($"找不到 sheet {sheetName}");
         var rid = Regex.Match(sheet.Value, @"\br:id=""([^""]+)""").Groups[1].Value;
         var rels = ReadEntry(zip, "xl/_rels/workbook.xml.rels");
-        var rel = Regex.Match(rels, $@"<Relationship\b[^>]*\bId=""{Regex.Escape(rid)}""[^>]*/>");
+        var rel = Regex.Match(rels, $@"<Relationship\b[^>]*\bId=""{Regex.Escape(rid)}""[^>]*>");
         var target = Regex.Match(rel.Value, @"\bTarget=""([^""]+)""").Groups[1].Value;
         if (target.Length == 0)
             throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 关系缺失");

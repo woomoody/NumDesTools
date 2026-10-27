@@ -155,6 +155,7 @@ public static class ConflictApplier
         }
 
         pkg.Save();
+        Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(outPath);
 
         if (gitAdd)
             GitAdd(outPath);
