@@ -86,6 +86,8 @@ struct Ctl {
     last_pl_pos: i64,
     /// 因为"这批播完了"而请求的下一批：到货后应当自动起播
     guess_play_pending: bool,
+    /// 猜你喜欢请求失败后的重试时间，避免 EOF 持续为真时每秒重试
+    guess_retry_after: Option<Instant>,
     /// 已经在拉哪首歌的封面（避免重复下载）
     last_cover_mid: Option<String>,
     /// 上一帧渲染时刻（算频谱插值的 dt）
@@ -100,8 +102,8 @@ enum LoadMsg {
     Songs(String, String, Result<Vec<crate::backend::Song>, String>),
     /// 已加红心的歌（mid 列表）
     Liked(Vec<String>),
-    /// 猜你喜欢送来的一批（first=true 表示这是刚进这个来源的第一批）
-    Guess(Vec<crate::backend::Song>, bool),
+    /// 猜你喜欢请求结果（first=true 表示这是刚进这个来源的第一批）
+    Guess(Result<Vec<crate::backend::Song>, String>, bool),
     /// 预排下一首：歌、它在播放列表里的位置、取到的地址
     Preload(crate::backend::Song, usize, String),
     /// 封面渲染好（行 + 主色 + 图片）
@@ -518,6 +520,7 @@ fn run(quality: String, cfg: config::Config, startup_check: bool) -> Result<(), 
         pending: None,
         last_pl_pos: 0,
         guess_play_pending: false,
+        guess_retry_after: None,
         last_cover_mid: None,
         last_viz_tick: Instant::now(),
         file_loaded: false,
@@ -653,12 +656,9 @@ fn event_loop(
     cfg: config::Config,
 ) -> Result<(), String> {
     let mut app = bootstrap(ctl, &cfg);
+    let mut last_draw = Instant::now();
 
     while !app.quit {
-        terminal
-            .draw(|f| ui::draw(f, &mut app))
-            .map_err(|e| e.to_string())?;
-
         if event::poll(Duration::from_millis(33)).map_err(|e| e.to_string())? {
             let ev = event::read().map_err(|e| e.to_string())?;
             if let Event::Mouse(m) = ev {
@@ -733,11 +733,34 @@ fn event_loop(
                         }
                     }
                 }
-                LoadMsg::Guess(batch, first) => {
+                LoadMsg::Guess(result, first) => {
                     if ctl.loading.as_deref() == Some("songs:guess") {
                         ctl.loading = None;
                     }
                     app.loading = None;
+                    let batch = match result {
+                        Ok(batch) if !batch.is_empty() => {
+                            ctl.guess_retry_after = None;
+                            batch
+                        }
+                        Ok(_) => {
+                            ctl.guess_play_pending = false;
+                            ctl.guess_retry_after = Some(Instant::now() + Duration::from_secs(5));
+                            if app.cur_source_id() == "songs:guess" {
+                                app.status = "猜你喜欢暂时没有新歌，5 秒后重试".into();
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            ctl.guess_play_pending = false;
+                            ctl.guess_retry_after = Some(Instant::now() + Duration::from_secs(5));
+                            if app.cur_source_id() == "songs:guess" {
+                                let action = if first { "获取" } else { "续批" };
+                                app.status = format!("猜你喜欢{action}失败：{e}（5 秒后重试）");
+                            }
+                            continue;
+                        }
+                    };
                     let Some(first_song) = batch.first().cloned() else {
                         continue;
                     };
@@ -997,6 +1020,14 @@ fn event_loop(
                 }
                 Err(e) => app.status = format!("登录状态查询失败: {e}"),
             }
+        }
+
+        // 播放状态与后台结果先处理，再绘制；限频以减少失焦终端的输出背压。
+        if !app.quit && last_draw.elapsed() >= Duration::from_millis(80) {
+            terminal
+                .draw(|f| ui::draw(f, &mut app))
+                .map_err(|e| e.to_string())?;
+            last_draw = Instant::now();
         }
     }
     // 退出前落一次盘（播放位置/播放列表/音量/模式/来源）
@@ -1493,12 +1524,26 @@ fn preload_next(ctl: &mut Ctl, app: &App) {
     });
 }
 
+/// 猜你喜欢是否需要等待当前请求或失败后的重试冷却。
+fn guess_request_blocked(
+    loading: Option<&str>,
+    retry_after: Option<Instant>,
+    now: Instant,
+) -> bool {
+    loading == Some("songs:guess") || retry_after.is_some_and(|retry_at| now < retry_at)
+}
+
 /// 取下一首猜你喜欢（后台）。first=true 时整列表就这一首，跟 QQ 一致：一上来只给一首。
 fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
-    // 已在取：别再发一次（播完那一下会被多个 tick 同时触发，连发两次就会一次刷出两批）
-    if !first && ctl.loading.as_deref() == Some("songs:guess") {
+    // EOF 在请求完成前会持续为真；所有批次都必须标记 in-flight，避免并发消耗后端批次。
+    if guess_request_blocked(
+        ctl.loading.as_deref(),
+        ctl.guess_retry_after,
+        Instant::now(),
+    ) {
         return;
     }
+    ctl.guess_retry_after = None;
     if !first {
         ctl.guess_play_pending = true;
     }
@@ -1511,21 +1556,16 @@ fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
     let seen = guess_seen(app);
     let tx = ctl.load_tx.clone();
     let port = ctl.be.port();
-    if first {
-        ctl.loading = Some("songs:guess".to_string());
-    }
-    std::thread::spawn(move || match backend::fetch_next_guess(port, &seen, 5) {
-        Ok(batch) if !batch.is_empty() => {
-            let _ = tx.send(LoadMsg::Guess(batch, first));
-        }
-        Ok(_) => {}
-        Err(e) => {
-            let _ = tx.send(LoadMsg::Songs(
-                "__guess_err__".into(),
-                String::new(),
-                Err(e),
-            ));
-        }
+    ctl.loading = Some("songs:guess".to_string());
+    std::thread::spawn(move || {
+        let result = backend::fetch_next_guess(port, &seen, 5).and_then(|batch| {
+            if batch.is_empty() {
+                Err("后端没有返回新歌".to_string())
+            } else {
+                Ok(batch)
+            }
+        });
+        let _ = tx.send(LoadMsg::Guess(result, first));
     });
 }
 
@@ -2021,6 +2061,23 @@ fn start_login(ctl: &mut Ctl, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guess_requests_are_blocked_while_in_flight_or_in_backoff() {
+        let now = Instant::now();
+        assert!(guess_request_blocked(Some("songs:guess"), None, now));
+        assert!(!guess_request_blocked(Some("songs:daily"), None, now));
+        assert!(guess_request_blocked(
+            None,
+            Some(now + Duration::from_secs(1)),
+            now
+        ));
+        assert!(!guess_request_blocked(
+            None,
+            Some(now - Duration::from_secs(1)),
+            now
+        ));
+    }
 
     #[test]
     fn esc_returns_from_sub_level_first() {
