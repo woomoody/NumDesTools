@@ -16,16 +16,76 @@ public static class ExcelConflictEntry
     /// </summary>
     public static void OpenGitConflict()
     {
-        var gitRoot = ResolveGitRootFromActiveWorkbook() ?? AppServices.Config.Git.RootPath;
-        if (string.IsNullOrEmpty(gitRoot) || !Directory.Exists(gitRoot))
+        var gitRoot = ResolveGitRootForRibbon();
+        if (gitRoot is null)
+            return;
+        RunConflictManager(gitRoot, AppServices.Config.Git.SkipHashFiles);
+    }
+
+    private static string? ResolveGitRootForRibbon()
+    {
+        var workbookRoot = ResolveGitRootFromActiveWorkbook();
+        if (!string.IsNullOrWhiteSpace(workbookRoot) && Directory.Exists(workbookRoot))
+            return workbookRoot;
+
+        var configuredRoot = AppServices.Config.Git.RootPath?.Trim();
+        if (!string.IsNullOrWhiteSpace(configuredRoot) && Directory.Exists(configuredRoot))
+            return configuredRoot;
+
+        var initialPath = GetActiveWorkbookDirectory();
+        if (!Directory.Exists(initialPath))
+            initialPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+
+        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        {
+            Description =
+                "当前工作簿不在 Git 仓库中，或配置路径在本机无效。请选择本机仓库中的任意文件夹。",
+            ShowNewFolderButton = false,
+        };
+        if (Directory.Exists(initialPath))
+            dialog.SelectedPath = initialPath;
+
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+            return null;
+
+        string? selectedRoot;
+        try
+        {
+            selectedRoot = SvnGitTools.FindGitRoot(dialog.SelectedPath);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"读取所选 Git 仓库失败：{ex.Message}", "错误");
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(selectedRoot) || !Directory.Exists(selectedRoot))
         {
             System.Windows.MessageBox.Show(
-                "未配置 GitRootPath，请在 NumDesToolsConfig.json 中设置。",
+                $"所选目录不属于可访问的 Git 仓库：\n{dialog.SelectedPath}",
                 "提示"
             );
-            return;
+            return null;
         }
-        RunConflictManager(gitRoot, AppServices.Config.Git.SkipHashFiles);
+
+        // GitRootPath is machine-local: persist the selected local path in this user's config.
+        AppServices.GlobalValue.SaveValue("GitRootPath", selectedRoot);
+        NumDesAddIn.GitRootPath = selectedRoot;
+        return selectedRoot;
+    }
+
+    private static string? GetActiveWorkbookDirectory()
+    {
+        try
+        {
+            var workbookPath = (string)AppServices.App.ActiveWorkbook.FullName;
+            var directory = Path.GetDirectoryName(workbookPath);
+            return Directory.Exists(directory) ? directory : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -140,15 +200,9 @@ public static class ExcelConflictEntry
     /// </summary>
     public static void OpenGitReapplyMerge()
     {
-        var gitRoot = ResolveGitRootFromActiveWorkbook() ?? AppServices.Config.Git.RootPath;
-        if (string.IsNullOrEmpty(gitRoot) || !Directory.Exists(gitRoot))
-        {
-            System.Windows.MessageBox.Show(
-                "未配置 GitRootPath，请在 NumDesToolsConfig.json 中设置。",
-                "提示"
-            );
+        var gitRoot = ResolveGitRootForRibbon();
+        if (gitRoot is null)
             return;
-        }
 
         // 流式：首屏同步扫最多 50 条合并找异常条目（1-3 秒），秒开窗口；
         // 滚动触底后后台继续扫描（每批 20 条、每次最多扫 200 条）
@@ -403,15 +457,9 @@ public static class ExcelConflictEntry
     /// </summary>
     public static void OpenGitHistory()
     {
-        var gitRoot = ResolveGitRootFromActiveWorkbook() ?? AppServices.Config.Git.RootPath;
-        if (string.IsNullOrEmpty(gitRoot) || !Directory.Exists(gitRoot))
-        {
-            System.Windows.MessageBox.Show(
-                "未配置 GitRootPath，请在 NumDesToolsConfig.json 中设置。",
-                "提示"
-            );
+        var gitRoot = ResolveGitRootForRibbon();
+        if (gitRoot is null)
             return;
-        }
 
         AppServices.GlobalValue.Value.TryGetValue("HistoryFileLastDir", out var lastDir);
 

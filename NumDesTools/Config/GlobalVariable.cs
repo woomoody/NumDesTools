@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Specialized;
 using System.Text;
 using Newtonsoft.Json;
@@ -156,17 +156,21 @@ namespace NumDesTools.Config
                 }
                 catch (Exception ex)
                 {
-                    // JSON 损坏或读取失败：先备份损坏文件，再降级到默认配置
+                    // 先记录原始错误；备份失败也不能丢掉导致回退的根因。
+                    PluginLog.Write(
+                        $"[Config] 读取失败，文件={FilePath}，将回退为默认配置：{ex.GetType().Name}: {ex.Message}"
+                    );
                     try
                     {
                         var corruptPath = FilePath + $".corrupt.{DateTime.Now:yyyyMMddHHmmss}";
                         File.Copy(FilePath, corruptPath, overwrite: true);
-                        PluginLog.Write(
-                            $"[Config] 配置文件损坏，已备份至 {corruptPath}，降级为默认配置: {ex.Message}"
-                        );
+                        PluginLog.Write($"[Config] 原配置已备份至 {corruptPath}");
                     }
-                    catch
-                    { /* 备份失败不影响降级 */
+                    catch (Exception backupError)
+                    {
+                        PluginLog.Write(
+                            $"[Config] 原配置备份失败，文件={FilePath}: {backupError.Message}"
+                        );
                     }
                     _configData = CreateDefaultConfig();
                     lock (_saveLock)
@@ -505,39 +509,60 @@ namespace NumDesTools.Config
 
         private static void AtomicWrite(string path, string content)
         {
-            var tmp = Path.GetTempFileName();
+            var fullPath = Path.GetFullPath(path);
+            var directory = Path.GetDirectoryName(fullPath)!;
+            var tmp = Path.Combine(
+                directory,
+                $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp"
+            );
+            var bak = fullPath + ".bak";
+
             try
             {
-                // 新机器首次运行时配置目录不存在，不建的话 Move 失败、配置永远存不下来
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                Directory.CreateDirectory(directory);
                 File.WriteAllText(
                     tmp,
                     content,
                     new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
                 );
-                var bak = path + ".bak";
-                if (File.Exists(path))
-                    File.Replace(tmp, path, bak, ignoreMetadataErrors: true);
-                else
-                    File.Move(tmp, path, overwrite: true);
-            }
-            catch
-            {
-                // File.Replace 可能因为跨卷失败，回退到 Move + Delete
+
+                if (!File.Exists(fullPath))
+                {
+                    File.Move(tmp, fullPath);
+                    return;
+                }
+
                 try
                 {
-                    if (File.Exists(path))
-                    {
-                        var bak = path + ".bak";
-                        File.Copy(path, bak, overwrite: true);
-                    }
-                    File.Move(tmp, path, overwrite: true);
+                    File.Replace(tmp, fullPath, bak, ignoreMetadataErrors: true);
                 }
-                catch (Exception ex)
+                catch (Exception replaceError)
                 {
-                    // 两条路都失败=本次配置没落盘，重启后改动会丢，必须留痕
-                    PluginLog.Write($"[Config] 配置写入失败 {path}: {ex.Message}");
+                    // Network/redirected Documents may not support File.Replace. Keep the
+                    // temporary file beside the target so the fallback rename stays on-volume.
+                    try
+                    {
+                        // Some filesystems may complete the replace before reporting an error.
+                        if (!File.Exists(tmp) && File.Exists(fullPath))
+                            return;
+
+                        if (File.Exists(fullPath))
+                            File.Copy(fullPath, bak, overwrite: true);
+                        File.Move(tmp, fullPath, overwrite: true);
+                    }
+                    catch (Exception fallbackError)
+                    {
+                        throw new IOException(
+                            "配置文件原子替换和同目录回退写入均失败。",
+                            new AggregateException(replaceError, fallbackError)
+                        );
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                // 两种写入方式都失败时，重启后改动会丢，必须留痕。
+                PluginLog.Write($"[Config] 配置写入失败 {fullPath}: {ex.Message}");
             }
             finally
             {

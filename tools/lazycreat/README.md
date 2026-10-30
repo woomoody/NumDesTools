@@ -229,12 +229,36 @@ uv run --project tools/lazycreat python -m lazycreat.cli backend `
   --request 'C:\path\request.json'
 ```
 
-非交互模式同样只连接独立 CDP 浏览器，不读取登录凭据。
+非交互 `backend` 模式同样只连接独立 CDP 浏览器，不读取浏览器登录凭据。
+
+## 平台图像 API（wt-bg 回退）
+
+LiteLLM 图像生成失败时，`wt-bg` 会调用 lazycreat 的平台图像模块（也提供 `platform-image` 子命令），直接请求 `https://ai.solotopiax.com/api/image/generate`，不经过网页生成 UI，也不增加 GPT/ChatGPT 登录回退。默认模型为 Nano Banana Pro（`gemini-3-pro-image`）；WT 背景写入专辑 `6202`。
+
+请求 JSON 示例：
+
+```json
+{
+  "prompt": "dark monochrome starfield wallpaper",
+  "output_dir": "C:\\Users\\cent\\Pictures\\WT\\lib",
+  "size": "2304x1728",
+  "album_id": 6202
+}
+```
+
+调用方式：
+
+```powershell
+uv run --project tools/lazycreat python -m lazycreat.cli platform-image `
+  --request 'C:\path\platform-image-request.json'
+```
+
+此 API 模式只读取 `~/.solotopia_token`；可用 `LAZYCREAT_PLATFORM_TOKEN_FILE` 指定其他 token 文件。token 过期时需在平台重新登录，并按错误提示更新该文件。token 不会写入日志或命令行参数。
 
 ## 限制
 
-- 只连接由本工具 profile 和 CDP 端口标识的 Chromium，不连接普通 Chrome 用户 profile。
-- 登录必须由用户在专用窗口完成；程序只通过页面是否仍在登录页判断需要认证，不读取 cookie、localStorage、token 或认证 header。
+- 浏览器 `backend` 只连接由本工具 profile 和 CDP 端口标识的 Chromium，不连接普通 Chrome 用户 profile。
+- 浏览器 `backend` 的登录必须由用户在专用窗口完成；它不读取 cookie、localStorage、token 或认证 header。独立的 `platform-image` API 模式只从指定 token 文件读取平台 token。
 - Chromium 对 `--start-minimized` 的支持依版本而异；Windows 下若仍显示窗口，使用 PowerShell 的 `Start-Process -WindowStyle Minimized` 启动同一组参数。
 - 下载只接受允许的媒体 content type，且默认限制 512 MiB；不会触发浏览器下载事件或原生保存对话框。
 - 生成请求严格串行，`count` 范围为 1-4；视频生成依赖页面请求返回的任务 id 和状态 API，不能离线伪造结果。

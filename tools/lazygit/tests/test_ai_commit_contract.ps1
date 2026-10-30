@@ -31,4 +31,19 @@ if ($text -notmatch '主模型（.*）不可用.*切换备用模型') {
 if ($text -notmatch '\$MODEL = "glm-5\.3-flash"') {
     throw 'ai_commit.ps1 must use glm-5.3-flash as primary model'
 }
+if ($text -notmatch 'function Get-CodexAiCommitMessage') {
+    throw 'ai_commit.ps1 must provide a Codex ChatGPT-auth fallback'
+}
+if ($text -notmatch '--ignore-user-config' -or $text -notmatch '--ephemeral') {
+    throw 'Codex fallback must use the logged-in account without user provider overrides and avoid session persistence'
+}
+if ($text -notmatch '"--sandbox", "read-only"') {
+    throw 'Codex fallback must run in a read-only sandbox'
+}
+if ($text -notmatch 'Get-CodexAiCommitMessage -prompt \$prompt') {
+    throw 'Codex fallback must receive the same commit prompt after LiteLLM fails'
+}
+if ($text -notmatch 'Write-Output "AI source:') {
+    throw 'ai_commit.ps1 must report which provider generated the commit message'
+}
 Write-Output 'AI commit contract passed.'

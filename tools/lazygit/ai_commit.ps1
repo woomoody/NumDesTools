@@ -18,8 +18,7 @@ if (-not $lockReady) { exit 1 }
 $LITELLM_URL = if ($env:LITELLM_URL) { $env:LITELLM_URL } else { "https://litellm.solotopia.net/v1/chat/completions" }
 $LITELLM_KEY = $env:LITELLM_API_KEY
 if (-not $LITELLM_KEY) {
-    Write-Error "未找到 LITELLM_API_KEY，请先配置本机用户环境变量。"
-    exit 1
+    Write-Warning "未找到 LITELLM_API_KEY，将跳过 LiteLLM 并尝试 Codex ChatGPT 登录。"
 }
 $MODEL = "glm-5.3-flash"
 
@@ -189,15 +188,124 @@ function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 
     return @{ ok = $false; msg = $null; diag = $diag; model = $model }
 }
 
-$result = Get-AiCommitMessage -model $MODEL -diff $diff
-foreach ($d in $result.diag) { Write-Output $d }
-if (-not $result.ok) {
-    $fallbackModel = "gpt-5.6-luna"
-    Write-Warning "主模型（$MODEL）不可用，已重试 3 次；切换备用模型 $fallbackModel。"
-    $result = Get-AiCommitMessage -model $fallbackModel -diff $diff
+# LiteLLM 主模型和备用模型都失败时，使用 Codex CLI 的 ChatGPT 登录态。
+# 只把 diff 放进 prompt；运行于空临时目录、read-only sandbox，不允许改仓库。
+function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2) {
+    $diag = @()
+    $codex = Get-Command codex -ErrorAction SilentlyContinue
+    if (-not $codex) {
+        return @{ ok = $false; msg = $null; diag = @("找不到 codex CLI；请先安装并完成 ChatGPT 登录。"); model = "Codex ChatGPT auth" }
+    }
+
+    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([char[]]@('\', '/'))
+    $tempDir = [System.IO.Path]::GetFullPath((Join-Path $tempRoot ("lazygit-codex-" + [Guid]::NewGuid().ToString("N"))))
+    $tempLeaf = [System.IO.Path]::GetFileName($tempDir)
+    if ([System.IO.Path]::GetDirectoryName($tempDir) -ine $tempRoot -or $tempLeaf -notmatch '^lazygit-codex-[0-9a-f]{32}$') {
+        return @{ ok = $false; msg = $null; diag = @("Codex 临时目录校验失败。"); model = "Codex ChatGPT auth" }
+    }
+
+    try {
+        New-Item -ItemType Directory -Path $tempDir | Out-Null
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            $outputFile = Join-Path $tempDir ("last-message-{0}.txt" -f $attempt)
+            $codexPrompt = $prompt
+            if ($attempt -gt 1) {
+                $codexPrompt += "`n`n上次输出未通过格式校验。请严格遵守上面的标题格式，只输出最终提交信息，不要调用工具或修改文件。"
+            }
+            $codexArgs = @(
+                "exec",
+                "--ignore-user-config",
+                "--ephemeral",
+                "--sandbox", "read-only",
+                "--skip-git-repo-check",
+                "--color", "never",
+                "--cd", $tempDir,
+                "--output-last-message", $outputFile,
+                "-"
+            )
+
+            try {
+                $codexPrompt | & $codex.Source @codexArgs 2>&1 | Out-Null
+                $exitCode = $LASTEXITCODE
+            } catch {
+                $diag += "Codex ChatGPT 登录回退失败（尝试 $attempt）：$($_.Exception.Message)"
+                continue
+            }
+            if ($exitCode -ne 0) {
+                $diag += "Codex ChatGPT 登录回退失败（尝试 $attempt，退出码 $exitCode）；请确认 codex login 状态。"
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $outputFile -PathType Leaf)) {
+                $diag += "Codex 未生成最终消息文件（尝试 $attempt）。"
+                continue
+            }
+
+            $raw = (Get-Content -LiteralPath $outputFile -Raw -Encoding UTF8).Trim()
+            if (-not $raw) {
+                $diag += "Codex 返回空内容（尝试 $attempt）。"
+                continue
+            }
+
+            $lines = @($raw -split "`r?`n" | ForEach-Object {
+                $_.Trim() -replace '^```(?:text|plaintext|md|markdown)?\s*', '' -replace '\s*```$', '' -replace '^[#>*\-]+\s*', '' -replace '^["\''`]+', '' -replace '["\''`]+$', ''
+            } | Where-Object { $_ })
+            $subject = $lines | Where-Object { $_ -match '^【AI生成】(feat|fix|refactor|chore|docs|style|perf|test)【[^】]+】\S.*$' } | Select-Object -First 1
+            if (-not $subject) {
+                $subject = $lines | Where-Object { $_ -match '^【AI生成】' } | Select-Object -First 1
+                if (-not $subject -or $attempt -lt $maxAttempts) {
+                    $diag += "Codex 输出未通过结构化标题校验（尝试 $attempt），重试中。"
+                    continue
+                }
+                $diag += "Codex 标题格式不完整，保留最后一次输出。"
+            }
+            if ($subject.Length -gt 120) {
+                $diag += "Codex 标题过长（$($subject.Length) 字符，尝试 $attempt），重试中。"
+                continue
+            }
+
+            $subjectIndex = [array]::IndexOf($lines, $subject)
+            $messageLines = $lines[$subjectIndex..($lines.Count - 1)]
+            $fullMsg = @($messageLines[0])
+            if ($messageLines.Count -gt 1) {
+                $fullMsg += ""
+                $fullMsg += $messageLines[1..($messageLines.Count - 1)]
+            }
+            return @{ ok = $true; msg = ($fullMsg -join "`n"); diag = $diag; model = "Codex ChatGPT auth" }
+        }
+    } catch {
+        $diag += "Codex ChatGPT 登录回退初始化失败：$($_.Exception.Message)"
+    } finally {
+        # 仅删除本函数创建、且父目录和随机名称均校验过的临时目录。
+        if ((Test-Path -LiteralPath $tempDir -PathType Container) -and
+            [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($tempDir)) -ieq $tempRoot -and
+            [System.IO.Path]::GetFileName($tempDir) -match '^lazygit-codex-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth" }
+}
+
+$result = @{ ok = $false; msg = $null; diag = @(); model = $MODEL }
+if ($LITELLM_KEY) {
+    $result = Get-AiCommitMessage -model $MODEL -diff $diff
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
-        Write-Error "AI 生成失败：主模型与备用模型均已重试 3 次仍无法得到结构化标题（详见上方 AI raw output）。"
+        $fallbackModel = "gpt-5.6-luna"
+        Write-Warning "主模型（$MODEL）不可用，已重试 3 次；切换备用模型 $fallbackModel。"
+        $result = Get-AiCommitMessage -model $fallbackModel -diff $diff
+        foreach ($d in $result.diag) { Write-Output $d }
+    }
+} else {
+    Write-Warning "LITELLM_API_KEY 未设置，跳过 LiteLLM 主/备用模型。"
+}
+
+if (-not $result.ok) {
+    Write-Warning "LiteLLM 不可用；改用 Codex CLI 的 ChatGPT 登录态生成提交信息。"
+    $result = Get-CodexAiCommitMessage -prompt $prompt
+    foreach ($d in $result.diag) { Write-Output $d }
+    if (-not $result.ok) {
+        Write-Error "AI 生成失败：LiteLLM 与 Codex ChatGPT 登录回退均未得到有效提交标题；未提交更改。"
         exit 1
     }
 }
@@ -206,6 +314,7 @@ $subject = ($fullMsg -split "`n")[0]
 
 $messageFile = Join-Path $env:TEMP ("lazygit-ai-commit-{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
 Set-Content -LiteralPath $messageFile -Value ($fullMsg -replace "`n", "`r`n") -Encoding utf8
+Write-Output "AI source: $($result.model)"
 Write-Output "Commit message: $subject"
 
 git commit -F $messageFile

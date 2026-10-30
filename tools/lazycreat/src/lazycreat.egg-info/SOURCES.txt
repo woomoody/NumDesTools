@@ -8,6 +8,7 @@ src/lazycreat/config.py
 src/lazycreat/errors.py
 src/lazycreat/models.py
 src/lazycreat/output.py
+src/lazycreat/platform_image.py
 src/lazycreat/workflows.py
 src/lazycreat.egg-info/PKG-INFO
 src/lazycreat.egg-info/SOURCES.txt

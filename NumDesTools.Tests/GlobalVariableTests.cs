@@ -97,4 +97,28 @@ public class GlobalVariableTests
 
         File.Delete(path);
     }
+
+    [Fact]
+    public void SaveValue_GitRootPath_RoundTripsUnicodeWindowsPath()
+    {
+        var path = TmpPath($"test_git_root_{Guid.NewGuid():N}.json");
+        const string gitRoot = @"D:\研发\Excel表格";
+
+        try
+        {
+            var config = new GlobalVariable(path);
+            config.SaveValue("GitRootPath", gitRoot);
+
+            var reloaded = new GlobalVariable(path);
+
+            Assert.Equal(gitRoot, reloaded.Value["GitRootPath"]);
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+            if (File.Exists(path + ".bak"))
+                File.Delete(path + ".bak");
+        }
+    }
 }

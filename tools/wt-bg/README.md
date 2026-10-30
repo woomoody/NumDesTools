@@ -11,7 +11,7 @@ and generates 10 fresh images nightly that show first the next day.
 - `wtbg/wt_settings.py` — edits `profiles.defaults.backgroundImage` in WT
   settings.json (atomic write; new filename → WT hot-reloads, sidesteps cache).
 - `wtbg/library.py` — scan library dir, download by URL.
-- `wtbg/generator.py` — gpt-image-2 generation via the LiteLLM gateway.
+- `wtbg/generator.py` — LiteLLM image generation first; on failure delegates to lazycreat's platform API module (album 6202).
 - `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `daily`.
 - `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `skip`.
 - `state.json` — runtime state (per-image score/shown/last_shown/excluded/is_new).
@@ -26,7 +26,7 @@ C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python
   import-seed <urls.txt>   download favorite images (one-time; skips existing)
   rotate                   pick + apply next, record shown, save  (scheduler: 30 min)
   skip                     skip current, apply + record next     (hotkey: Ctrl+Shift+B)
-  daily                    generate 10 via gpt-image-2, mark priority (scheduler: 03:07)
+  daily                    generate the capacity-based batch via LiteLLM/lazycreat (03:07)
   dedupe                   find near-duplicates via pHash, list (dry-run). --apply moves
                            duplicates to .dedupe-trash/ and marks them excluded.
                            --threshold N (default 6) sets the Hamming-distance cutoff.
@@ -41,6 +41,13 @@ C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python
   backfill-lowres --real   explicitly run provider backfill; stages candidates outside
                            lib, admits only validated/deduped images with a dimension >=2000
 ```
+
+Retry a failed two-image AI batch without repeating Pexels search:
+
+```powershell
+C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python.exe C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\wtbg\cli.py daily --search 0 --gen 2
+```
+
 
 ### Dedupe & diversity
 
@@ -78,6 +85,7 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 - Generation prompt: `GEN_PROMPT` in `wtbg/cli.py`.
 - Gateway key: `LITELLM_KEY` or existing `LITELLM_API_KEY` env var; optional comma-separated fallback keys use
   `WT_BG_FALLBACK_KEYS`.
+- If LiteLLM image generation fails, wt-bg calls `lazycreat.platform_image` using Nano Banana Pro (`gemini-3-pro-image`) and album ID `6202`; platform-token setup is documented in `tools/lazycreat/README.md`.
 - Pexels key: `PEXELS_API_KEY` env var.
 - Library dir / state path: constants at the top of `wtbg/cli.py`.
 
