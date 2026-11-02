@@ -14,7 +14,7 @@
   </PropertyGroup>
 
   <!-- dotnet publish -c Release 时生效：单文件独立包，不需要目标机装 .NET -->
-  <!-- Build 时这段不生效，本地 scanner_publish/ 仍走普通 dll 集合 -->
+  <!-- Build 的普通 bin 输出仍是 DLL 集合；下方 Release 打包目标另行生成 MSI 所需的自包含 publish。 -->
   <PropertyGroup Condition="'$(PublishSingleFile)' == 'true'">
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -47,6 +47,8 @@
     <None
       Include="..\tools\conflict-tui\target\release\conflict-tui.exe"
       CopyToOutputDirectory="PreserveNewest"
+      CopyToPublishDirectory="PreserveNewest"
+      ExcludeFromSingleFile="true"
       Link="conflict-tui.exe"
     />
   </ItemGroup>
@@ -54,4 +56,37 @@
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
+
+  <!-- 每次 Release build 都输出可安装的右键菜单 MSI 到仓库根目录的 packFromBin。 -->
+  <PropertyGroup>
+    <ConflictMenuMsiVersion>1.0.1</ConflictMenuMsiVersion>
+  </PropertyGroup>
+
+  <!-- dotnet build -c Release：先发布自包含 Scanner 到 obj，再把它打进 MSI。 -->
+  <!-- ConflictMenuPackagingInnerBuild 防止嵌套 publish 递归触发本目标。 -->
+  <Target Name="PackageConflictMenuAfterReleaseBuild"
+          AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_ConflictMenuPublishDir>$(MSBuildProjectDirectory)\obj\ConflictMenuPublish\$(Configuration)</_ConflictMenuPublishDir>
+      <_ConflictMenuPackageDir>$(MSBuildProjectDirectory)\..\packFromBin</_ConflictMenuPackageDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_ConflictMenuPublishDir)" />
+    <Message Importance="high" Text="[ConflictMenu] Publishing self-contained Scanner for MSI..." />
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=false -p:BuildProjectReferences=false -p:ConflictMenuPackagingInnerBuild=true -o &quot;$(_ConflictMenuPublishDir)&quot;" />
+    <Message Importance="high" Text="[ConflictMenu] Building MSI into $(_ConflictMenuPackageDir)..." />
+    <Exec Command="dotnet build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDir)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
+  </Target>
+
+  <!-- dotnet publish / packFromBin\PublishScanner.bat：复用其现成的 PublishDir。 -->
+  <Target Name="PackageConflictMenuAfterReleasePublish"
+          AfterTargets="Publish"
+          Condition="'$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_ConflictMenuPublishDirForWix>$([System.String]::Copy('$(PublishDir)').TrimEnd('\'))</_ConflictMenuPublishDirForWix>
+      <_ConflictMenuPackageDir>$(MSBuildProjectDirectory)\..\packFromBin</_ConflictMenuPackageDir>
+    </PropertyGroup>
+    <Message Importance="high" Text="[ConflictMenu] Building MSI from $(PublishDir)..." />
+    <Exec Command="dotnet build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDirForWix)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
+  </Target>
 </Project>

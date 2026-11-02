@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="NumDesTools Conflict Manager Context Menu"
+    Manufacturer="NumDesTools"
+    Version="$(var.MsiVersion)"
+    UpgradeCode="B9211D4A-A61C-4B0D-A73E-4D33A3D54D09"
+    Scope="perMachine"
+    InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NumDesTools Conflict Manager is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="NDTINSTALLFOLDER" Name="NumDesTools">
+        <Directory Id="APPFOLDER" Name="ConflictManager" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="NumDesTools Conflict Manager" Level="1">
+      <ComponentGroupRef Id="ScannerPublishFiles" />
+      <ComponentGroupRef Id="ShellLauncherFile" />
+      <ComponentRef Id="FileContextMenu" />
+      <ComponentRef Id="DirectoryContextMenu" />
+      <ComponentRef Id="BackgroundContextMenu" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ScannerPublishFiles" Directory="APPFOLDER">
+      <Component Id="ScannerExeComponent" Guid="CECA1741-640C-4E3C-A37D-A350B4F248A6">
+        <File Id="ScannerExe" Source="$(var.ScannerPublishDirNormalized)NumDesTools.Scanner.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="DnaSidecarComponent" Guid="9683A7C1-4B97-4C87-AB81-9353D6B7CC7F">
+        <File Id="DnaSidecar" Source="$(var.ScannerPublishDirNormalized)NumDesTools-AddIn64.dna" KeyPath="yes" />
+      </Component>
+      <Component Id="DllConfigSidecarComponent" Guid="47409DA8-68C3-41A9-93D7-8200213DF13F">
+        <File Id="DllConfigSidecar" Source="$(var.ScannerPublishDirNormalized)NumDesTools.dll.config" KeyPath="yes" />
+      </Component>
+      <Component Id="RibbonSidecarComponent" Guid="B72DC0A7-7B3F-43B7-A7C0-16B1B6EEB06B">
+        <File Id="RibbonSidecar" Source="$(var.ScannerPublishDirNormalized)RibbonUI.xml" KeyPath="yes" />
+      </Component>
+      <?if $(var.IncludeConflictTui) = true ?>
+      <Component Id="ConflictTuiComponent" Guid="B98F8E4F-04BA-47FE-9852-1BB229B84A31">
+        <File Id="ConflictTui" Source="$(var.ScannerPublishDirNormalized)conflict-tui.exe" KeyPath="yes" />
+      </Component>
+      <?endif ?>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShellLauncherFile" Directory="APPFOLDER">
+      <Component Id="ShellLauncherComponent" Guid="6BCE63AA-C18C-4E70-B0E8-C5FCBEFF7E3E">
+        <File Id="ShellLauncherScript" Source="Invoke-ConflictManager.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="FileContextMenu" Directory="APPFOLDER" Guid="C1052394-9C4E-45B6-91B4-BA7A594E9EC4">
+      <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\NumDesTools.ResolveXlsxConflicts">
+        <RegistryValue Type="string" Value="NumDesTools：解决 XLSX 冲突" KeyPath="yes" />
+        <RegistryValue Name="Icon" Type="string" Value="[APPFOLDER]NumDesTools.Scanner.exe" />
+        <RegistryValue Name="MultiSelectModel" Type="string" Value="Single" />
+      </RegistryKey>
+      <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\NumDesTools.ResolveXlsxConflicts\command">
+        <RegistryValue Type="string" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[APPFOLDER]Invoke-ConflictManager.ps1&quot; -TargetPath &quot;%1&quot;" />
+      </RegistryKey>
+    </Component>
+
+    <Component Id="DirectoryContextMenu" Directory="APPFOLDER" Guid="1AEB302D-812A-4CA8-BD25-148E2D019C9C">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\NumDesTools.ResolveXlsxConflicts">
+        <RegistryValue Type="string" Value="NumDesTools：解决 XLSX 冲突" KeyPath="yes" />
+        <RegistryValue Name="Icon" Type="string" Value="[APPFOLDER]NumDesTools.Scanner.exe" />
+      </RegistryKey>
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\NumDesTools.ResolveXlsxConflicts\command">
+        <RegistryValue Type="string" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[APPFOLDER]Invoke-ConflictManager.ps1&quot; -TargetPath &quot;%1&quot;" />
+      </RegistryKey>
+    </Component>
+
+    <Component Id="BackgroundContextMenu" Directory="APPFOLDER" Guid="D8AB5B12-87C0-4E52-BD9A-0830BB3A4DF2">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\NumDesTools.ResolveXlsxConflicts">
+        <RegistryValue Type="string" Value="NumDesTools：解决 XLSX 冲突" KeyPath="yes" />
+        <RegistryValue Name="Icon" Type="string" Value="[APPFOLDER]NumDesTools.Scanner.exe" />
+      </RegistryKey>
+      <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\NumDesTools.ResolveXlsxConflicts\command">
+        <RegistryValue Type="string" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[APPFOLDER]Invoke-ConflictManager.ps1&quot; -TargetPath &quot;%V&quot;" />
+      </RegistryKey>
+    </Component>
+  </Fragment>
+</Wix>

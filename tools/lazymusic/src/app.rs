@@ -164,6 +164,8 @@ pub struct App {
     pub focus: Focus,
     pub status: String,
     pub now: Option<Song>,
+    /// 实际播放歌曲所属来源；与来源栏当前选中项独立。
+    pub playback_source_id: String,
     pub quality: String,
     pub pos: f64,
     pub dur: f64,
@@ -318,6 +320,7 @@ impl App {
             focus: Focus::Sources,
             status: "启动中…".into(),
             now: None,
+            playback_source_id: String::new(),
             quality: String::new(),
             pos: 0.0,
             dur: 0.0,
@@ -614,9 +617,20 @@ impl App {
         }
     }
 
-    /// 猜你喜欢当前播放批次是否耗尽（以实际播放队列游标为准，而非列表选中行）。
+    /// 当前实际播放的歌是否属于猜你喜欢流。
+    /// 来源栏可以切到别处，但后台播放中的猜你喜欢批次仍要按流续批。
+    fn playing_guess_stream(&self) -> bool {
+        if !self.playback_source_id.is_empty() {
+            return self.playback_source_id == "songs:guess";
+        }
+        self.now.as_ref().is_some_and(|now| {
+            !now.mid.is_empty() && self.guess_cache.iter().any(|song| song.mid == now.mid)
+        })
+    }
+
+    /// 猜你喜欢当前播放批次是否耗尽（按实际播放歌曲和队列游标，而非来源栏选中项）。
     pub fn guess_batch_exhausted(&self) -> bool {
-        if self.cur_source_id() != "songs:guess" {
+        if !self.playing_guess_stream() {
             return false;
         }
         let (list, cur) = self.playing_list();
@@ -629,7 +643,7 @@ impl App {
         if list.is_empty() {
             return None;
         }
-        if self.cur_source_id() == "songs:guess" && cur + 1 >= list.len() {
+        if self.playing_guess_stream() && cur + 1 >= list.len() {
             return None;
         }
         Some(next_index(self.mode, cur, list.len(), rng))
@@ -1317,16 +1331,36 @@ mod tests {
                 })
                 .collect(),
         );
+        app.guess_cache = app.songs.clone();
+        app.playback_source_id = "songs:guess".into();
         app.queue_from(&app.songs.clone(), 2);
+        app.now = Some(app.songs[2].clone());
 
-        // 无缝自动切歌只推进播放队列，歌曲列表光标可能仍停在第一首。
+        // 无缝自动切歌只推进播放队列，歌曲列表光标可能仍停在第一首；
+        // 同时来源栏切到别处后，正在后台播放的猜你喜欢仍然要续批。
         app.song_state.select(Some(0));
+        let daily = app.levels[0]
+            .items
+            .iter()
+            .position(|item| item.id == "songs:daily")
+            .expect("每日30首来源应存在");
+        let daily_row = app.levels[0]
+            .rows
+            .iter()
+            .position(|row| *row == Some(daily))
+            .expect("每日30首应有可选行");
+        app.levels[0].state.select(Some(daily_row));
+        app.loaded_source_id = "songs:daily".into();
         assert_eq!(app.song_index(), 0);
-        assert_eq!(app.queue_pos, 2);
+        assert_eq!(app.cur_source_id(), "songs:daily");
         app.queue_pos = 1;
+        app.now = Some(app.queue[1].clone());
         assert!(!app.guess_batch_exhausted(), "播放队列未到末尾时不应续批");
+        assert_eq!(app.upcoming(0), Some(2), "后台播放中的非末首仍可预排");
         app.queue_pos = 2;
+        app.now = Some(app.queue[2].clone());
         assert!(app.guess_batch_exhausted());
+        assert_eq!(app.upcoming(0), None, "后台猜你喜欢末首应等待续批");
     }
 
     #[test]
@@ -1340,17 +1374,29 @@ mod tests {
                 })
                 .collect(),
         );
+        app.now = Some(Song {
+            mid: "f0".into(),
+            ..Song::default()
+        });
         app.loaded_source_id = "songs:favs".into();
         app.mode = PlayMode::LoopAll;
         assert_eq!(app.upcoming(0), Some(1), "连播应排下一首");
         // 猜你喜欢：这批最后一首之后不预排（要等新一批）
+        app.guess_cache = app.songs.clone();
         app.loaded_source_id = "songs:guess".into();
         app.song_state.select(Some(2));
+        app.now = Some(app.songs[2].clone());
         assert_eq!(app.upcoming(0), None);
         // 非最后一首照常预排
         app.song_state.select(Some(0));
+        app.now = Some(app.songs[0].clone());
         assert_eq!(app.upcoming(0), Some(1));
-        // 单曲循环：预排自己
+        // 单曲循环：非猜你喜欢播放时预排自己
+        app.guess_cache.clear();
+        app.now = Some(Song {
+            mid: "f0".into(),
+            ..Song::default()
+        });
         app.loaded_source_id = "songs:favs".into();
         app.mode = PlayMode::RepeatOne;
         assert_eq!(app.upcoming(0), Some(0));

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 echo.
-echo  Running Claude Token Stats...
+echo  Running AI Token Stats...
 echo.
 set DATE_ARG=%1
 if "%DATE_ARG%"=="" set DATE_ARG=today

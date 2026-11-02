@@ -1,0 +1,17 @@
+<Project Sdk="WixToolset.Sdk/4.0.5">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <Platform>x64</Platform>
+    <SuppressPdbOutput>true</SuppressPdbOutput>
+    <MsiVersion Condition="'$(MsiVersion)' == ''">1.0.1</MsiVersion>
+    <ScannerPublishDir Condition="'$(ScannerPublishDir)' == ''">$(MSBuildThisFileDirectory)..\..\packFromBin\scanner_publish\</ScannerPublishDir>
+    <ScannerPublishDirNormalized>$([MSBuild]::EnsureTrailingSlash('$(ScannerPublishDir)'))</ScannerPublishDirNormalized>
+    <IncludeConflictTui Condition="Exists('$(ScannerPublishDirNormalized)conflict-tui.exe')">true</IncludeConflictTui>
+    <IncludeConflictTui Condition="'$(IncludeConflictTui)' == ''">false</IncludeConflictTui>
+    <PackageOutputDir Condition="'$(PackageOutputDir)' == ''">$(MSBuildThisFileDirectory)..\..\packFromBin\</PackageOutputDir>
+    <PackageOutputDirNormalized>$([MSBuild]::EnsureTrailingSlash('$(PackageOutputDir)'))</PackageOutputDirNormalized>
+    <OutputPath>$(PackageOutputDirNormalized)</OutputPath>
+    <OutputName>NumDesTools-ConflictManager-ContextMenu-$(MsiVersion)</OutputName>
+    <DefineConstants>ScannerPublishDirNormalized=$(ScannerPublishDirNormalized);MsiVersion=$(MsiVersion);IncludeConflictTui=$(IncludeConflictTui)</DefineConstants>
+  </PropertyGroup>
+</Project>

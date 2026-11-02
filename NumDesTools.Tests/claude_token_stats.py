@@ -1,6 +1,6 @@
 """
-Claude Code Token 使用统计 — 生成 HTML 报告并自动用浏览器打开
-按实际使用的模型分别计价（$/MTok）
+AI Token 使用统计 — 汇总 Claude、DSH 等本地会话并生成 HTML 报告
+按实际使用的模型分别估算费用（$/MTok）
 支持 --date 参数筛选日期范围
 """
 import os, json, sys, subprocess, webbrowser, argparse, sqlite3
@@ -8,6 +8,7 @@ from collections import defaultdict
 from datetime import datetime, date, timedelta
 from token_model_catalog import load_api_key_from_hermes_config, sync_daily_catalog
 from aihot_leaderboard import find_reference, sync_leaderboard
+from dsh_token_source import collect_dsh_usage
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -365,47 +366,8 @@ def _collect_workbuddy(frozen_str):
     return records
 
 def _collect_dsh(frozen_str):
-    """DSH (DeepSeek Harness): CCGame session JSONL，独立于其它 harness。"""
-    records = []
-    base = os.path.expanduser('~/.dsh/sessions/--C-Users-cent-CCGame--')
-    if not os.path.isdir(base): return records
-    try:
-        import zstandard as zstd
-    except Exception as e:
-        print(f'  [warn] dsh zstandard unavailable: {e}')
-        return records
-    for dp, _, files in os.walk(base):
-        for name in files:
-            if name != 'session.jsonl.zstd': continue
-            fp = os.path.join(dp, name)
-            try:
-                with open(fp, 'rb') as fh:
-                    text = zstd.ZstdDecompressor().stream_reader(fh).read().decode('utf-8', 'replace')
-                model = 'deepseek-v4-flash'
-                for line in text.splitlines():
-                    try: obj = json.loads(line)
-                    except Exception: continue
-                    event_data = obj.get('data') if isinstance(obj.get('data'), dict) else {}
-                    if obj.get('type') == 'request/header':
-                        header = event_data.get('header') if isinstance(event_data.get('header'), dict) else {}
-                        config = header.get('config') if isinstance(header.get('config'), dict) else {}
-                        model = config.get('model') or model
-                    chunk = event_data.get('chunk') if isinstance(event_data.get('chunk'), dict) else {}
-                    u = chunk.get('usage') if obj.get('type') == 'assistant/chunk' else None
-                    if not isinstance(u, dict): continue
-                    inp = u.get('inputTokens') or 0
-                    out = u.get('outputTokens') or 0
-                    cr = u.get('cacheReadTokens') or 0
-                    cw = u.get('cacheWriteTokens') or 0
-                    if inp + out + cr + cw == 0: continue
-                    ts = obj.get('time')
-                    if isinstance(ts, (int, float)) and ts > 1_000_000_000_000: ts = ts / 1000
-                    if not isinstance(ts, (int, float)): continue
-                    date_str = datetime.fromtimestamp(ts).strftime('%Y-%m-%d')
-                    if date_str <= frozen_str: continue
-                    records.append((date_str, model, inp, out, cr, cw, f'[dsh]{os.path.expanduser("~/CCGame")}/{os.path.basename(dp)}'))
-            except Exception as e: print(f'  [warn] dsh {fp}: {e}')
-    return records
+    """DSH: collect usage metadata from session journals in every workspace."""
+    return collect_dsh_usage(frozen_str)
 
 
 def _save_snap(daily, model_daily, proj_daily, frozen_date):
@@ -747,7 +709,7 @@ html = f'''<!DOCTYPE html>
 <html lang="zh">
 <head>
 <meta charset="UTF-8">
-<title>Claude Code Token 统计</title>
+<title>AI Token 统计</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -787,7 +749,7 @@ html = f'''<!DOCTYPE html>
 </style>
 </head>
 <body>
-<h1>📊 Claude Code Token 使用统计</h1>
+<h1>📊 AI Token 使用统计</h1>
 <div class="meta">扫描消息: {total_msgs:,} 条 &nbsp;|&nbsp; 筛选: {date_label} &nbsp;|&nbsp; 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</div>
 
 <div class="cards">{cards}</div>

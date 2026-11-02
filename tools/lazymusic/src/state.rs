@@ -19,6 +19,9 @@ pub struct State {
     /// 上次播放的歌 + 停在第几秒
     #[serde(default)]
     pub song: Option<Song>,
+    /// 正在播放的来源（与来源栏选中项分离，猜你喜欢后台续批要用）
+    #[serde(default)]
+    pub playback_source_id: String,
     #[serde(default)]
     pub pos: f64,
     /// 播放列表（队列）与播放到第几首
@@ -92,6 +95,7 @@ mod tests {
                 duration: 231,
                 ..Song::default()
             }),
+            playback_source_id: "songs:guess".into(),
             pos: 42.5,
             queue: vec![Song {
                 mid: "001abc".into(),
@@ -111,6 +115,13 @@ mod tests {
         let back = load_from(&p);
         assert_eq!(back, st, "存取必须无损");
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn legacy_state_defaults_missing_playback_source() {
+        let old = r#"{"node_ids":["songs:guess"],"queue":[]}"#;
+        let st: State = serde_json::from_str(old).expect("旧版状态文件仍应可读取");
+        assert!(st.playback_source_id.is_empty());
     }
 
     #[test]

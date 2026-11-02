@@ -764,22 +764,25 @@ fn event_loop(
                     let Some(first_song) = batch.first().cloned() else {
                         continue;
                     };
+                    let showing_guess = app.cur_source_id() == "songs:guess";
                     if first {
                         app.guess_cache = batch.clone();
                         let idle = app.now.is_none();
-                        app.loaded_source_id = "songs:guess".to_string();
-                        app.loaded_source_name = "猜你喜欢".to_string();
-                        app.songs = batch.clone();
-                        app.filter = None;
-                        app.filtered.clear();
-                        let sel = app
-                            .now
-                            .as_ref()
-                            .and_then(|n| app.songs.iter().position(|s| s.mid == n.mid))
-                            .unwrap_or(0);
-                        app.song_state.select(Some(sel));
-                        app.status =
-                            format!("猜你喜欢：这批 {} 首，播完自动接下一批", app.songs.len());
+                        if showing_guess {
+                            app.loaded_source_id = "songs:guess".to_string();
+                            app.loaded_source_name = "猜你喜欢".to_string();
+                            app.songs = batch.clone();
+                            app.filter = None;
+                            app.filtered.clear();
+                            let sel = app
+                                .now
+                                .as_ref()
+                                .and_then(|n| app.songs.iter().position(|s| s.mid == n.mid))
+                                .unwrap_or(0);
+                            app.song_state.select(Some(sel));
+                            app.status =
+                                format!("猜你喜欢：这批 {} 首，播完自动接下一批", app.songs.len());
+                        }
                         // 已经有一首在播就别打断它（只有闲着才自动起播）
                         if !idle {
                             continue;
@@ -788,22 +791,28 @@ fn event_loop(
                         app.queue_pos = 0;
                     } else {
                         app.guess_cache.extend(batch.clone());
-                        let base = app.songs.len();
                         app.queue_pos = app.queue.len();
-                        app.songs.extend(batch.clone());
-                        app.queue.extend(batch);
+                        app.queue.extend(batch.clone());
                         app.sync_queue_cursor();
-                        app.song_state.select(Some(base));
-                        app.status = format!(
-                            "猜你喜欢：新一批 {} 首（共 {} 首）",
-                            app.songs.len() - base,
-                            app.songs.len()
-                        );
+                        // 猜你喜欢在后台续批时不能把新歌混进当前显示的其他来源列表。
+                        if showing_guess {
+                            let base = app.songs.len();
+                            app.songs.extend(batch);
+                            app.song_state.select(Some(base));
+                            app.status = format!(
+                                "猜你喜欢：新一批 {} 首（共 {} 首）",
+                                app.songs.len() - base,
+                                app.songs.len()
+                            );
+                        }
                     }
                     // 只有"这批真播完了"才自动起播；否则到货只是追加，不打断当前播放
                     let should_play = first || ctl.guess_play_pending;
                     ctl.guess_play_pending = false;
                     if should_play {
+                        if first {
+                            app.playback_source_id = "songs:guess".into();
+                        }
                         play_song(ctl, &mut app, first_song);
                     }
                 }
@@ -1724,6 +1733,7 @@ fn play_at(ctl: &mut Ctl, app: &mut App, idx: usize) {
     let Some(song) = app.songs.get(idx).cloned() else {
         return;
     };
+    app.playback_source_id = app.cur_source_id();
     // 从列表里点播 = 用整个列表建队列，当前位置就是刚点的这首
     let songs = app.songs.clone();
     app.queue_from(&songs, idx);
@@ -1848,6 +1858,7 @@ fn snapshot(app: &App, ctl: &Ctl) -> state::State {
         volume: app.volume,
         mode: app.mode.key().to_string(),
         song: app.now.clone(),
+        playback_source_id: app.playback_source_id.clone(),
         pos: app.pos,
         queue: app.queue.clone(),
         queue_pos: app.queue_pos,
@@ -1915,6 +1926,21 @@ fn restore_state(ctl: &mut Ctl, app: &mut App) {
     }
     if !st.node_ids.is_empty() {
         restore_path(ctl, app, &st.node_ids);
+    }
+    if !st.playback_source_id.is_empty() {
+        app.playback_source_id = st.playback_source_id;
+    } else if !st.node_ids.is_empty() {
+        // 兼容旧版状态文件：首次升级时用保存的来源路径推断播放来源。
+        app.playback_source_id = app.cur_source_id();
+    }
+    if app.playback_source_id == "songs:guess" {
+        // 旧版只保存了队列，未单独保存猜你喜欢缓存；恢复时用队列重建去重集合。
+        app.guess_cache = app.queue.clone();
+        if let Some(now) = app.now.as_ref() {
+            if !now.mid.is_empty() && !app.guess_cache.iter().any(|song| song.mid == now.mid) {
+                app.guess_cache.push(now.clone());
+            }
+        }
     }
 
     // 同步载入当前节点的列表：启动首屏就该是完整的（异步拉会让首屏空白，还会和后续状态竞争）
