@@ -1,8 +1,10 @@
 # wt-bg — Windows Terminal background rotator with preference learning
 
-Rotates the WT background through an image library on a timer, lets you skip the
-current one with a key, retires images you skip twice (without deleting the file),
-and generates 10 fresh images nightly that show first the next day.
+Rotates the WT background through an image library on a timer. The WT-scoped
+Ctrl+Shift+B picker lets you choose a background; press `b` to set its heart score
+to zero, move it to `excluded/`, remove it from the active list, and advance to
+the next row. If the current background is blacklisted, WT switches immediately
+to that next image. `Shift+D` still permanently deletes after confirmation.
 
 ## Layout
 
@@ -12,8 +14,9 @@ and generates 10 fresh images nightly that show first the next day.
   settings.json (atomic write; new filename → WT hot-reloads, sidesteps cache).
 - `wtbg/library.py` — scan library dir, download by URL.
 - `wtbg/generator.py` — LiteLLM image generation first; on failure delegates to lazycreat's platform API module (album 6202).
-- `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `daily`.
-- `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `skip`.
+- `wtbg/cli.py` — subcommands: `import-seed`, `rotate`, `skip`, `panel`, `daily`.
+- `wtbg/panel_tui.py` — split-pane image picker (`b` blacklist/archive; `Shift+D` delete).
+- `wt-bg-skip.ahk` — Ctrl+Shift+B hotkey (WT-active only) → `panel`.
 - `state.json` — runtime state (per-image score/shown/last_shown/excluded/is_new).
 - Library: `C:\Users\cent\Pictures\WT\lib\`.
 
@@ -25,7 +28,9 @@ Run with the venv python (any cwd — `cli.py` bootstraps its own sys.path):
 C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\.venv\Scripts\python.exe C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\wt-bg\wtbg\cli.py <cmd>
   import-seed <urls.txt>   download favorite images (one-time; skips existing)
   rotate                   pick + apply next, record shown, save  (scheduler: 30 min)
-  skip                     skip current, apply + record next     (hotkey: Ctrl+Shift+B)
+  skip                     skip current, apply + record next     (CLI)
+  panel                    browse in a split pane; b blacklist/archive,
+                           Shift+D permanently deletes               (hotkey: Ctrl+Shift+B)
   daily                    generate the capacity-based batch via LiteLLM/lazycreat (03:07)
   dedupe                   find near-duplicates via pHash, list (dry-run). --apply moves
                            duplicates to .dedupe-trash/ and marks them excluded.
@@ -75,13 +80,15 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 
 - Selection: unshown "new" (daily batch) first, then least-recently-shown.
 - Scores start at 2 (`♥♥`), manual likes add one up to 4, and skips subtract one.
-- Two skips reduce a score to 0 and set `excluded: true` (never picked again; file stays on disk).
+- A skip/blacklist reaching score 0 sets `excluded: true`; the CLI moves the image to
+  `lib/excluded/` and removes it from the active rotation. The panel's `b` action
+  applies this immediately and selects the next list row.
 - Daily batch: `is_new: true` until first showing, then merges into normal rotation.
 
 ## Tunables
 
 - Rotate interval: recreate `WT-BG-Rotate` with a different `/mo` (minutes).
-- Skip key: edit `^+b` in `wt-bg-skip.ahk` (don't use `^+p` — that's WT's palette).
+- Panel key: edit `^+b` in `wt-bg-skip.ahk` (don't use `^+p` — that's WT's palette).
 - Generation prompt: `GEN_PROMPT` in `wtbg/cli.py`.
 - Gateway key: `LITELLM_KEY` or existing `LITELLM_API_KEY` env var; optional comma-separated fallback keys use
   `WT_BG_FALLBACK_KEYS`.
@@ -91,4 +98,4 @@ List: `schtasks /query /tn WT-BG-*`. Delete: `schtasks /delete /tn WT-BG-Rotate 
 
 ## Tests
 
-`uv run pytest` — 15 tests, engine + store + wt_settings + library + generator.
+`uv run pytest` — full suite (engine, store, settings, library, generator, picker and CLI).

@@ -26,12 +26,83 @@ def test_panel_skips_stale_selection_missing_from_engine(monkeypatch, tmp_path):
     state = {"images": {"live.png": {"score": 2}, "gone.png": {"score": 1}}, "queue": ["gone.png"]}
     engine = RotationEngine(state, ["live.png"])
     monkeypatch.setattr(cli, "_engine", lambda: engine)
-    monkeypatch.setattr(panel_tui, "pick_image", lambda *args: ("gone.png", ["gone.png"]))
+    monkeypatch.setattr(panel_tui, "pick_image", lambda *args, **kwargs: ("gone.png", ["gone.png"]))
 
     assert cli.cmd_panel() == 0
     assert applied == []
     assert "gone.png" not in state["queue"]
     assert "gone.png" not in state["images"]
+
+
+def test_panel_blacklist_moves_to_backup_and_switches_current_to_next(
+    monkeypatch, tmp_path
+):
+    from wtbg import cli, panel_tui
+
+    image_ids = ["a.png", "b.png", "c.png"]
+    for image_id in image_ids:
+        (tmp_path / image_id).write_bytes(image_id.encode())
+    state = {"images": {}, "queue": image_ids.copy(), "seq": 0}
+    engine = RotationEngine(state, image_ids)
+    excluded_dir = tmp_path / "excluded"
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "EXCLUDED_DIR", excluded_dir)
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "_engine", lambda: engine)
+    monkeypatch.setattr(cli, "_current_image_id", lambda: "a.png")
+    applied = []
+    monkeypatch.setattr(cli, "_apply", applied.append)
+    commits = []
+    monkeypatch.setattr(cli, "_git_commit_lib", commits.append)
+
+    def fake_picker(image_ids, current, meta, lib_dir, on_delete=None, on_blacklist=None):
+        assert current == "a.png"
+        replacement = on_blacklist("a.png", "b.png")
+        assert replacement == "b.png"
+        assert image_ids == ["b.png", "c.png"]
+        return "b.png", ["b.png"]
+
+    monkeypatch.setattr(panel_tui, "pick_image", fake_picker)
+
+    assert cli.cmd_panel() == 0
+
+    assert not (tmp_path / "a.png").exists()
+    assert (excluded_dir / "a.png").read_bytes() == b"a.png"
+    assert applied == ["b.png"]
+    assert engine.image_ids == ["b.png", "c.png"]
+    assert "a.png" not in state["images"]
+    assert state["images"]["b.png"]["shown_count"] == 1
+    assert commits == ["panel: blacklisted a.png"]
+
+
+def test_panel_blacklist_refuses_to_remove_last_active_image(monkeypatch, tmp_path):
+    from wtbg import cli, panel_tui
+
+    (tmp_path / "only.png").write_bytes(b"only")
+    state = {"images": {}, "queue": ["only.png"], "seq": 0}
+    engine = RotationEngine(state, ["only.png"])
+    monkeypatch.setattr(cli, "LIBRARY_DIR", tmp_path)
+    monkeypatch.setattr(cli, "EXCLUDED_DIR", tmp_path / "excluded")
+    monkeypatch.setattr(cli, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(cli, "_engine", lambda: engine)
+    monkeypatch.setattr(cli, "_current_image_id", lambda: "only.png")
+    applied = []
+    monkeypatch.setattr(cli, "_apply", applied.append)
+
+    def fake_picker(image_ids, current, meta, lib_dir, on_delete=None, on_blacklist=None):
+        assert on_blacklist("only.png", "only.png") is None
+        return None
+
+    monkeypatch.setattr(panel_tui, "pick_image", fake_picker)
+
+    assert cli.cmd_panel() == 0
+
+    assert (tmp_path / "only.png").read_bytes() == b"only"
+    assert not (tmp_path / "excluded" / "only.png").exists()
+    assert engine.image_ids == ["only.png"]
+    assert state["images"]["only.png"]["score"] == 2
+    assert state["images"]["only.png"]["excluded"] is False
+    assert applied == []
 
 
 def test_daily_batch_counts_are_capacity_based():

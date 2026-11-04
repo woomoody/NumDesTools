@@ -109,6 +109,19 @@ def test_like_cannot_revive_score_zero_excluded_image():
     assert image["excluded"] is True
 
 
+def test_blacklist_sets_score_zero_excluded_and_removes_from_queue():
+    engine = RotationEngine(state={"queue": ["a", "b", "c"]}, image_ids=["a", "b", "c"])
+
+    engine.blacklist_image("b")
+
+    image = engine.to_state()["images"]["b"]
+    assert image["score"] == 0
+    assert image["excluded"] is True
+    assert image["is_new"] is False
+    assert "b" not in engine.to_state()["queue"]
+    assert engine.pick_next() == "a"
+
+
 def test_queue_tier_order_new_high_mid_low():
     random.seed(0)
     ids = ["new1", "liked1", "mid1", "neutral1", "skip1", "skipX"]

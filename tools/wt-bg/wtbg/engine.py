@@ -115,6 +115,17 @@ class RotationEngine:
         self._state["queue"] = queue
         return self.pick_next()
 
+    def blacklist_image(self, image_id: str) -> None:
+        """Set the image score to zero and exclude it without recording a skip."""
+        s = self._state["images"][image_id]
+        s["score"] = 0
+        s["excluded"] = True
+        s["is_new"] = False
+        s["pending"] = False
+        self._state["queue"] = [
+            i for i in self._state.get("queue", []) if i != image_id
+        ]
+
     def remove_image(self, image_id: str) -> None:
         """Drop an image and its state entirely (the file itself is being
         deleted) — unlike record_skip's score-to-0 exclusion, this removes the

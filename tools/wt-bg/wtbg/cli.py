@@ -411,9 +411,8 @@ def cmd_skip() -> int:
 
 
 def cmd_panel() -> int:
-    """Ctrl+Shift+B: open the in-pane picker. Picking a different image than the
-    current one counts as a skip (scores the old one down); picking the same
-    one, or cancelling (Esc/q), is a no-op."""
+    """Ctrl+Shift+B: open the in-pane picker. Enter picks; b blacklists and
+    archives the highlighted image; Shift+D permanently deletes it."""
     from wtbg.panel_tui import pick_image
 
     eng = _engine()
@@ -427,12 +426,61 @@ def cmd_panel() -> int:
         _save(eng)
         _git_commit_lib(f"panel: deleted {iid}")
 
+    def _on_blacklist(iid: str, next_id: str) -> str | None:
+        nonlocal cur
+        if (
+            iid not in eng.image_ids
+            or next_id not in eng.image_ids
+            or next_id == iid
+            or not (LIBRARY_DIR / iid).is_file()
+            or not (LIBRARY_DIR / next_id).is_file()
+        ):
+            return None
+        if not any(candidate != iid for candidate in eng.image_ids):
+            return None
+
+        was_current = iid == cur
+        previous_entry = dict(eng.to_state()["images"][iid])
+        previous_queue = list(eng.to_state().get("queue", []))
+        previous_ids = eng.image_ids.copy()
+        if was_current:
+            try:
+                _apply(next_id)
+            except Exception as exc:
+                print(f"panel: cannot switch to {next_id}: {exc}", file=sys.stderr)
+                return None
+
+        eng.blacklist_image(iid)
+        try:
+            _move_if_excluded(eng, iid)
+        except Exception as exc:
+            eng.to_state()["images"][iid] = previous_entry
+            eng.to_state()["queue"] = previous_queue
+            eng.image_ids[:] = previous_ids
+            if was_current:
+                try:
+                    _apply(iid)
+                except Exception:
+                    pass
+            print(f"panel: cannot archive {iid}: {exc}", file=sys.stderr)
+            return None
+
+        if was_current:
+            eng.record_shown(next_id)
+            _persist(eng)
+            cur = next_id
+        else:
+            _save(eng)
+        _git_commit_lib(f"panel: blacklisted {iid}")
+        return next_id if was_current else None
+
     result = pick_image(
         eng.image_ids,
         cur,
         eng.to_state().get("images", {}),
         str(LIBRARY_DIR),
         _on_delete,
+        on_blacklist=_on_blacklist,
     )
     if isinstance(result, tuple):
         chosen, path = result

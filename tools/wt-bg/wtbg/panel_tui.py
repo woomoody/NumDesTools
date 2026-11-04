@@ -58,13 +58,14 @@ def pick_image(
     meta: dict | None = None,
     lib_dir: str | None = None,
     on_delete=None,
+    on_blacklist=None,
 ) -> str | tuple[str, list[str]] | None:
     """Blocking picker (plain ANSI, no curses). ``meta`` is the state.json
     ``images`` dict (score/tags per id), display only. ``lib_dir`` enables the
     sixel preview (skipped if chafa isn't installed). Shift+D deletes the
-    highlighted image (file + state) after a y/n confirm, via ``on_delete``
-    (which must mutate ``image_ids``/``meta`` in place — same list/dict
-    objects the caller is holding, so the picker's own view updates for free).
+    highlighted image after confirmation; b blacklists it through
+    ``on_blacklist`` (which removes it from ``image_ids``/``meta`` in place and
+    returns a replacement current id when the displayed image was blacklisted).
     Returns the picked id and confirmed movement path, or None if cancelled/
     empty (including deleting the last remaining image)."""
     if not image_ids:
@@ -75,6 +76,7 @@ def pick_image(
     top = 0
     drawn = None  # (idx, list_w, img_h) already rendered as the preview
     path = [image_ids[idx]]
+    status = ""
 
     # Alt-screen (like lazygit/yazi) — no scrollback in this buffer, so WT never
     # shows a scrollbar for it (that's what the wide grey bar next to the panel
@@ -95,9 +97,11 @@ def pick_image(
             elif idx >= top + visible:
                 top = idx - visible + 1
 
+            instruction = "↑↓/jk 移动  Enter 选择  b 拉黑(♥0)并备份  Shift+D 删除  Esc/q 取消"
+            if status:
+                instruction += "  " + status
             sys.stdout.write(
-                f"\x1b[{list_top};1H\x1b[2K"
-                + "↑↓/jk 移动  Enter 选择  Esc/q 取消"[:list_w]
+                f"\x1b[{list_top};1H\x1b[2K" + instruction[:list_w]
             )
             for row, i in enumerate(range(top, min(top + visible, len(image_ids)))):
                 text = _line(image_ids[i], current, meta)[:list_w]
@@ -130,6 +134,31 @@ def pick_image(
                 return image_ids[idx], path
             elif key in (b"\x1b", b"q"):
                 return None
+            elif key in (b"b", b"B") and on_blacklist:
+                victim = image_ids[idx]
+                if len(image_ids) <= 1:
+                    status = "至少保留一张活动图片，不能拉黑最后一张"
+                    continue
+                next_id = image_ids[(idx + 1) % len(image_ids)]
+                try:
+                    replacement_current = on_blacklist(victim, next_id)
+                except Exception as exc:
+                    status = f"拉黑失败：{exc}"
+                    continue
+                if victim in image_ids:
+                    status = "拉黑失败：图片仍在活动列表"
+                    continue
+                if not image_ids:
+                    return None
+                if next_id in image_ids:
+                    idx = image_ids.index(next_id)
+                else:
+                    idx %= len(image_ids)
+                if replacement_current in image_ids:
+                    current = replacement_current
+                path = [image_ids[idx]]
+                status = f"已拉黑♥0并备份：{victim} → {image_ids[idx]}"
+                drawn = None
             elif key == b"D" and on_delete:
                 victim = image_ids[idx]
                 sys.stdout.write(
