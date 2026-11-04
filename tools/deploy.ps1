@@ -16,7 +16,7 @@ $destDir = "$env:USERPROFILE\.local\bin"
 #   rust:*   → cargo 项目（tools/<name>/Cargo.toml）
 #   cs:*     → dotnet 项目（<Project>/<Project>.csproj），部署名固定
 $allTools = @(
-    'rust:lazytoken', 'rust:lazykey', 'rust:lazymodel', 'rust:lazycreat', 'rust:lazyexport',
+    'rust:lazytoken', 'rust:lazykey', 'rust:lazymodel', 'rust:lazycreat', 'rust:lazyexport', 'rust:lazyai',
     'rust:conflict-tui', 'rust:git-history', 'rust:xlsx-bench',
     'cs:Scanner'
 )
