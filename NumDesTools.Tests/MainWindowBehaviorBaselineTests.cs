@@ -586,25 +586,7 @@ public sealed class MainWindowBehaviorBaselineTests(ITestOutputHelper output)
         return table;
     }
 
-    private static Type LoadXlsxEditorType(string fullName)
-    {
-        var assemblyPath = Path.GetFullPath(
-            Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "NumDesTools.XlsxEditor",
-                "bin",
-                "Debug",
-                "net9.0-windows",
-                "NumDesTools.XlsxEditor.dll"
-            )
-        );
-        var assembly = Assembly.LoadFrom(assemblyPath);
-        return assembly.GetType(fullName, throwOnError: true)!;
-    }
+    private static Type LoadXlsxEditorType(string fullName) => TestPaths.XlsxEditorType(fullName);
 
     /// <summary>SearchResultItem 的可测试镜像（原类型 private nested record，反射读字段）。</summary>
     private sealed record SearchHit(

@@ -104,45 +104,14 @@ public partial class NumDesAddIn
             return;
         }
 
-        UI.BatchReplacePanel.OnExecute = rules =>
+        var panel = new UI.BatchReplacePanel();
+        panel.OnExecute = rules => panel.StartReplacement(App, rules);
+        panel.LifetimeEnded += () =>
         {
-            ExcelAsyncUtil.QueueAsMacro(() =>
-            {
-                try
-                {
-                    Range sel = App.Selection;
-                    if (sel == null)
-                    {
-                        _batchReplacePanel?.SetStatus("未选中任何单元格", false);
-                        return;
-                    }
-                    int changed = 0;
-                    foreach (Range cell in sel.Cells)
-                    {
-                        var val = cell.Value2?.ToString();
-                        if (string.IsNullOrEmpty(val))
-                            continue;
-                        var newVal = val;
-                        foreach (var (from, to) in rules)
-                            newVal = newVal.Replace(from, to);
-                        if (newVal != val)
-                        {
-                            cell.Value2 = newVal;
-                            changed++;
-                        }
-                    }
-                    var msg = $"替换完成：{changed} 个单元格已更新";
-                    App.StatusBar = msg;
-                    _batchReplacePanel?.SetStatus(msg, true);
-                }
-                catch (Exception ex)
-                {
-                    PluginLog.Write($"[BatchReplace] 执行替换异常: {ex}");
-                }
-            });
+            if (ReferenceEquals(_batchReplacePanel, panel))
+                _batchReplacePanel = null;
         };
-
-        _batchReplacePanel = new UI.BatchReplacePanel();
+        _batchReplacePanel = panel;
         int ctpWidth = (int)(System.Windows.SystemParameters.PrimaryScreenWidth / 3);
         NumDesCTP.ShowCTP(
             ctpWidth,

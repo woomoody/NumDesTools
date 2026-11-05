@@ -30,6 +30,8 @@ public static class ThemeDebugCommands
     [ExcelCommand]
     public static void DebugOpenChatCTP()
     {
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return;
         var name = "AI对话-Excel";
         NumDesCTP.DeleteCTP(true, name);
         NumDesCTP.ShowCTP(
@@ -45,6 +47,8 @@ public static class ThemeDebugCommands
     [ExcelCommand]
     public static void DebugOpenAgentCTP()
     {
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return;
         var name = "AI Agent-Excel";
         NumDesCTP.DeleteCTP(true, name);
         NumDesCTP.ShowCTP(

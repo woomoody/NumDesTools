@@ -10,14 +10,27 @@ public class SvnGitToolsTests
     [Fact]
     public void FindGitRoot_ReturnsRepoRoot_NotGitDirItself()
     {
-        // 本仓库自己就是 git repo，用测试项目所在目录反查
-        var root = SvnGitTools.FindGitRoot(AppContext.BaseDirectory);
+        // 自建仓库与子目录，不要求测试程序集输出位于源码仓库内。
+        // 直接放在显式 TEMP 下，避免嵌套测试根目录超过 libgit2 的 Windows 路径上限。
+        var expectedRoot = Path.Combine(Path.GetTempPath(), "fgr-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Repository.Init(expectedRoot);
+            var nested = Path.Combine(expectedRoot, "nested", "tables");
+            Directory.CreateDirectory(nested);
+            var root = SvnGitTools.FindGitRoot(nested);
 
-        Assert.NotNull(root);
-        Assert.False(root!.EndsWith(".git", StringComparison.OrdinalIgnoreCase));
-        // worktree 里 .git 是文件（gitdir: 指针），主仓是目录——两者都合法
-        var gitPath = Path.Combine(root, ".git");
-        Assert.True(Directory.Exists(gitPath) || File.Exists(gitPath));
+            Assert.NotNull(root);
+            Assert.Equal(Path.GetFullPath(expectedRoot), root);
+            Assert.False(root!.EndsWith(".git", StringComparison.OrdinalIgnoreCase));
+            // worktree 里 .git 是文件（gitdir: 指针），主仓是目录——两者都合法
+            var gitPath = Path.Combine(root, ".git");
+            Assert.True(Directory.Exists(gitPath) || File.Exists(gitPath));
+        }
+        finally
+        {
+            Directory.Delete(expectedRoot, recursive: true);
+        }
     }
 
     [Fact]

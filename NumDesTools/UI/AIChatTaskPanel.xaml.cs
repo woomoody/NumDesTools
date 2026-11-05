@@ -55,6 +55,7 @@ public partial class AiChatTaskPanel
 
     public AiChatTaskPanel()
     {
+        AI.AiFeatureAvailability.ThrowIfDisabled();
         InitializeComponent();
         ThemeRefreshHelper.Subscribe(this);
 

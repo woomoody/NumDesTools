@@ -290,23 +290,5 @@ public sealed class ColumnStoreLoadBaselineTests(ITestOutputHelper output)
         return (List<string>)raw!;
     }
 
-    private static Type LoadXlsxEditorType(string fullName)
-    {
-        var assemblyPath = Path.GetFullPath(
-            Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "NumDesTools.XlsxEditor",
-                "bin",
-                "Debug",
-                "net9.0-windows",
-                "NumDesTools.XlsxEditor.dll"
-            )
-        );
-        var assembly = Assembly.LoadFrom(assemblyPath);
-        return assembly.GetType(fullName, throwOnError: true)!;
-    }
+    private static Type LoadXlsxEditorType(string fullName) => TestPaths.XlsxEditorType(fullName);
 }

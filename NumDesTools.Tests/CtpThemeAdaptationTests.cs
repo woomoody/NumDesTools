@@ -18,16 +18,6 @@ namespace NumDesTools.Tests;
 /// </summary>
 public class CtpThemeAdaptationTests
 {
-    private static readonly string UiDir = Path.Combine(
-        AppContext.BaseDirectory,
-        "..",
-        "..",
-        "..",
-        "..",
-        "NumDesTools",
-        "UI"
-    );
-
     private static readonly string[] ThemeAwareXamlFiles =
     [
         "SheetListControl.xaml",
@@ -68,11 +58,11 @@ public class CtpThemeAdaptationTests
     {
         foreach (var file in ThemeAwareXamlFiles)
         {
-            var path = Path.Combine(UiDir, file);
+            var path = TestPaths.RepositoryFile("NumDesTools", "UI", file);
             Assert.True(
                 File.Exists(path),
                 $"Expected XAML file not found: {path}. "
-                    + "If the file moved, update UiDir or ThemeAwareXamlFiles."
+                    + "If the file moved, update the source path or ThemeAwareXamlFiles."
             );
         }
     }
@@ -164,7 +154,7 @@ public class CtpThemeAdaptationTests
 
     private static string ReadXaml(string fileName)
     {
-        var path = Path.Combine(UiDir, fileName);
+        var path = TestPaths.RepositoryFile("NumDesTools", "UI", fileName);
         if (!File.Exists(path))
             throw new FileNotFoundException($"XAML file not found: {path}", path);
         return File.ReadAllText(path);

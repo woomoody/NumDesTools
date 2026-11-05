@@ -16,4 +16,8 @@
     <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Remove="AtomicFileWriter.cs" />
+    <ProjectReference Include="..\NumDesTools.Core\NumDesTools.Core.csproj" />
+  </ItemGroup>
 </Project>

@@ -28,13 +28,7 @@ namespace NumDesTools.UI
             LogResolvedColors("ctor");
             // ElementHost 树内 DynamicResource 不随 Application.Resources 变更自动重求值，
             // 主题切换时手动重新解析各动态资源（见 ReapplyThemeResources）。
-            ThemeService.ModeChanged += () =>
-            {
-                if (Dispatcher.CheckAccess())
-                    ReapplyThemeResources();
-                else
-                    Dispatcher.Invoke(ReapplyThemeResources);
-            };
+            ThemeRefreshHelper.Subscribe(this, static control => control.ReapplyThemeResources());
             var worksheets = ExcelApp
                 .ActiveWorkbook.Sheets.Cast<Worksheet>()
                 .Select(x => new SelfComSheetCollect

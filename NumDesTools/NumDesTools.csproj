@@ -31,7 +31,9 @@
     <WarningLevel>7</WarningLevel>
   </PropertyGroup>
   <PropertyGroup>
-    <RunPostBuildEvent>OnBuildSuccess</RunPostBuildEvent>
+    <!-- Compilation is side-effect-free for packFromBin; manual packaging must opt in. -->
+    <EnablePackaging Condition="'$(EnablePackaging)' == ''">false</EnablePackaging>
+    <RunPostBuildEvent Condition="'$(RunPostBuildEvent)' == ''">OnBuildSuccess</RunPostBuildEvent>
   </PropertyGroup>
   <PropertyGroup>
     <StartupObject />
@@ -163,8 +165,9 @@
   <!--
   Dna打包文件移动并重命名
   -->
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <PostBuildEvent>if exist "$(SolutionDir)packFromBin\ReNamePack.bat" (call "$(SolutionDir)packFromBin\ReNamePack.bat" /y)</PostBuildEvent>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(EnablePackaging)' == 'true'">
+    <!-- PostBuildEvent runs in OutDir, including isolated artifacts-path builds. -->
+    <PostBuildEvent Condition="'$(RunExcelDnaPack)' != 'false'">call "$(MSBuildProjectDirectory)\..\packFromBin\ReNamePack.bat" "publish\NumDesTools-AddIn64-packed.xll"</PostBuildEvent>
   </PropertyGroup>
   <PropertyGroup>
     <!--
@@ -198,8 +201,8 @@
     <!--
     Enable/Disable packing of .dna files
     -->
-    <RunExcelDnaPack Condition="'$(RunExcelDnaPack)' == '' and '$(Configuration)' == 'Release'">true</RunExcelDnaPack>
-    <RunExcelDnaPack Condition="'$(RunExcelDnaPack)' == '' and '$(Configuration)' == 'Debug'">false</RunExcelDnaPack>
+    <RunExcelDnaPack Condition="'$(RunExcelDnaPack)' == '' and '$(Configuration)' == 'Release' and '$(EnablePackaging)' == 'true'">true</RunExcelDnaPack>
+    <RunExcelDnaPack Condition="'$(RunExcelDnaPack)' == ''">false</RunExcelDnaPack>
     <!--
     Suffix used for packed .xll files e.g. MyAddIn-packed.xll
     -->

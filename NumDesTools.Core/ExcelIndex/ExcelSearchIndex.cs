@@ -12,9 +12,28 @@ namespace NumDesTools.ExcelIndex;
 /// <summary>命中记录，用 int ID 代替字符串，压缩内存占用</summary>
 public readonly record struct CellHit(int FileId, int SheetId, int Row, int Col);
 
+/// <summary>文件级失败；HasPreviousVersion 表示仍提供上次完整扫描的过期结果。</summary>
+public sealed record IndexFileFailure(
+    bool HasPreviousVersion,
+    string ErrorType,
+    string Message,
+    DateTime AttemptedAtUtc
+);
+
 /// <summary>搜索索引：cell值 → 命中列表，含字符串池和文件MD5快照</summary>
 public class ExcelSearchIndex
 {
+    private const int CurrentFormatVersion = 2;
+
+    public ExcelSearchIndex()
+        : this(CurrentFormatVersion) { }
+
+    // 缺少版本的旧缓存反序列化为 0，不能信任其可能已提交的半份文件索引。
+    [JsonConstructor]
+    public ExcelSearchIndex(int formatVersion) => FormatVersion = formatVersion;
+
+    public int FormatVersion { get; }
+
     /// <summary>正向索引：精确值 → 命中列表</summary>
     public Dictionary<string, List<CellHit>> Exact { get; set; } = new(StringComparer.Ordinal);
 
@@ -29,6 +48,13 @@ public class ExcelSearchIndex
 
     /// <summary>文件相对路径 → MD5，用于增量判断</summary>
     public Dictionary<string, string> FileMd5 { get; set; } = new();
+
+    /// <summary>失败文件相对路径 → 诊断。持久化以避免重启后把失败误报为无匹配。</summary>
+    public Dictionary<string, IndexFileFailure> FailedFiles { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>仅完整扫描时，空命中才可解释为确实无匹配。</summary>
+    public bool IsComplete => FailedFiles.Count == 0;
 
     /// <summary>索引构建时间</summary>
     public DateTime BuiltAt { get; set; }
@@ -240,6 +266,8 @@ public class ExcelSearchIndex
             );
             using var gz = new GZipStream(fs, CompressionMode.Decompress);
             var idx = JsonSerializer.Deserialize<ExcelSearchIndex>(gz, _opts);
+            if (idx?.FormatVersion != CurrentFormatVersion)
+                return null;
             idx?.RebuildLookups();
             return idx;
         }

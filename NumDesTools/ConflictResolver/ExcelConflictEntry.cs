@@ -691,7 +691,8 @@ public static class ExcelConflictEntry
                         theirsPath,
                         resolvedBase,
                         requireManual: false,
-                        logicalFileName: fileName
+                        logicalFileName: fileName,
+                        targetPath: Path.Combine(gitRoot, relPath.Replace('/', Path.DirectorySeparatorChar))
                     );
                     history?.FlagReverts(diff);
                     diffResults[relPath] = diff;
@@ -703,8 +704,13 @@ public static class ExcelConflictEntry
                 }
                 finally
                 {
-                    // Apply 复制对侧新增的整张 sheet 时仍需 theirs 文件，留到 Phase 2。
-                    TryDelete(basePath);
+                    // All three source snapshots remain verifiable until Phase 2 completes.
+                    if (!diffResults.ContainsKey(relPath))
+                    {
+                        TryDelete(oursPath);
+                        TryDelete(theirsPath);
+                        TryDelete(basePath);
+                    }
                     System.Threading.Interlocked.Increment(ref parallelDone);
                     progress?.Report((parallelDone, conflictFiles.Count, relPath));
                 }
@@ -736,8 +742,7 @@ public static class ExcelConflictEntry
             if (diff.HasUnresolved)
             {
                 manual.Add(relPath);
-                TryDelete(diff.OursPath);
-                TryDelete(diff.TheirsPath);
+                foreach (var source in diff.SourceVersions) TryDelete(source.FullPath);
                 done++;
                 continue;
             }
@@ -758,9 +763,8 @@ public static class ExcelConflictEntry
             }
             finally
             {
-                // Apply 用完双方临时文件后才删
-                TryDelete(diff.OursPath);
-                TryDelete(diff.TheirsPath);
+                // Apply 已完成来源版本检查后才清理三方临时文件。
+                foreach (var source in diff.SourceVersions) TryDelete(source.FullPath);
             }
             done++;
         }
@@ -786,6 +790,7 @@ public static class ExcelConflictEntry
                 gitRoot,
                 relativePath.Replace('/', Path.DirectorySeparatorChar)
             );
+            var targetVersion = FileVersionSnapshot.Capture(workingPath);
             var gitDir = repo.Info.Path;
             var theirsSha =
                 ReadGitHeadFile(gitDir, "CHERRY_PICK_HEAD")
@@ -801,9 +806,31 @@ public static class ExcelConflictEntry
 
             var blob = (Blob)entry.Target;
             Directory.CreateDirectory(Path.GetDirectoryName(workingPath)!);
-            using (var src = blob.GetContentStream())
-            using (var dst = new FileStream(workingPath, FileMode.Create, FileAccess.Write))
-                src.CopyTo(dst);
+            var write = XlsxEditor.AtomicFileWriter.Write(workingPath, temp =>
+            {
+                using (var src = blob.GetContentStream())
+                using (var dst = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                    src.CopyTo(dst);
+                if (!ConflictFileTypes.IsDiffableTable(relativePath)) return;
+                if (ExcelConflictDiffer.GetStructuralConflicts(temp).Count > 0)
+                    throw new InvalidOperationException("对方文件存在重复主键，禁止自动接受。");
+                var conflict = repo.Index.Conflicts[relativePath.Replace('\\', '/')];
+                foreach (var stage in new[] { conflict?.Ancestor, conflict?.Ours, conflict?.Theirs })
+                {
+                    if (stage == null) continue;
+                    var stagePath = temp + ".stage";
+                    try
+                    {
+                        using (var src = repo.Lookup<Blob>(stage.Id).GetContentStream())
+                        using (var dst = File.Create(stagePath)) src.CopyTo(dst);
+                        if (ExcelConflictDiffer.GetStructuralConflicts(stagePath).Count > 0)
+                            throw new InvalidOperationException("冲突来源存在重复主键，禁止自动接受。");
+                    }
+                    finally { File.Delete(stagePath); }
+                }
+            }, targetVersion);
+            if (!write.Succeeded)
+                throw new InvalidOperationException("自动接受失败；目标未替换，未执行 git add。", write.Error);
 
             repo.Index.Add(relativePath.Replace('\\', '/'));
             repo.Index.Write();
@@ -1010,7 +1037,7 @@ public static class ExcelConflictEntry
         );
     }
 
-    /// 补做 git add：OpenWindow/ConflictTui 返回"无差异/已解决"时，冲突仍在 Index → 补一次 add。
+    /// 兼容旧调用方的收尾检查。无 FileDiff/目标版本证据时绝不能补做 git add。
     internal static void FinishGitAdd(string gitRoot, string relativePath)
     {
         try
@@ -1019,8 +1046,7 @@ public static class ExcelConflictEntry
             var normPath = relativePath.Replace('\\', '/');
             if (repo.Index.Conflicts[normPath] != null)
             {
-                repo.Index.Add(normPath);
-                repo.Index.Write();
+                PluginLog.Write($"[FinishGitAdd] {relativePath} 仍有冲突；没有预览版本证据，拒绝补做 git add。");
             }
         }
         catch (Exception ex)
@@ -1295,7 +1321,8 @@ public static class ExcelConflictEntry
                     theirsPath,
                     basePath,
                     requireManual: true,
-                    logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath)
+                    logicalFileName: relativePath == null ? null : Path.GetFileName(relativePath),
+                    targetPath: outPath ?? oursPath
                 );
                 history?.FlagReverts(diff);
             }
@@ -1325,6 +1352,15 @@ public static class ExcelConflictEntry
 
         if (!diff.HasChanges)
         {
+            if (autoGitAdd)
+            {
+                try { ConflictApplier.Apply(diff, outPath ?? oursPath, gitAdd: true); }
+                catch (Exception ex)
+                {
+                    System.Windows.MessageBox.Show($"写回失败：{ex.Message}", "错误");
+                    return false;
+                }
+            }
             System.Windows.MessageBox.Show("两个文件内容完全一致，没有需要解决的冲突。", "无差异");
             return true;
         }

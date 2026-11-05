@@ -132,10 +132,12 @@
                                         <button id='ShowDnaLog' size='large' getLabel='GetLableText' image='nd_插件日志' onAction='OnButtonClick' screentip='展示插件Log' tag='插件日志开关' />
                                         <button id='GlobalVariableDefault' size='large' label='默认配置' image='nd_默认配置' onAction='OnButtonClick' screentip='恢复插件配置为默认' tag='默认配置' />
                                 </group>
+                                <!-- AI 暂停：LiteLLM 凭据不可用。保留布局，恢复时同时检查 AiFeatureAvailability。
                                 <group id='GroupAI' label='AI聚合'>
                                         <button id='ShowAI' size='large' getLabel='GetLableText' image='nd_AI对话' onAction='OnButtonClick' tag='AI对话开关' />
                                         <button id='ShowAIAgent' size='large' getLabel='GetLableText' image='nd_AI对话' onAction='OnButtonClick' tag='AI Agent开关' />
                                 </group>
+                                -->
                                 <group id='Group9999' label='测试功能区'>
                                         <button id='Button99991' size='large' label='不要点击红色按钮' image='sofa' onAction='OnButtonClick' tag='不要点击红色按钮' />
                                         <button id='Button99992' size='large' label='测试' image='sofa' onAction='OnButtonClick' tag='测试' />

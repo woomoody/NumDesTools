@@ -12,7 +12,6 @@ namespace NumDesTools.Tests;
 /// 造合成模板（数字格+字符串格+混合格+样式）→ IncrementalOoxmlWriteBack.TryWrite → EPPlus 重开验证值正确。
 /// 跟 ExcelWriteBack（全量 EPPlus）写同样脏格，比对结果必须逐格一致。
 /// </summary>
-[Trait("Category", "LocalData")]
 public sealed class IncrementalOoxmlWriteBackTests : IDisposable
 {
     private readonly string _dir;
@@ -193,12 +192,12 @@ public sealed class IncrementalOoxmlWriteBackTests : IDisposable
         Assert.Equal("hello", sheet.Cells[1, 2].Value?.ToString());
     }
 
-    [Fact(Skip = "性能基准：手动跑，不纳入 CI。实测 1907ms vs 4632ms = 2.4x 提速")]
+    [Trait("Category", "LocalData")]
+    [Fact(Skip = "真实 Icon.xlsx 性能基准：仅人工启用，不纳入安全合成测试/CI。")]
     public void Perf_1000DirtyCells_Incremental_vs_Full_EPKPlus()
     {
         var srcFile = @"C:\M1Work\Public\Excels\Tables\Icon.xlsx";
-        if (!File.Exists(srcFile))
-            return; // 文件不在就跳过
+        Assert.True(File.Exists(srcFile), $"Required local benchmark workbook is missing: {srcFile}");
 
         var templatePath = Path.Combine(_dir, "Icon_template.xlsx");
         File.Copy(srcFile, templatePath, overwrite: true);

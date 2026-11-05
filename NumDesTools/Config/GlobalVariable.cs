@@ -91,13 +91,17 @@ namespace NumDesTools.Config
         // 配置数据
         private ConfigData _configData;
 
-        public GlobalVariable()
-            : this(
-                Path.Combine(
+        /// <summary>Optional process-local override; set before constructing any default store.</summary>
+        public static string DefaultFilePath =>
+            Environment.GetEnvironmentVariable("NUMDESTOOLS_CONFIG_PATH") is { Length: > 0 } path
+                ? Path.GetFullPath(path)
+                : Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                     "NumDesGlobalKey.json"
-                )
-            ) { }
+                );
+
+        public GlobalVariable()
+            : this(DefaultFilePath) { }
 
         public GlobalVariable(string filePath)
         {
@@ -154,9 +158,9 @@ namespace NumDesTools.Config
                             SaveConfigCore();
                         }
                 }
-                catch (Exception ex)
+                catch (JsonException ex)
                 {
-                    // 先记录原始错误；备份失败也不能丢掉导致回退的根因。
+                    // 仅格式损坏可以恢复默认值；IO/权限/保存错误必须原样上抛。
                     PluginLog.Write(
                         $"[Config] 读取失败，文件={FilePath}，将回退为默认配置：{ex.GetType().Name}: {ex.Message}"
                     );
@@ -171,6 +175,8 @@ namespace NumDesTools.Config
                         PluginLog.Write(
                             $"[Config] 原配置备份失败，文件={FilePath}: {backupError.Message}"
                         );
+                        // 没有可恢复副本时不再继续重置/覆盖，保留原文件与内存状态。
+                        throw;
                     }
                     _configData = CreateDefaultConfig();
                     lock (_saveLock)
@@ -196,7 +202,8 @@ namespace NumDesTools.Config
         private void ReadFromFile()
         {
             var json = File.ReadAllText(FilePath);
-            var fileValues = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+            var fileValues = JsonConvert.DeserializeObject<Dictionary<string, object>>(json)
+                ?? throw new JsonSerializationException("配置必须是 JSON 对象，不能是空内容或 null。");
 
             _configData = new ConfigData
             {
@@ -208,10 +215,15 @@ namespace NumDesTools.Config
 
             foreach (var kvp in fileValues)
             {
+                // 这三个字段是结构化列表，不是旧版本分块保存的普通字符串。
+                if (kvp.Key is "NormaKeyList" or "SpecialKeyList" or "CoupleKeyList")
+                    continue;
+
                 if (kvp.Value is JToken token)
                 {
                     if (token.Type == JTokenType.Array)
                     {
+                        // 旧数组可能是按长度分块，也可能是按行拆分；沿用空串拼接，不猜换行。
                         _configData.Value[kvp.Key] = string.Join(
                             "",
                             token.ToObject<List<object>>()
@@ -324,6 +336,9 @@ namespace NumDesTools.Config
 
         public void SaveValue(string key, string value)
         {
+            if (key is "NormaKeyList" or "SpecialKeyList" or "CoupleKeyList")
+                throw new ArgumentException("列表字段必须通过对应列表和 SaveConfig 保存。", nameof(key));
+
             lock (_saveLock)
             {
                 SaveValueCore(key, value);
@@ -386,34 +401,8 @@ namespace NumDesTools.Config
 
             foreach (var kvp in _configData.Value)
             {
-                // 判断是否为长文本
-                if (IsLongText(kvp.Value))
-                {
-                    if (kvp.Value.Contains("\n"))
-                    {
-                        // 如果是长文本，按行拆分为数组
-                        formattedValue[kvp.Key] = kvp.Value.Split('\n');
-                    }
-                    else
-                    {
-                        var lines = new List<string>();
-                        for (int i = 0; i < kvp.Value.Length; i += NumDesAddIn.MaxLineLength)
-                        {
-                            lines.Add(
-                                kvp.Value.Substring(
-                                    i,
-                                    Math.Min(NumDesAddIn.MaxLineLength, kvp.Value.Length - i)
-                                )
-                            );
-                        }
-                        formattedValue[kvp.Key] = lines;
-                    }
-                }
-                else
-                {
-                    // 如果不是长文本，直接存储
-                    formattedValue[kvp.Key] = kvp.Value;
-                }
+                // JSON 字符串本身保留换行/空行/Unicode；不再分块或按行转成数组。
+                formattedValue[kvp.Key] = kvp.Value;
             }
 
             // 添加列表配置
@@ -561,8 +550,9 @@ namespace NumDesTools.Config
             }
             catch (Exception ex)
             {
-                // 两种写入方式都失败时，重启后改动会丢，必须留痕。
+                // 调用方必须收到失败；SaveValue 只有落盘成功后才能提交内存值。
                 PluginLog.Write($"[Config] 配置写入失败 {fullPath}: {ex.Message}");
+                throw;
             }
             finally
             {
@@ -574,16 +564,6 @@ namespace NumDesTools.Config
             }
         }
 
-        #region 长文本处理
-
-
-        // 判断是否为长文本
-        private bool IsLongText(string text)
-        {
-            return text?.Length > NumDesAddIn.LongTextThreshold;
-        }
-
-        #endregion
 
         #region 配置数据结构
 

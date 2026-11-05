@@ -1109,6 +1109,7 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
 
     public AIAgentPanel()
     {
+        AI.AiFeatureAvailability.ThrowIfDisabled();
         InitializeComponent();
         ThemeRefreshHelper.Subscribe(this);
         PopulateModelList();
@@ -1660,6 +1661,7 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
         Action<string>? onChunk = null
     )
     {
+        AI.AiFeatureAvailability.ThrowIfDisabled();
         var useStream = onChunk is not null;
         var bodyObj = useStream
             ? (object)
@@ -3904,6 +3906,9 @@ a[href^='excel://']:hover{background:#ddf5ef;border-radius:2px}
         string apiUrl
     )
     {
+        // 同时阻断原有免费公网兜底，停用不等于换后端继续发请求。
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return AI.AiFeatureAvailability.DisabledMessage;
         try
         {
             // 先尝试 OpenAI images/generations 端点

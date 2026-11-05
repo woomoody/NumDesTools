@@ -5,7 +5,7 @@ namespace NumDesTools.Tests;
 
 /// <summary>
 /// #4 行号映射 + #7 焦点判定的纯逻辑单测（反射调 MainWindow internal static 方法，沿用
-/// <see cref="MainWindowBehaviorBaselineTests"/> 加载 dll 反射的既有约定，避免构造 WPF Window）。
+/// <see cref="MainWindowBehaviorBaselineTests"/> 反射当前引用程序集的约定，避免构造 WPF Window）。
 /// </summary>
 public sealed class MainWindowRowHeaderAndKeyTests
 {
@@ -75,22 +75,5 @@ public sealed class MainWindowRowHeaderAndKeyTests
                 .GetMethod("IsTextInputFocused", BindingFlags.NonPublic | BindingFlags.Static)!
                 .Invoke(null, [focused])!;
 
-    private static Type LoadType(string fullName)
-    {
-        var path = Path.GetFullPath(
-            Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "NumDesTools.XlsxEditor",
-                "bin",
-                "Debug",
-                "net9.0-windows",
-                "NumDesTools.XlsxEditor.dll"
-            )
-        );
-        return Assembly.LoadFrom(path).GetType(fullName, throwOnError: true)!;
-    }
+    private static Type LoadType(string fullName) => TestPaths.XlsxEditorType(fullName);
 }

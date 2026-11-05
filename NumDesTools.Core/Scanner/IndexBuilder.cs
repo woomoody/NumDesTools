@@ -9,7 +9,9 @@ namespace NumDesTools.Scanner;
 /// </summary>
 internal static class IndexBuilder
 {
-    public static int Run(string[] args)
+    public static int Run(string[] args) => Run(args, null);
+
+    internal static int Run(string[] args, string? indexPath)
     {
         int idx = Array.IndexOf(args, "--build-index");
         if (idx < 0 || idx + 1 >= args.Length)
@@ -25,7 +27,7 @@ internal static class IndexBuilder
             return 1;
         }
 
-        var indexPath = ExcelSearchIndex.GetIndexPath(dir);
+        indexPath ??= ExcelSearchIndex.GetIndexPath(dir);
         var existing = ExcelSearchIndex.LoadFromDisk(indexPath);
         var isIncremental = existing != null;
 
@@ -58,10 +60,31 @@ internal static class IndexBuilder
         newIndex!.BuildSortedKeys();
         newIndex.SaveToDisk(indexPath);
 
+        if (!newIndex.IsComplete)
+        {
+            AnsiConsole.MarkupLine(IncompleteIndexMessage(newIndex));
+            AnsiConsole.MarkupLine(
+                $"[yellow]不完整索引已保存，可修复后重试：[/] {Markup.Escape(indexPath)}"
+            );
+            return 1;
+        }
+
         AnsiConsole.MarkupLine(
             $"[green]✓ 索引已保存[/]  {newIndex.Exact.Count} 个唯一值  {newIndex.Files.Count} 个文件"
         );
         AnsiConsole.MarkupLine($"  [dim]{indexPath}[/]");
         return 0;
     }
+
+    internal static string IncompleteIndexMessage(ExcelSearchIndex index) =>
+        $"[yellow]索引不完整：{index.FailedFiles.Count} 个文件读取失败，结果可能缺失或过期。[/]\n"
+        + string.Join(
+            "\n",
+            index.FailedFiles.Select(f =>
+                $"  {Markup.Escape(f.Key)}"
+                + (f.Value.HasPreviousVersion ? "（保留的旧结果已过期）" : "（无可用的旧结果）")
+                + $": {Markup.Escape(f.Value.ErrorType)}: {Markup.Escape(f.Value.Message)}"
+            )
+        )
+        + "\n[dim]请修复文件后重新运行 --build-index <excels-root-dir>。[/]";
 }

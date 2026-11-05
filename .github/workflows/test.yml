@@ -9,16 +9,76 @@ on:
 jobs:
   test:
     runs-on: windows-latest
+    env:
+      TMPDIR: ${{ runner.temp }}
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
+      NUMDESTOOLS_TEST_REPO_ROOT: ${{ github.workspace }}
+      NUMDESTOOLS_RUN_LOCAL_DATA: "0"
+      ANTHROPIC_AUTH_TOKEN: ""
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: |
+            9.0.x
+            10.0.x
 
-      # LocalData 依赖本机 C:\M1Work 真实表，CI 上不存在
-      - name: Core tests
-        run: dotnet test NumDesTools.Core.Tests -c Debug
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
 
-      - name: Plugin tests
-        run: dotnet test NumDesTools.Tests -c Debug --filter "Category!=LocalData"
+      # Only self-contained tests run here. Module initializers isolate config/logs before discovery.
+      - name: Core safe synthetic tests
+        run: >-
+          dotnet test NumDesTools.Core.Tests -c Debug --filter "Category!=LocalData"
+          --artifacts-path "${{ runner.temp }}/numdestools-artifacts" -m:1
+          -p:RunPostBuildEvent=Never -p:RunExcelDnaPack=false
+          -p:RunExcelDnaSetDebuggerOptions=false -p:ConflictMenuPackagingInnerBuild=true
+          --results-directory "${{ runner.temp }}/numdestools-results/core"
+          --logger "trx;LogFileName=core.trx"
+
+      - name: Plugin safe synthetic tests
+        run: >-
+          dotnet test NumDesTools.Tests -c Debug --filter "Category!=LocalData"
+          --artifacts-path "${{ runner.temp }}/numdestools-artifacts" -m:1
+          -p:RunPostBuildEvent=Never -p:RunExcelDnaPack=false
+          -p:RunExcelDnaSetDebuggerOptions=false -p:ConflictMenuPackagingInnerBuild=true
+          --results-directory "${{ runner.temp }}/numdestools-results/plugin"
+          --logger "trx;LogFileName=plugin.trx"
+
+      - name: Headless UI planning and lifetime tests
+        run: >-
+          dotnet test NumDesTools.Ui.Tests -c Debug
+          --artifacts-path "${{ runner.temp }}/numdestools-artifacts" -m:1
+          --results-directory "${{ runner.temp }}/numdestools-results/ui"
+          --logger "trx;LogFileName=ui.trx"
+
+      # Real safety scripts run only in disposable trees, with external builders stubbed.
+      - name: Python deployment and packaging sandbox tests
+        shell: pwsh
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python tools/tests/test_deployment_safety.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/tests/test_packaging_safety.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: State excluded validation explicitly
+        if: always()
+        shell: pwsh
+        run: |
+          "### Validation scope" >> $env:GITHUB_STEP_SUMMARY
+          "Safe synthetic/unit tests only. LocalData real-workbook tests were NOT RUN (Category!=LocalData)." >> $env:GITHUB_STEP_SUMMARY
+          "Packaging/deployment safety tests use disposable sandboxes and external-command stubs only." >> $env:GITHUB_STEP_SUMMARY
+          "Excel GUI/COM host validation, real-table benchmarks, real packaging and real deployment were NOT RUN." >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safe-test-results
+          path: ${{ runner.temp }}/numdestools-results/**/*.trx
+          if-no-files-found: warn

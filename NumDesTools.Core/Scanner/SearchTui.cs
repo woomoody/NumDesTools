@@ -39,7 +39,9 @@ internal static class SearchTui
     private static readonly Color Border = new(69, 71, 90);    // #45475a — 边框
     private static readonly Color Bg = new(30, 30, 46);        // #1e1e2e — 背景
 
-    public static int Run(string[] args)
+    public static int Run(string[] args) => Run(args, null, null);
+
+    internal static int Run(string[] args, string? startDirectory, string? indexDirectory)
     {
         // ── 参数解析 ─────────────────────────────────────────────────────────
         string? indexPath = null;
@@ -61,10 +63,12 @@ internal static class SearchTui
         else
         {
             // 1. 从 cwd 向上找 Excels 目录，找到则按需构建索引
-            var excelsRoot = FindExcelsRoot(Environment.CurrentDirectory);
+            var excelsRoot = FindExcelsRoot(startDirectory ?? Environment.CurrentDirectory);
             if (excelsRoot != null)
             {
                 var autoIndexPath = ExcelSearchIndex.GetIndexPath(excelsRoot);
+                if (indexDirectory != null)
+                    autoIndexPath = Path.Combine(indexDirectory, Path.GetFileName(autoIndexPath));
                 var existing = ExcelSearchIndex.LoadFromDisk(autoIndexPath);
                 if (existing == null || string.IsNullOrEmpty(existing.ExcelsRoot))
                 {
@@ -92,6 +96,14 @@ internal static class SearchTui
                         });
                     built!.BuildSortedKeys();
                     built.SaveToDisk(autoIndexPath);
+                    if (!built.IsComplete)
+                    {
+                        AnsiConsole.MarkupLine(IndexBuilder.IncompleteIndexMessage(built));
+                        AnsiConsole.MarkupLine(
+                            $"[yellow]不完整索引已保存，已停止搜索：[/] {Markup.Escape(autoIndexPath)}"
+                        );
+                        return 1;
+                    }
                     AnsiConsole.MarkupLine(
                         $"[green]✓ 索引构建完成[/]  {built.Exact.Count} 个值  {built.Files.Count} 个文件"
                     );
@@ -101,7 +113,7 @@ internal static class SearchTui
             else
             {
                 // 2. fallback：扫 Documents\NumDesTools 下已有索引
-                var dir = Path.Combine(
+                var dir = indexDirectory ?? Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                     "NumDesTools"
                 );
@@ -123,6 +135,7 @@ internal static class SearchTui
 
         // ── 加载索引 ──────────────────────────────────────────────────────────
         ExcelSearchIndex? idx = null;
+        string? loadError = null;
         AnsiConsole
             .Status()
             .Start(
@@ -130,40 +143,15 @@ internal static class SearchTui
                 ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    foreach (var f in indexFiles)
-                    {
-                        var loaded = ExcelSearchIndex.LoadFromDisk(f);
-                        if (loaded == null)
-                            continue;
-                        if (idx == null)
-                        {
-                            idx = loaded;
-                        }
-                        else
-                        {
-                            foreach (var (k, hits) in loaded.Exact)
-                            {
-                                if (!idx.Exact.TryGetValue(k, out var list))
-                                    idx.Exact[k] = hits;
-                                else
-                                    list.AddRange(hits);
-                            }
-                            int fileOffset = idx.Files.Count;
-                            int sheetOffset = idx.Sheets.Count;
-                            idx.Files.AddRange(loaded.Files);
-                            idx.Sheets.AddRange(loaded.Sheets);
-                            foreach (var (fid, sid) in loaded.AllSheets)
-                                idx.AllSheets.Add((fid + fileOffset, sid + sheetOffset));
-                        }
-                    }
-                    idx?.RebuildLookups();
-                    idx?.BuildSortedKeys();
+                    (idx, loadError) = MergeIndexes(
+                        indexFiles.Select(f => (f, ExcelSearchIndex.LoadFromDisk(f)))
+                    );
                 }
             );
 
         if (idx == null)
         {
-            AnsiConsole.MarkupLine("[red]索引加载失败。[/]");
+            AnsiConsole.MarkupLine(loadError ?? "[red]索引加载失败。[/]");
             return 1;
         }
 
@@ -258,6 +246,48 @@ internal static class SearchTui
                     break;
             }
         }
+    }
+
+    // 加载后的验证/合并不涉及控制台输入，便于在进入 ReadKey 前验证失败路径。
+    internal static (ExcelSearchIndex? Index, string? Error) MergeIndexes(
+        IEnumerable<(string Path, ExcelSearchIndex? Index)> indexes
+    )
+    {
+        ExcelSearchIndex? idx = null;
+        foreach (var (path, loaded) in indexes)
+        {
+            if (loaded == null)
+                continue;
+            if (!loaded.IsComplete)
+                return (
+                    null,
+                    $"[red]已停止搜索，索引不完整：[/] {Markup.Escape(path)}\n"
+                        + IndexBuilder.IncompleteIndexMessage(loaded)
+                );
+            if (idx == null)
+            {
+                idx = loaded;
+            }
+            else
+            {
+                foreach (var (k, hits) in loaded.Exact)
+                {
+                    if (!idx.Exact.TryGetValue(k, out var list))
+                        idx.Exact[k] = hits;
+                    else
+                        list.AddRange(hits);
+                }
+                int fileOffset = idx.Files.Count;
+                int sheetOffset = idx.Sheets.Count;
+                idx.Files.AddRange(loaded.Files);
+                idx.Sheets.AddRange(loaded.Sheets);
+                foreach (var (fid, sid) in loaded.AllSheets)
+                    idx.AllSheets.Add((fid + fileOffset, sid + sheetOffset));
+            }
+        }
+        idx?.RebuildLookups();
+        idx?.BuildSortedKeys();
+        return (idx, null);
     }
 
     // ── 打开文件 ──────────────────────────────────────────────────────────────

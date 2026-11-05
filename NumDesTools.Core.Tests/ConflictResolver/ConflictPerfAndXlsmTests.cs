@@ -39,13 +39,13 @@ public class ConflictPerfAndXlsmTests : IDisposable
         Assert.Equal(expected, ExcelConflictDiffer.ReadSheetNames(path));
     }
 
-    [Theory]
+    [NumDesTools.Core.Tests.LocalDataTheory]
+    [Trait("Category", "LocalData")]
     [InlineData(@"C:\M1Work\Public\Excels\Tables\Item.xlsx")]
     [InlineData(@"C:\M1Work\Public\Excels\Tables\ActivityDrainageData.xlsm")]
     public void ReadSheetNames_MatchesEpplusOnRealTables(string path)
     {
-        if (!File.Exists(path))
-            return; // 只在作者机器上有真实表
+        Assert.True(File.Exists(path), $"Required local workbook is missing: {path}");
         using var pkg = new ExcelPackage(new FileInfo(path));
         Assert.Equal(
             pkg.Workbook.Worksheets.Select(w => w.Name).ToList(),

@@ -23,7 +23,7 @@ namespace NumDesTools.UI
         private readonly ObservableCollection<RuleRow> _rows = [];
         private readonly ObservableCollection<HistoryEntry> _history = [];
 
-        public static Action<List<(string From, string To)>>? OnExecute { get; set; }
+        public Action<List<(string From, string To)>>? OnExecute { get; set; }
 
         public BatchReplacePanel()
         {
@@ -84,6 +84,8 @@ namespace NumDesTools.UI
 
         public void DoExecute()
         {
+            if (_disposed || _operation != null)
+                return;
             var rules = _rows
                 .Where(r => !string.IsNullOrEmpty(r.From))
                 .Select(r => (r.From, r.To))

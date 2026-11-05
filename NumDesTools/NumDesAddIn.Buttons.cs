@@ -103,7 +103,8 @@ public partial class NumDesAddIn
         }
 
         var aiCtpName = "AI对话-Excel";
-        if (ShowAiText == "AI对话：开启")
+        // 暂停期间忽略旧配置的“开启”，不自动恢复 AI 面板。
+        if (AI.AiFeatureAvailability.IsEnabled && ShowAiText == "AI对话：开启")
         {
             PluginLog.Verbose($"[CTP] DeleteCTP before rebuild: {aiCtpName}");
             NumDesCTP.DeleteCTP(true, aiCtpName);
@@ -151,7 +152,7 @@ public partial class NumDesAddIn
         }
 
         var agentCtpName = "AI Agent-Excel";
-        if (_agentMode)
+        if (AI.AiFeatureAvailability.IsEnabled && _agentMode)
         {
             PluginLog.Verbose($"[CTP] DeleteCTP before rebuild: {agentCtpName}");
             NumDesCTP.DeleteCTP(true, agentCtpName);
@@ -1088,16 +1089,10 @@ public partial class NumDesAddIn
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
 
-        List<(string, string, int, int)> targetList;
-        try
-        {
-            targetList = PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, false);
-        }
-        catch (InvalidOperationException ex)
-        {
-            MessageBox.Show(ex.Message, "搜索提示");
+        if (!TrySearchForDisplay(
+            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, false),
+            out var targetList))
             return;
-        }
         if (targetList.Count == 0)
         {
             var hint = ExcelIndex.ExcelIndexManager.Instance.IsOutdated
@@ -1131,7 +1126,9 @@ public partial class NumDesAddIn
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
 
-        var targetList = PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true);
+        if (!TrySearchForDisplay(
+            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true), out var targetList))
+            return;
         if (targetList.Count == 0)
         {
             MessageBox.Show(@"没有检查到匹配的字符串，字符串可能有误");
@@ -1162,7 +1159,9 @@ public partial class NumDesAddIn
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
 
-        var targetList = PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true, true);
+        if (!TrySearchForDisplay(
+            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true, true), out var targetList))
+            return;
         if (targetList.Count == 0)
         {
             MessageBox.Show(@"没有检查到匹配的字符串，字符串可能有误");
@@ -1199,7 +1198,9 @@ public partial class NumDesAddIn
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
 
-        var targetList = PubMetToExcelFunc.SearchSheetNameFromExcel(path, _excelSeachStr, true);
+        if (!TrySearchForDisplay(
+            () => PubMetToExcelFunc.SearchSheetNameFromExcel(path, _excelSeachStr, true), out var targetList))
+            return;
         if (targetList.Count == 0)
         {
             var log = @"没有检查到匹配字符串的Sheet，字符串可能有误";
@@ -1579,111 +1580,7 @@ public partial class NumDesAddIn
         PubMetToExcelFunc.UpdatePowerQueryLinks();
     }
 
-    public async void ModelDataCreat_Click(IRibbonControl control)
-    {
-        try
-        {
-            var wk = App.ActiveWorkbook;
-            var workbookFullName = wk.FullName;
-            var path = wk.Path;
-            var ws = wk.ActiveSheet;
-            var sheetName = ws.Name;
-            if (!sheetName.Contains("【模板】"))
-            {
-                MessageBox.Show($@"{sheetName}不是数据模板表，不能生成数据");
-                return;
-            }
-
-            var filesCollection = new SelfExcelFileCollector(path);
-            var files = filesCollection.GetAllExcelFilesPath();
-            var ids = _excelSeachStr
-                .Split([',', '\n', '\r', ' '], StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => s.Trim())
-                .Where(s => s.Length > 0)
-                .Distinct()
-                .ToList();
-
-            App.StatusBar = $"正在扫描 {files.Length} 个文件...";
-            var merged = await Task.Run(() =>
-                PubMetToExcelFunc.SearchModelKeyMiniExcelMulti(ids, files, true)
-            );
-            ExcelAsyncUtil.QueueAsMacro(() =>
-            {
-                if (App.ActiveWorkbook?.FullName != workbookFullName)
-                    return;
-                var targetList = merged
-                    .OrderBy(x => x.Key, StringComparer.Ordinal)
-                    .ToDictionary(x => x.Key, x => x.Value);
-
-                var rows = targetList.Values.Sum(list => list.Count);
-                var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
-                var maxRow = targetValue.GetLength(0);
-                var maxCol = targetValue.GetLength(1);
-                ws.Range[ws.Cells[2, 3], ws.Cells[2 + maxRow - 1, 3 + maxCol - 1]].Value2 =
-                    targetValue;
-                App.StatusBar = false;
-            });
-        }
-        catch (Exception ex)
-        {
-            App.StatusBar = false;
-            PluginLog.Write($"[ModelDataCreat CRASH] {ex}");
-            MessageBox.Show(ex.Message, "生成模板数据出错");
-        }
-    }
-
-    public async void ModelDataCreat2_Click(IRibbonControl control)
-    {
-        try
-        {
-            var wk = App.ActiveWorkbook;
-            var workbookFullName = wk.FullName;
-            var path = wk.Path;
-            var ws = wk.ActiveSheet;
-            var wsSheetName = ws.Name;
-            if (!wsSheetName.Contains("【模板】"))
-            {
-                MessageBox.Show($@"{wsSheetName}不是数据模板表，不能生成数据");
-                return;
-            }
-
-            var sheetData = PubMetToExcel.ExcelDataToList(ws);
-            var title = sheetData.Item1;
-            List<List<object>> data = sheetData.Item2;
-            var sheetNameCol = title.IndexOf("表名");
-            var sheetNames = data.Select(row => row[sheetNameCol])
-                .Where(name => name is string && !string.IsNullOrEmpty((string)name))
-                .ToList();
-
-            var seachValue = $"*{title[1]}";
-            var files = sheetNames
-                .Select(sheetName => (string)PubMetToExcel.AliceFilePathFix(path, sheetName).Item1)
-                .ToArray();
-
-            App.StatusBar = $"正在扫描 {files.Length} 个文件...";
-            var targetList = await Task.Run(() =>
-                PubMetToExcelFunc.SearchModelKeyMiniExcel(seachValue, files, false, false)
-            );
-            ExcelAsyncUtil.QueueAsMacro(() =>
-            {
-                if (App.ActiveWorkbook?.FullName != workbookFullName)
-                    return;
-                var rows = targetList.Values.Sum(list => list.Count);
-                var targetValue = PubMetToExcel.DictionaryTo2DArrayKey(targetList, rows, 3);
-                var maxRow = targetValue.GetLength(0);
-                var maxCol = targetValue.GetLength(1);
-                ws.Range[ws.Cells[3, 17], ws.Cells[3 + maxRow - 1, 17 + maxCol - 1]].Value2 =
-                    targetValue;
-                App.StatusBar = false;
-            });
-        }
-        catch (Exception ex)
-        {
-            App.StatusBar = false;
-            PluginLog.Write($"[ModelDataCreat2 CRASH] {ex}");
-            MessageBox.Show(ex.Message, "生成模板数据出错");
-        }
-    }
+    // 模板生成与异步写回门禁见 NumDesAddIn.TemplateGeneration.cs。
 
     public void CheckHiddenCellVsto_Click(IRibbonControl control)
     {
@@ -2690,6 +2587,11 @@ public partial class NumDesAddIn
     [ExcelCommand]
     public static void ShowAIAgent()
     {
+        if (!AI.AiFeatureAvailability.IsEnabled)
+        {
+            PluginLog.Write(AI.AiFeatureAvailability.DisabledMessage);
+            return;
+        }
         _agentMode = !_agentMode;
         CustomRibbon?.InvalidateControl("ShowAIAgent");
 
@@ -2755,6 +2657,11 @@ public partial class NumDesAddIn
     [ExcelCommand]
     public static void ShowAi()
     {
+        if (!AI.AiFeatureAvailability.IsEnabled)
+        {
+            PluginLog.Write(AI.AiFeatureAvailability.DisabledMessage);
+            return;
+        }
         try
         {
             ShowAiText = ShowAiText == "AI对话：开启" ? "AI对话：关闭" : "AI对话：开启";
@@ -2849,6 +2756,8 @@ public partial class NumDesAddIn
 
     public static async Task RefreshModelListAsync()
     {
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return;
         var models = await ChatApiClient.FetchModelsAsync(LiteLLMApiKey, LiteLLMApiUrl);
         if (models.Count == 0)
             return;

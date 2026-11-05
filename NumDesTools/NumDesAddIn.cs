@@ -676,6 +676,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
     void IExcelAddIn.AutoClose()
     {
+        TemplateRequests.CancelAll();
         _breakReminderController?.Dispose();
         _breakReminderController = null;
 

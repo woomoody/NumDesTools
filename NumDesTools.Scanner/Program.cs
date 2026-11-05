@@ -18,17 +18,143 @@ namespace NumDesTools.Scanner;
 /// </summary>
 internal class Program
 {
+    /// <summary>Pure argument/auth gate: no config, Git, EPPlus, network or command execution here.</summary>
+    internal static int? PrepareInvocation(string[] args, bool interactiveConsole,
+        Func<bool, bool> authorize, out string[] commandArgs)
+    {
+        commandArgs = args;
+        var commands = new Dictionary<string, (int Min, int Max)>(StringComparer.Ordinal)
+        {
+            ["--version"] = (0, 0), ["--merge-driver-status"] = (0, 0),
+            ["--conflict-gui"] = (2, 3), ["--auto-resolve"] = (0, 0),
+            ["--export-lua"] = (0, 2), ["--conflict-manager"] = (0, 0),
+            ["--conflict-manager-tui"] = (0, 0), ["--conflict-semantic-noop"] = (0, 0),
+            ["--conflict"] = (2, 3), ["--search"] = (0, 0), ["--build-index"] = (1, 1),
+            ["--impact"] = (1, 1), ["--check-commit"] = (0, 2), ["--check-merge"] = (1, 1),
+            ["--merge-driver"] = (3, 4), ["--install-merge-driver"] = (0, 0),
+            ["--uninstall-merge-driver"] = (0, 0), ["--validate"] = (0, 0),
+            ["--activity-batch"] = (0, 2), ["--write-map"] = (1, int.MaxValue),
+            ["--write-jam-map"] = (0, 2), ["--write-cloud-maps"] = (0, 2),
+            ["--write-ocean-map"] = (0, 2), ["--write-gossip"] = (0, 1),
+            ["--write-traveltown"] = (0, 1), ["--write-mergecooking"] = (0, 1),
+            ["--write-tasty"] = (0, 1), ["--write-activity"] = (1, 1),
+            ["--all"] = (0, 0), ["--bugs"] = (0, 0), ["--review"] = (0, 0), ["--item"] = (1, 1),
+        };
+        if (args.Contains("--help") || args.Contains("-h"))
+        {
+            Console.WriteLine("NumDesTools.Scanner — usage: Scanner <command> [arguments]");
+            Console.WriteLine(string.Join(Environment.NewLine, commands.Keys));
+            Console.WriteLine("CLI authorization never prompts by default; --interactive explicitly permits a password dialog.");
+            Console.WriteLine("--non-interactive forbids UI. --conflict-gui / --conflict-manager explicitly request GUI.");
+            Console.WriteLine("Exit codes: 0 success/help, 2 invalid arguments, 3 authorization denied.");
+            return 0;
+        }
+        var options = new Dictionary<string, (int Min, int Max)>(StringComparer.Ordinal)
+        {
+            ["--interactive"] = (0, 0), ["--non-interactive"] = (0, 0),
+            ["--quiet"] = (0, 0), ["--no-add"] = (0, 0), ["--no-ai"] = (0, 0),
+            ["--merged"] = (1, 1), ["--git-root"] = (1, 1), ["--root"] = (1, 1),
+            ["--index"] = (1, 1), ["--max"] = (1, 1), ["--max-history"] = (1, 1),
+            ["--file"] = (1, 1), ["--purge-config"] = (0, 0), ["--errors-only"] = (0, 0),
+            ["--activity"] = (1, 1), ["--md"] = (0, 1), ["--pick"] = (0, 0),
+            ["--release"] = (0, 0), ["--confirm"] = (0, 0), ["--force"] = (0, 0), ["--xlsx"] = (1, 1),
+        };
+        var parsed = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        for (var i = 0; i < args.Length;)
+        {
+            var name = args[i++];
+            if (!commands.TryGetValue(name, out var arity) && !options.TryGetValue(name, out arity))
+                return Invalid($"Unknown argument: {name}");
+            var start = i;
+            while (i < args.Length && !args[i].StartsWith('-')) i++;
+            var values = args[start..i];
+            if (values.Length < arity.Min || values.Length > arity.Max || values.Any(string.IsNullOrWhiteSpace))
+                return Invalid($"Invalid/missing value for {name}");
+            if (!parsed.TryAdd(name, values)) return Invalid($"Duplicate argument: {name}");
+        }
+        string Group(string name) => name is "--all" or "--bugs" or "--review" or "--item" ? "scan" : name;
+        var modes = parsed.Keys.Where(commands.ContainsKey).Select(Group).Distinct().ToArray();
+        if (modes.Length != 1) return Invalid("Specify exactly one command (see --help).");
+        var mode = modes[0];
+        if (mode is "--version" or "--merge-driver-status")
+        {
+            // Meta flags cannot be mixed into a mutating command to bypass authorization.
+            if (args.Length != 1) return Invalid("Meta commands must be used alone.");
+            if (mode == "--merge-driver-status") return null;
+            var version = typeof(Program).Assembly.GetName().Version;
+            Console.WriteLine($"NumDesTools.Scanner v{version?.ToString(3)}（xlsx merge driver / 冲突GUI / 影响面分析）");
+            return 0;
+        }
+        var allowedOptions = mode switch
+        {
+            "--conflict-gui" => new[] { "--merged", "--no-add" },
+            "--conflict" => ["--no-add"],
+            "--auto-resolve" => ["--quiet"],
+            "--conflict-manager" or "--conflict-manager-tui" or "--conflict-semantic-noop" => ["--git-root"],
+            "--search" => ["--index"], "--impact" => ["--root"],
+            "--check-commit" => ["--max", "--file", "--no-ai"],
+            "--check-merge" => ["--max-history", "--file"],
+            "--uninstall-merge-driver" => ["--purge-config"],
+            "--validate" => ["--activity", "--md", "--errors-only", "--pick"],
+            "scan" => ["--release", "--confirm", "--force", "--xlsx"],
+            _ => Array.Empty<string>(),
+        };
+        foreach (var option in parsed.Keys.Where(options.ContainsKey))
+        {
+            if (option is not ("--interactive" or "--non-interactive") && !allowedOptions.Contains(option))
+                return Invalid($"{option} is not valid for {mode}.");
+            if (option is "--max" or "--max-history" &&
+                (!int.TryParse(parsed[option][0], out var count) || count < 1))
+                return Invalid($"{option} requires a positive integer.");
+        }
+        if (mode == "--export-lua")
+        {
+            var values = parsed[mode];
+            var exportMode = values.FirstOrDefault()?.ToLowerInvariant() ?? "changed";
+            if (exportMode is not ("changed" or "history" or "commit" or "paths" or "all"))
+                return Invalid("Unknown export mode.");
+            if ((exportMode is "commit" or "paths") && values.Length != 2)
+                return Invalid($"{exportMode} requires a value.");
+            if ((exportMode is "changed" or "all") && values.Length > 1)
+                return Invalid($"Unexpected value for {exportMode}.");
+            if (exportMode == "history" && values.Length == 2 &&
+                (!int.TryParse(values[1], out var count) || count < 1))
+                return Invalid("history requires a positive integer.");
+        }
+        if (mode == "--write-map" && parsed[mode].Skip(1).Any(v => !int.TryParse(v, out var n) || n < 1 || n > 10))
+            return Invalid("Map numbers must be integers from 1 to 10.");
+        var nonInteractive = parsed.ContainsKey("--non-interactive");
+        if (nonInteractive && parsed.ContainsKey("--interactive"))
+            return Invalid("--interactive and --non-interactive are mutually exclusive.");
+        var gui = mode is "--conflict-gui" or "--conflict-manager";
+        var tui = mode is "--conflict" or "--conflict-manager-tui" or "--search" || parsed.ContainsKey("--pick");
+        if ((gui && nonInteractive) || (tui && (nonInteractive || !interactiveConsole)))
+            return Invalid("This command requires interactive UI; omit --non-interactive and use a console for TUI commands.");
+        var allowInteractive = !nonInteractive && (gui || (interactiveConsole && (tui || parsed.ContainsKey("--interactive"))));
+        if (!allowInteractive && parsed.ContainsKey("--release") && !parsed.ContainsKey("--confirm"))
+            return Invalid("Non-interactive --release requires explicit --confirm.");
+        commandArgs = args.Where(a => a is not ("--interactive" or "--non-interactive")).ToArray();
+        if (mode == "--auto-resolve" && !allowInteractive && !parsed.ContainsKey("--quiet"))
+            commandArgs = [.. commandArgs, "--quiet"];
+        return authorize(allowInteractive) ? null : 3;
+
+        static int Invalid(string message)
+        {
+            Console.Error.WriteLine($"[args] {message} Use --help for usage.");
+            return 2;
+        }
+    }
+
     [STAThread]
     static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        var earlyExit = PrepareInvocation(args, Environment.UserInteractive && !Console.IsInputRedirected,
+            GitUserAuth.EnsureAuthorized, out var commandArgs);
+        if (earlyExit.HasValue)
+            return earlyExit.Value;
+        args = commandArgs;
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
-
-        // 使用授权（对齐插件 CheckRes：cent 超 20 天无提交需密码验证）。
-        // --version / --merge-driver-status 属于无副作用元操作，不设防。
-        bool isMeta = args.Contains("--version") || args.Contains("--merge-driver-status");
-        if (!isMeta && !GitUserAuth.EnsureAuthorized())
-            return 3;
 
         if (args.Contains("--conflict-gui"))
             return ConflictGui.Run(args);
@@ -218,13 +344,6 @@ internal class Program
 
         if (args.Contains("--search"))
             return SearchTui.Run(args);
-
-        if (args.Contains("--version"))
-        {
-            var asm = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            Console.WriteLine($"NumDesTools.Scanner v{asm?.ToString(3)}（xlsx merge driver / 冲突GUI / 影响面分析）");
-            return 0;
-        }
 
         if (args.Contains("--build-index"))
             return IndexBuilder.Run(args);

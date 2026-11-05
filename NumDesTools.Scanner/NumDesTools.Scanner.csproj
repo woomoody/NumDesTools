@@ -57,16 +57,17 @@
     <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
 
-  <!-- 每次 Release build 都输出可安装的右键菜单 MSI 到仓库根目录的 packFromBin。 -->
+  <!-- Ordinary Build/Publish never writes packFromBin. Opt in with -p:EnablePackaging=true. -->
   <PropertyGroup>
+    <EnablePackaging Condition="'$(EnablePackaging)' == ''">false</EnablePackaging>
     <ConflictMenuMsiVersion>1.0.1</ConflictMenuMsiVersion>
   </PropertyGroup>
 
-  <!-- dotnet build -c Release：先发布自包含 Scanner 到 obj，再把它打进 MSI。 -->
+  <!-- dotnet build -c Release -p:EnablePackaging=true：发布自包含 Scanner，再打 MSI。 -->
   <!-- ConflictMenuPackagingInnerBuild 防止嵌套 publish 递归触发本目标。 -->
   <Target Name="PackageConflictMenuAfterReleaseBuild"
           AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+          Condition="'$(EnablePackaging)' == 'true' and '$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' != 'true' and '$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_ConflictMenuPublishDir>$(MSBuildProjectDirectory)\obj\ConflictMenuPublish\$(Configuration)</_ConflictMenuPublishDir>
       <_ConflictMenuPackageDir>$(MSBuildProjectDirectory)\..\packFromBin</_ConflictMenuPackageDir>
@@ -81,7 +82,7 @@
   <!-- dotnet publish / packFromBin\PublishScanner.bat：复用其现成的 PublishDir。 -->
   <Target Name="PackageConflictMenuAfterReleasePublish"
           AfterTargets="Publish"
-          Condition="'$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+          Condition="'$(EnablePackaging)' == 'true' and '$(Configuration)' == 'Release' and '$(ConflictMenuPackagingInnerBuild)' != 'true' and '$(PublishSingleFile)' == 'true' and '$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_ConflictMenuPublishDirForWix>$([System.String]::Copy('$(PublishDir)').TrimEnd('\'))</_ConflictMenuPublishDirForWix>
       <_ConflictMenuPackageDir>$(MSBuildProjectDirectory)\..\packFromBin</_ConflictMenuPackageDir>

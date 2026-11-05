@@ -84,7 +84,7 @@
 
             <ui:TextBlock Grid.Row="0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="11"
                        Margin="0,0,0,6" TextWrapping="Wrap"
-                       Text="每行一对：查找值 → 替换值（Ctrl+Enter 执行）"/>
+                       Text="按顺序区分大小写替换值（最多 256 条规则）。仅处理选区 ∩ UsedRange，最多 25 万格，4096 格/块。切换工作簿、工作表或选区将停止；取消保留已写入结果。未变化的公式保留，结果发生替换的公式会转为值。"/>
 
             <!-- 列头 -->
             <Grid Grid.Row="1" Margin="0,0,0,4">
@@ -177,15 +177,17 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <ui:TextBlock x:Name="StatusText" Grid.Row="0" FontSize="11" Margin="0,0,0,6"
+                <ui:TextBlock x:Name="StatusText" Grid.Row="0" FontSize="11" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                 <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right">
-                    <ui:Button Content="执行替换 (Ctrl+Enter)"
+                    <ui:Button x:Name="ExecuteButton" Content="执行替换 (Ctrl+Enter)"
                             Background="{DynamicResource AccentFillColorDefaultBrush}"
                             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                             BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
                             BorderThickness="1" Padding="10,4"
                             Width="150" Margin="0,0,8,0" Click="Execute_Click"/>
+                    <ui:Button x:Name="CancelButton" Content="取消" IsEnabled="False"
+                            Margin="0,0,8,0" Padding="10,4" Click="Cancel_Click"/>
                     <ui:Button Content="清空"
                             Background="{DynamicResource LayerFillColorDefaultBrush}"
                             Foreground="{DynamicResource TextFillColorPrimaryBrush}"

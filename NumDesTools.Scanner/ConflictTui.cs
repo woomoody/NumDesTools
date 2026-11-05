@@ -118,7 +118,8 @@ internal static class ConflictTui
                         requireManual: true,
                         logicalFileName: relativePath == null
                             ? null
-                            : Path.GetFileName(relativePath)
+                            : Path.GetFileName(relativePath),
+                        targetPath: outPath
                     );
                     history?.FlagReverts(diff);
                 }
@@ -144,6 +145,8 @@ internal static class ConflictTui
 
         if (!diff.HasChanges)
         {
+            // Even an empty semantic diff must validate its preview target before write/stage.
+            ConflictApplier.Apply(diff, outPath, gitAdd);
             AnsiConsole.MarkupLine("[green]✓ 无差异，文件内容一致。[/]");
             return true;
         }
@@ -333,7 +336,16 @@ internal static class ConflictTui
                             && !entry.State.HasFlag(FileStatus.Conflicted)
                         )
                         {
+                            var path = Path.Combine(repoRoot, entry.FilePath);
+                            var version = FileVersionSnapshot.Capture(path);
+                            if (ExcelConflictDiffer.GetStructuralConflicts(path).Count > 0)
+                            {
+                                skipped.Add(entry.FilePath);
+                                continue;
+                            }
+                            version.EnsureUnchanged("待暂存目标");
                             repo.Index.Add(entry.FilePath);
+                            version.EnsureUnchanged("待暂存目标");
                             repo.Index.Write();
                             added.Add(entry.FilePath);
                         }

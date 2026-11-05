@@ -77,6 +77,7 @@ public static class TypeSafeClient
         string? endpoint = null,
         CancellationToken ct = default)
     {
+        AiFeatureAvailability.ThrowIfDisabled();
         if (string.IsNullOrWhiteSpace(endpoint))
             throw new InvalidOperationException("缺少 LLM 端点（TypeSafeApiEndpoint 未配置）");
 

@@ -75,17 +75,6 @@ public sealed class GitLogWindowStartupContractTests
         );
     }
 
-    private static string ReadRepositoryFile(params string[] parts)
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var path = Path.Combine([directory.FullName, .. parts]);
-            if (File.Exists(path))
-                return File.ReadAllText(path);
-            directory = directory.Parent;
-        }
-
-        throw new FileNotFoundException($"Could not locate repository file: {Path.Combine(parts)}");
-    }
+    private static string ReadRepositoryFile(params string[] parts) =>
+        File.ReadAllText(TestPaths.RepositoryFile(parts));
 }

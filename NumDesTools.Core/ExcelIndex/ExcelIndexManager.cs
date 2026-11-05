@@ -11,11 +11,32 @@ namespace NumDesTools.ExcelIndex;
 /// <summary>
 /// 搜索索引单例管理器：后台构建、FileSystemWatcher 增量更新、O(1) 精确查询。
 /// </summary>
-internal sealed class ExcelIndexManager
+internal sealed partial class ExcelIndexManager
 {
     public static readonly ExcelIndexManager Instance = new();
 
-    private ExcelIndexManager() { }
+    private ExcelIndexManager()
+        : this(
+            ExcelSearchIndex.GetIndexPath,
+            PluginLog.Write,
+            (delay, callback) =>
+                new System.Threading.Timer(_ => callback(), null, delay, Timeout.InfiniteTimeSpan)
+        ) { }
+
+    internal ExcelIndexManager(
+        Func<string, string> indexPath,
+        Action<string> reportFailure,
+        Func<TimeSpan, Action, IDisposable> scheduleFailureRetry
+    )
+    {
+        _indexPath = indexPath;
+        _reportFailure = reportFailure;
+        _scheduleFailureRetry = scheduleFailureRetry;
+    }
+
+    private readonly Func<string, string> _indexPath;
+    private readonly Action<string> _reportFailure;
+    private readonly Func<TimeSpan, Action, IDisposable> _scheduleFailureRetry;
 
     private volatile ExcelSearchIndex? _index;
     private volatile string? _excelsRoot;
@@ -35,7 +56,7 @@ internal sealed class ExcelIndexManager
     public string? ExcelsRoot => _excelsRoot;
 
     /// <summary>FileSystemWatcher 检测到变化但新索引尚未建完，搜索结果可能来自旧索引。</summary>
-    public bool IsOutdated => _pendingRebuild.Count > 0;
+    public bool IsOutdated => _pendingRebuild.Count > 0 || _index is { IsComplete: false };
 
     public bool IsCurrentProject(string workbookPath)
     {
@@ -49,6 +70,7 @@ internal sealed class ExcelIndexManager
         {
             _generation++;
             _cts.Cancel();
+            ResetFailureRetry();
             _watcher?.Dispose();
             _watcher = null;
             _debounceTimer?.Dispose();
@@ -104,6 +126,7 @@ internal sealed class ExcelIndexManager
                 return;
             _cts.Cancel();
             _cts = new CancellationTokenSource();
+            ResetFailureRetry();
             _index = null;
             _excelsRoot = root;
             generation = ++_generation;
@@ -128,9 +151,12 @@ internal sealed class ExcelIndexManager
         if (_excelsRoot == null)
             return null;
 
-        var jsonPath = ExcelSearchIndex.GetIndexPath(_excelsRoot);
+        var jsonPath = _indexPath(_excelsRoot);
         var disk = ExcelSearchIndex.LoadFromDisk(jsonPath);
-        if (disk == null)
+        if (
+            disk == null
+            || !string.Equals(disk.ExcelsRoot, _excelsRoot, StringComparison.OrdinalIgnoreCase)
+        )
             return null;
 
         PluginLog.Verbose("[ExcelIndex] loaded from disk cache on search request");
@@ -140,116 +166,97 @@ internal sealed class ExcelIndexManager
     }
 
     /// <summary>
-    /// 精确搜索。返回 null 表示索引未就绪（调用方 fallback 全扫）。
-    /// 返回空列表表示确实没有命中。
-    /// 内存索引为空时先从磁盘加载缓存，避免全扫。
+    /// 兼容入口：仅完整索引返回列表；null 表示未就绪或读取失败。
+    /// 新消费端使用 SearchWithStatus 区分这两种状态，并展示过期结果/失败文件而非反复全扫。
     /// </summary>
     public List<(string file, string sheet, int row, int col)>? TrySearch(
         string value,
         int colFilter = 0
     )
     {
-        var idx = EnsureIndexLoaded();
-        if (idx == null)
-            return null;
-        if (!idx.Exact.TryGetValue(value, out var hits))
-            return new List<(string, string, int, int)>();
-
-        var root = _excelsRoot ?? "";
-        var query = hits.AsEnumerable();
-        if (colFilter > 0)
-            query = query.Where(h => h.Col == colFilter);
-
-        return query
-            .Select(h =>
-                (
-                    Path.Combine(
-                        root,
-                        (idx.Files.Count > h.FileId ? idx.Files[h.FileId] : "").Replace(
-                            '/',
-                            Path.DirectorySeparatorChar
-                        )
-                    ),
-                    idx.Sheets.Count > h.SheetId ? idx.Sheets[h.SheetId] : "",
-                    h.Row,
-                    h.Col
-                )
-            )
-            .ToList();
+        var result = SearchWithStatus(value, colFilter);
+        return result.Status == IndexQueryStatus.Complete ? result.Matches : null;
     }
 
-    /// <summary>
-    /// 前缀模糊搜索（keyword* 模式）。利用 SortedKeys 二分定位，比遍历快。
-    /// 返回 null 表示索引未就绪或 SortedKeys 未构建。
-    /// </summary>
+    /// <summary>前缀查询兼容入口；不完整或未就绪返回 null。</summary>
     public List<(string file, string sheet, int row, int col)>? TrySearchPrefix(
         string prefix,
         int colFilter = 0
     )
     {
-        var idx = EnsureIndexLoaded();
-        if (idx == null || idx.SortedKeys == null)
-            return null;
-
-        var hits = idx.SearchByPrefix(prefix);
-        var root = _excelsRoot ?? "";
-        var query = hits.AsEnumerable();
-        if (colFilter > 0)
-            query = query.Where(h => h.Col == colFilter);
-
-        return query
-            .Select(h =>
-                (
-                    Path.Combine(
-                        root,
-                        (idx.Files.Count > h.FileId ? idx.Files[h.FileId] : "").Replace(
-                            '/',
-                            Path.DirectorySeparatorChar
-                        )
-                    ),
-                    idx.Sheets.Count > h.SheetId ? idx.Sheets[h.SheetId] : "",
-                    h.Row,
-                    h.Col
-                )
-            )
-            .ToList();
+        var result = SearchWithStatus(prefix, colFilter, IndexSearchMode.Prefix);
+        return result.Status == IndexQueryStatus.Complete ? result.Matches : null;
     }
 
-    /// <summary>
-    /// 包含模糊搜索（*keyword* 模式）。遍历 key 做 Contains，cap 500 条防海量结果。
-    /// 返回 null 表示索引未就绪。
-    /// </summary>
+    /// <summary>包含查询兼容入口（仍 cap 500）；不完整或未就绪返回 null。</summary>
     public List<(string file, string sheet, int row, int col)>? TrySearchContains(
         string keyword,
         int colFilter = 0
     )
     {
-        var idx = EnsureIndexLoaded();
-        if (idx == null)
-            return null;
+        var result = SearchWithStatus(keyword, colFilter, IndexSearchMode.Contains);
+        return result.Status == IndexQueryStatus.Complete ? result.Matches : null;
+    }
 
-        var hits = idx.SearchByContains(
-            keyword,
-            StringComparison.OrdinalIgnoreCase,
-            colFilter: colFilter
-        );
-        var root = _excelsRoot ?? "";
+    /// <summary>查询同一快照的命中和完整性；Incomplete 不应触发无界全盘 fallback。</summary>
+    public IndexQueryResult SearchWithStatus(
+        string value,
+        int colFilter = 0,
+        IndexSearchMode mode = IndexSearchMode.Exact
+    )
+    {
+        ExcelSearchIndex? idx;
+        string root;
+        lock (_stateLock)
+        {
+            idx = EnsureIndexLoaded();
+            root = _excelsRoot ?? "";
+        }
+        if (
+            idx == null
+            || (mode == IndexSearchMode.Prefix && idx.SortedKeys == null && idx.IsComplete)
+        )
+            return new(
+                IndexQueryStatus.Unavailable,
+                [],
+                new Dictionary<string, IndexFileFailure>()
+            );
 
-        return hits.Select(h =>
+        IEnumerable<CellHit> hits = mode switch
+        {
+            IndexSearchMode.Exact => idx.Exact.GetValueOrDefault(value) ?? [],
+            IndexSearchMode.Prefix => idx.SearchByPrefix(value),
+            IndexSearchMode.Contains => idx.SearchByContains(
+                value,
+                StringComparison.OrdinalIgnoreCase,
+                colFilter: colFilter
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+        };
+        if (colFilter > 0)
+            hits = hits.Where(h => h.Col == colFilter);
+        var matches = hits.Select(h =>
                 (
                     Path.Combine(
                         root,
-                        (idx.Files.Count > h.FileId ? idx.Files[h.FileId] : "").Replace(
-                            '/',
-                            Path.DirectorySeparatorChar
-                        )
+                        idx.Files[h.FileId].Replace('/', Path.DirectorySeparatorChar)
                     ),
-                    idx.Sheets.Count > h.SheetId ? idx.Sheets[h.SheetId] : "",
+                    idx.Sheets[h.SheetId],
                     h.Row,
                     h.Col
                 )
             )
             .ToList();
+        return new(
+            idx.IsComplete ? IndexQueryStatus.Complete : IndexQueryStatus.Incomplete,
+            matches,
+            new System.Collections.ObjectModel.ReadOnlyDictionary<string, IndexFileFailure>(
+                new Dictionary<string, IndexFileFailure>(
+                    idx.FailedFiles,
+                    StringComparer.OrdinalIgnoreCase
+                )
+            )
+        );
     }
 
     // ── 构建 ────────────────────────────────────────────────────────────────
@@ -267,12 +274,25 @@ internal sealed class ExcelIndexManager
         }
         try
         {
-            var jsonPath = ExcelSearchIndex.GetIndexPath(root);
+            lock (_stateLock)
+                if (!IsCurrentBuild(ct, generation, root))
+                    return;
+            var jsonPath = _indexPath(root);
             var existing = ExcelSearchIndex.LoadFromDisk(jsonPath);
+            if (
+                existing != null
+                && !string.Equals(existing.ExcelsRoot, root, StringComparison.OrdinalIgnoreCase)
+            )
+                existing = null;
 
             // 构建期间用旧索引提供服务，不置 null，避免 fallback 全扫
-            if (existing != null && _index == null)
-                _index = existing;
+            lock (_stateLock)
+            {
+                if (!IsCurrentBuild(ct, generation, root))
+                    return;
+                if (existing != null && _index == null)
+                    _index = existing;
+            }
 
             PluginLog.Verbose(
                 $"[ExcelIndex] building index for {root}  existing={existing != null}"
@@ -300,17 +320,19 @@ internal sealed class ExcelIndexManager
             // 内容没变时 Build 原样返回 existing：只补排序，不重写 70MB 的磁盘缓存
             if (built.SortedKeys is null)
                 built.BuildSortedKeys();
+            // _buildGate 已串行化磁盘写入；不要持有查询/Stop 的状态锁序列化大缓存。
+            lock (_stateLock)
+                if (!IsCurrentBuild(ct, generation, root))
+                    return;
             if (!ReferenceEquals(built, existing))
                 built.SaveToDisk(jsonPath);
             lock (_stateLock)
             {
-                if (
-                    generation != _generation
-                    || !string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase)
-                )
+                if (!IsCurrentBuild(ct, generation, root))
                     return;
                 _index = built;
             }
+            OnIndexPublished(built, ct, generation, root);
             PluginLog.Verbose(
                 $"[ExcelIndex] ready  keys={built.Exact.Count}  files={built.Files.Count}"
             );
@@ -429,13 +451,24 @@ internal sealed class ExcelIndexManager
 
     private void IncrementalRebuild()
     {
+        string root;
+        int generation;
+        CancellationToken ct;
+        lock (_stateLock)
+        {
+            if (_excelsRoot == null)
+                return;
+            root = _excelsRoot;
+            generation = _generation;
+            ct = _cts.Token;
+        }
         string[] files;
         lock (_pendingLock)
         {
             files = _pendingRebuild.Keys.ToArray();
             _pendingRebuild.Clear();
         }
-        if (files.Length == 0 || _excelsRoot == null)
+        if (files.Length == 0)
             return;
 
         Task.Run(async () =>
@@ -444,12 +477,19 @@ internal sealed class ExcelIndexManager
             var requeued = false;
             try
             {
+                lock (_stateLock)
+                    if (!IsCurrentBuild(ct, generation, root))
+                        return;
                 PluginLog.Verbose($"[ExcelIndex] incremental rebuild changed={files.Length}");
-                var root = _excelsRoot!;
-                var jsonPath = ExcelSearchIndex.GetIndexPath(root);
+                var jsonPath = _indexPath(root);
                 var existing = _index ?? ExcelSearchIndex.LoadFromDisk(jsonPath);
+                if (
+                    existing != null
+                    && !string.Equals(existing.ExcelsRoot, root, StringComparison.OrdinalIgnoreCase)
+                )
+                    existing = null;
                 ExcelSearchIndex built;
-                using (var buildCt = WaitForRoom(_cts.Token))
+                using (var buildCt = WaitForRoom(ct))
                 {
                     if (buildCt is null)
                         return;
@@ -457,7 +497,7 @@ internal sealed class ExcelIndexManager
                     {
                         built = new ExcelIndexBuilder(root).Build(existing, ct: buildCt.Token);
                     }
-                    catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
                         PluginLog.Write("[ExcelIndex] 有大操作开始，本次增量中止，稍后重来");
                         Requeue(files);
@@ -465,19 +505,24 @@ internal sealed class ExcelIndexManager
                         return;
                     }
                 }
-                _cts.Token.ThrowIfCancellationRequested();
+                ct.ThrowIfCancellationRequested();
                 if (ReferenceEquals(built, existing))
                 {
                     PluginLog.Verbose("[ExcelIndex] incremental: 内容未变，复用现有索引");
                     return;
                 }
                 built.BuildSortedKeys();
+                lock (_stateLock)
+                    if (!IsCurrentBuild(ct, generation, root))
+                        return;
                 built.SaveToDisk(jsonPath);
                 lock (_stateLock)
                 {
-                    if (string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase))
-                        _index = built;
+                    if (!IsCurrentBuild(ct, generation, root))
+                        return;
+                    _index = built;
                 }
+                OnIndexPublished(built, ct, generation, root);
                 PluginLog.Verbose("[ExcelIndex] incremental done");
             }
             catch (OperationCanceledException) { }

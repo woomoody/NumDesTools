@@ -140,15 +140,32 @@ public static class XlsxMergeDriver
             result.Conflicts.Add($"sheet {sheetChange.SheetName}: {sheetChange.Reason}");
         }
 
-        if (result.ManualRows > 0)
+        if (diff.HasUnsafeKeyConflicts)
+        {
+            result.ManualRows++;
+            result.Conflicts.AddRange(diff.StructuralConflicts);
+            result.Conflicts.AddRange(diff.Sheets.Where(s => s.HasUnsafeKeyConflicts)
+                .Select(s => $"{s.SheetName}: 重复 key {string.Join(", ", s.DuplicateKeys)}"));
+        }
+
+        if (diff.HasUnresolved)
         {
             result.Success = false;
             return result; // fail-fast：不写 ours，交回 git 走 WPF 人工流程
         }
 
         // 全文件可解 → 应用（预选已写入 diff 模型），写回 %A
-        ConflictApplier.Apply(diff, Path.GetFullPath(oursPath), gitAdd: false);
-        result.Success = true;
+        try
+        {
+            ConflictApplier.Apply(diff, Path.GetFullPath(oursPath), gitAdd: false);
+            result.Success = true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            result.ManualRows++;
+            result.Conflicts.Add(ex.Message);
+            result.Success = false;
+        }
         return result;
     }
 

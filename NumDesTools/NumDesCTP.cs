@@ -20,7 +20,7 @@ public class SelfControl : UserControl, ISelfControl;
 #endregion
 
 [SuppressMessage("ReSharper", "InconsistentNaming")]
-public class NumDesCTP
+public partial class NumDesCTP
 {
     private static readonly Dictionary<string, CustomTaskPane> ctpsWF = new();
     private static readonly Dictionary<string, CustomTaskPane> ctpsWPF = new();
@@ -160,18 +160,11 @@ public class NumDesCTP
             {
                 PluginLog.Verbose($"[ShowCTP] new host, name={name}");
                 // 先断开该 name 旧宿主里的 ElementHost，防止 WPF 逻辑父元素残留
-                if (
-                    _wpfHosts.TryGetValue(name, out var oldHost) && oldHost is { IsDisposed: false }
-                )
-                    foreach (Control c in oldHost.Controls)
-                        if (c is ElementHost eh)
-                            try
-                            {
-                                eh.Child = null;
-                            }
-                            catch { }
+                if (_wpfHosts.Remove(name, out var oldHost))
+                    DisposeWpfHost(oldHost, controlWPF);
 
-                var host = new SelfControl();
+                var host = new SelfControl { Tag = controlWPF };
+                host.Disposed += (_, _) => OnWpfHostDisposed(name, host);
                 _wpfHosts[name] = host;
 
                 PluginLog.Verbose($"[ShowCTP] new ElementHost, Child={controlWPF.GetType().Name}");
@@ -206,8 +199,12 @@ public class NumDesCTP
                             break;
                         }
                     }
-                    if (elementHost is not null)
+                    if (elementHost is not null && !ReferenceEquals(elementHost.Child, controlWPF))
+                    {
+                        ReleaseWpfContent(host);
+                        host.Tag = controlWPF;
                         elementHost.Child = controlWPF;
+                    }
                 }
                 ctpWPF.Visible = true;
                 PluginLog.Verbose($"[ShowCTP] reuse done, visible={ctpWPF.Visible}");
@@ -216,6 +213,8 @@ public class NumDesCTP
         catch (Exception ex)
         {
             PluginLog.Write($"[ShowCTP] 异常: {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+            if (!ctpsWPF.ContainsKey(name) && _wpfHosts.Remove(name, out var failedHost))
+                DisposeWpfHost(failedHost);
             throw;
         }
         return controlWPF;
@@ -223,10 +222,10 @@ public class NumDesCTP
 
     public static void DisposeAll()
     {
-        foreach (var ctp in ctpsWPF.Values)
+        foreach (var name in ctpsWPF.Keys.ToArray())
             try
             {
-                ctp.Delete();
+                DeleteCTP(true, name);
             }
             catch { }
         ctpsWPF.Clear();
@@ -239,18 +238,8 @@ public class NumDesCTP
             catch { }
         ctpsWF.Clear();
 
-        foreach (var host in _wpfHosts.Values)
-            if (host is { IsDisposed: false })
-            {
-                foreach (Control c in host.Controls)
-                    if (c is ElementHost eh)
-                        try
-                        {
-                            eh.Child = null;
-                        }
-                        catch { }
-                host.Dispose();
-            }
+        foreach (var host in _wpfHosts.Values.ToArray())
+            DisposeWpfHost(host);
         _wpfHosts.Clear();
 
         if (LableControlWF is { IsDisposed: false })
@@ -272,19 +261,16 @@ public class NumDesCTP
         }
         else
         {
-            if (ctpsWPF.TryGetValue(name, out var ctpWPF))
+            try
             {
-                ctpWPF.Delete();
-                ctpsWPF.Remove(name);
-                // 同时清理对应宿主里的 ElementHost Child，避免残留逻辑父元素
-                if (_wpfHosts.TryGetValue(name, out var host) && host is { IsDisposed: false })
-                    foreach (Control c in host.Controls)
-                        if (c is ElementHost eh)
-                            try
-                            {
-                                eh.Child = null;
-                            }
-                            catch { }
+                if (ctpsWPF.Remove(name, out var ctpWPF))
+                    ctpWPF.Delete();
+            }
+            finally
+            {
+                // Delete may throw or dispose the host itself. Both paths release exactly once.
+                if (_wpfHosts.Remove(name, out var host))
+                    DisposeWpfHost(host);
             }
         }
     }

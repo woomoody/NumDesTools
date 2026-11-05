@@ -49,42 +49,68 @@ internal class ExcelIndexBuilder
         CancellationToken ct = default
     )
     {
+        ct.ThrowIfCancellationRequested();
         var files =
             FileListOverride != null
                 ? FileListOverride()
                 : new SelfExcelFileCollector(_excelsRoot).GetAllExcelFilesPath();
+        return BuildFiles(existing, files, progress, ct, retryOnly: false);
+    }
+
+    /// <summary>后台失败重试只触碰失败文件，不枚举/计算整个项目的 MD5。</summary>
+    public ExcelSearchIndex RetryFailedFiles(
+        ExcelSearchIndex existing,
+        CancellationToken ct = default
+    )
+    {
+        ct.ThrowIfCancellationRequested();
+        var files = existing
+            .FileMd5.Keys.Concat(existing.FailedFiles.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(rel => Path.Combine(_excelsRoot, rel.Replace('/', Path.DirectorySeparatorChar)))
+            .ToArray();
+        return BuildFiles(existing, files, null, ct, retryOnly: true);
+    }
+
+    private ExcelSearchIndex BuildFiles(
+        ExcelSearchIndex? existing,
+        string[] files,
+        IProgress<(int done, int total)>? progress,
+        CancellationToken ct,
+        bool retryOnly
+    )
+    {
         var total = files.Length;
         var done = 0;
 
-        // 确定需要重扫的文件（MD5 变化或新增）
-        var toRebuild = files.Where(f => NeedsRebuild(f, existing)).ToArray();
+        // 定时重试跳过健康文件，正常构建仍验证整个项目的变化。
+        var toRebuild = files
+            .Where(f =>
+                retryOnly
+                    ? existing!.FailedFiles.ContainsKey(ToRelative(f))
+                    : NeedsRebuild(f, existing)
+            )
+            .ToArray();
 
+        ct.ThrowIfCancellationRequested();
         // 内容都没变（Excel 启动、只是保存/touch、git 切回同一内容）时直接复用旧索引，
         // 省掉 178 万 key 的全量迁移、排序和 70MB 磁盘缓存重写（合计约 3s，峰值内存翻倍）
-        if (existing != null && toRebuild.Length == 0 && existing.FileMd5.Count == files.Length)
+        if (
+            existing is { IsComplete: true }
+            && toRebuild.Length == 0
+            && existing.FileMd5.Count == files.Length
+        )
             return existing;
 
         var newIndex = new ExcelSearchIndex { BuiltAt = DateTime.UtcNow, ExcelsRoot = _excelsRoot };
 
-        // 把未变化文件的命中从 existing 迁移进 newIndex
-        if (existing != null)
-            MergeUnchanged(
-                existing,
-                files.Except(toRebuild, StringComparer.OrdinalIgnoreCase),
-                newIndex
-            );
-
         // 并行扫需要重建的文件
-        var bag =
-            new ConcurrentBag<(
-                string relPath,
-                string sheet,
-                string val,
-                int row,
-                int col,
-                string md5
-            )>();
-        var scanFunc = ScanOverride ?? ((f, b) => ScanFile(f, b));
+        var failedFiles = new ConcurrentDictionary<string, IndexFileFailure>(
+            StringComparer.OrdinalIgnoreCase
+        );
+        var successfulFiles = new ConcurrentDictionary<string, FileScanResult>(
+            StringComparer.OrdinalIgnoreCase
+        );
         Parallel.ForEach(
             toRebuild,
             new ParallelOptions
@@ -94,28 +120,69 @@ internal class ExcelIndexBuilder
             },
             file =>
             {
-                scanFunc(file, bag);
+                var fileHits = new ConcurrentBag<(string, string, string, int, int, string)>();
+                try
+                {
+                    var before = FileVersion(file);
+                    if (ScanOverride != null)
+                        ScanOverride(file, fileHits);
+                    else
+                        ScanFileCore(file, fileHits, before.Md5, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (before != FileVersion(file))
+                        throw new IOException("文件在索引扫描期间发生变化，已丢弃本次结果");
+                    var rel = ToRelative(file);
+                    successfulFiles[rel] = new FileScanResult(before.Md5, fileHits);
+                }
+                catch (Exception ex)
+                    when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    // 单文件是提交边界：任何 sheet 失败都丢弃本次临时命中。
+                    failedFiles[file] = new IndexFileFailure(
+                        existing?.FileMd5.ContainsKey(ToRelative(file)) == true,
+                        ex.GetType().Name,
+                        ex.Message,
+                        DateTime.UtcNow
+                    );
+                }
                 var cur = Interlocked.Increment(ref done);
                 progress?.Report((cur, total));
             }
         );
 
-        // 单线程合并 bag → newIndex（避免 Dictionary 并发写）
-        var knownPairs = new HashSet<(int, int)>();
-        foreach (var (relPath, sheet, val, row, col, md5) in bag)
+        // 一次迁移未改变及失败文件，避免每个失败都遍历整份大索引。
+        if (existing != null)
+            MergeUnchanged(
+                existing,
+                files.Where(f => !successfulFiles.ContainsKey(ToRelative(f))),
+                newIndex
+            );
+        foreach (var (file, failure) in failedFiles)
+            newIndex.FailedFiles[ToRelative(file)] = failure;
+
+        // 单线程按完整文件提交命中和指纹；空文件同样提交，不复制第二份全局 bag。
+        var knownPairs = new HashSet<(int, int)>(newIndex.AllSheets);
+        foreach (var (relPath, scanned) in successfulFiles)
         {
-            AddHit(newIndex, relPath, sheet, val, row, col);
-            newIndex.FileMd5[relPath] = md5;
-            if (
-                newIndex.FileIds.TryGetValue(relPath, out var fid)
-                && newIndex.SheetIds.TryGetValue(sheet, out var sid)
-                && knownPairs.Add((fid, sid))
-            )
-                newIndex.AllSheets.Add((fid, sid));
+            ct.ThrowIfCancellationRequested();
+            foreach (var (_, sheet, val, row, col, _) in scanned.Hits)
+            {
+                AddHit(newIndex, relPath, sheet, val, row, col);
+                var pair = (newIndex.FileIds[relPath], newIndex.SheetIds[sheet]);
+                if (knownPairs.Add(pair))
+                    newIndex.AllSheets.Add(pair);
+            }
+            newIndex.FileMd5[relPath] = scanned.Md5;
         }
 
+        ct.ThrowIfCancellationRequested();
         return newIndex;
     }
+
+    private sealed record FileScanResult(
+        string Md5,
+        ConcurrentBag<(string, string, string, int, int, string)> Hits
+    );
 
     // ── 私有方法 ─────────────────────────────────────────────────────────────
 
@@ -124,7 +191,10 @@ internal class ExcelIndexBuilder
         if (existing == null)
             return true;
         var rel = ToRelative(absPath);
-        if (!existing.FileMd5.TryGetValue(rel, out var oldMd5))
+        if (
+            existing.FailedFiles.ContainsKey(rel)
+            || !existing.FileMd5.TryGetValue(rel, out var oldMd5)
+        )
             return true;
         try
         {
@@ -142,11 +212,18 @@ internal class ExcelIndexBuilder
     private void ScanFile(
         string absPath,
         ConcurrentBag<(string, string, string, int, int, string)> bag
+    ) => ScanFileCore(absPath, bag, ComputeMd5(absPath), CancellationToken.None);
+
+    private void ScanFileCore(
+        string absPath,
+        ConcurrentBag<(string, string, string, int, int, string)> bag,
+        string md5,
+        CancellationToken ct
     )
     {
         // 快速扫描与 MiniExcel 逐格一致（FastIndexScanParityTests 覆盖全部配置表）；
         // 它不支持的文件整份交回 MiniExcel，保证结果只多快、不多变
-        List<(string Sheet, string Val, int Row, int Col)> hits = [];
+        var relPath = ToRelative(absPath);
         try
         {
             FastIndexScan.Scan(
@@ -154,73 +231,68 @@ internal class ExcelIndexBuilder
                 IncludeSheet,
                 (sheet, val, row, col) =>
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (row >= 4 && col >= 2)
-                        hits.Add((sheet, val, row, col));
+                        bag.Add((relPath, sheet, val, row, col, md5));
                 }
             );
         }
-        catch
+        catch (Exception ex)
+            when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
-            ScanFileMiniExcel(absPath, bag);
+            bag.Clear(); // 快速扫描的半份记录不能与 fallback 混用。
+            ScanFileMiniExcelCore(absPath, bag, md5, ct);
             return;
-        }
-        try
-        {
-            var relPath = ToRelative(absPath);
-            var md5 = ComputeMd5(absPath);
-            foreach (var (sheet, val, row, col) in hits)
-                bag.Add((relPath, sheet, val, row, col, md5));
-        }
-        catch
-        { /* 单文件失败不中断整体 */
         }
     }
 
     internal void ScanFileMiniExcel(
         string absPath,
         ConcurrentBag<(string, string, string, int, int, string)> bag
+    ) => ScanFileMiniExcelCore(absPath, bag, ComputeMd5(absPath), CancellationToken.None);
+
+    private void ScanFileMiniExcelCore(
+        string absPath,
+        ConcurrentBag<(string, string, string, int, int, string)> bag,
+        string md5,
+        CancellationToken ct
     )
     {
-        try
+        var relPath = ToRelative(absPath);
+        var sheetNames = MiniExcel.GetSheetNames(absPath);
+
+        foreach (var sheetName in sheetNames)
         {
-            var relPath = ToRelative(absPath);
-            var md5 = ComputeMd5(absPath);
-            var sheetNames = MiniExcel.GetSheetNames(absPath);
+            ct.ThrowIfCancellationRequested();
+            if (!IncludeSheet(sheetName))
+                continue;
 
-            foreach (var sheetName in sheetNames)
+            var rows = MiniExcel.Query(
+                absPath,
+                sheetName: sheetName,
+                configuration: _miniExcelConfig
+            );
+
+            int rowIdx = 1;
+            foreach (IDictionary<string, object> row in rows)
             {
-                if (!IncludeSheet(sheetName))
-                    continue;
-
-                var rows = MiniExcel.Query(
-                    absPath,
-                    sheetName: sheetName,
-                    configuration: _miniExcelConfig
-                );
-
-                int rowIdx = 1;
-                foreach (IDictionary<string, object> row in rows)
+                ct.ThrowIfCancellationRequested();
+                if (rowIdx >= 4) // 跳过前3行标题
                 {
-                    if (rowIdx >= 4) // 跳过前3行标题
+                    int colIdx = 1;
+                    foreach (var cell in row)
                     {
-                        int colIdx = 1;
-                        foreach (var cell in row)
+                        if (colIdx >= 2) // 跳过第1列注释列
                         {
-                            if (colIdx >= 2) // 跳过第1列注释列
-                            {
-                                var val = cell.Value?.ToString();
-                                if (!string.IsNullOrEmpty(val))
-                                    bag.Add((relPath, sheetName, val, rowIdx, colIdx, md5));
-                            }
-                            colIdx++;
+                            var val = cell.Value?.ToString();
+                            if (!string.IsNullOrEmpty(val))
+                                bag.Add((relPath, sheetName, val, rowIdx, colIdx, md5));
                         }
+                        colIdx++;
                     }
-                    rowIdx++;
                 }
+                rowIdx++;
             }
-        }
-        catch
-        { /* 单文件失败不中断整体 */
         }
     }
 
@@ -314,6 +386,12 @@ internal class ExcelIndexBuilder
         return absPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
             ? absPath[root.Length..].Replace('\\', '/')
             : absPath;
+    }
+
+    private static (long Length, DateTime LastWriteUtc, string Md5) FileVersion(string path)
+    {
+        var info = new FileInfo(path);
+        return (info.Length, info.LastWriteTimeUtc, ComputeMd5(path));
     }
 
     private static string ComputeMd5(string path)

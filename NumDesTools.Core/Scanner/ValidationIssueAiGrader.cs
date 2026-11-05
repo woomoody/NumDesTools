@@ -28,6 +28,8 @@ public static class ValidationIssueAiGrader
         string? endpoint = null,
         CancellationToken ct = default)
     {
+        if (!AiFeatureAvailability.IsEnabled)
+            return [];
         var targets = issues.Where(i => i.Level != Severity.Error).ToList();
         if (targets.Count == 0)
             return [];

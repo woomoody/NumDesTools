@@ -43,6 +43,7 @@ public class LiteLlmClient : ILlmClient
         CancellationToken ct = default
     )
     {
+        AiFeatureAvailability.ThrowIfDisabled();
         if (string.IsNullOrEmpty(apiKey))
             throw new ArgumentException("API 密钥不能为空。");
 
@@ -91,6 +92,7 @@ public class LiteLlmClient : ILlmClient
         CancellationToken ct = default
     )
     {
+        AiFeatureAvailability.ThrowIfDisabled();
         var body = BuildRequestBody(model, messages);
         using var request = new HttpRequestMessage(HttpMethod.Post, apiUrl);
         request.Content = new StringContent(
@@ -129,6 +131,7 @@ public class LiteLlmClient : ILlmClient
 
     public async Task<List<string>> FetchModelsAsync(string apiKey, string apiUrl)
     {
+        AiFeatureAvailability.ThrowIfDisabled();
         try
         {
             var modelsUrl = apiUrl.Replace("/chat/completions", "/models");

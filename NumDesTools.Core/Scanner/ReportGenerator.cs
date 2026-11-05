@@ -333,6 +333,9 @@ internal static class ReportGenerator
 
     internal static async Task GenerateSummaryAsync(string xlsxPath, string apiKey, string baseUrl, string? typeSafeApiKey = null, string? typeSafeEndpoint = null)
     {
+        // AI 摘要是附加功能；停用不影响原始报告，也不读取工作簿或调用外部服务。
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return;
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             Console.WriteLine("[INFO] GenerateSummaryAsync: apiKey 为空，跳过摘要生成。");

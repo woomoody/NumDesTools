@@ -41,6 +41,7 @@ public static class ConflictApplier
 
         try
         {
+            var targetVersion = FileVersionSnapshot.Capture(workingPath);
             WriteBlob(repo, conflict.Ancestor, basePath);
             WriteBlob(repo, conflict.Theirs, sourcePath);
             WriteBlob(repo, conflict.Ours, targetPath);
@@ -48,7 +49,10 @@ public static class ConflictApplier
             if (!ExcelConflictDiffer.IsSemanticNoOp(basePath, sourcePath, targetPath))
                 return false;
 
-            WriteBlob(repo, conflict.Ours, workingPath);
+            var write = XlsxEditor.AtomicFileWriter.Write(workingPath,
+                temp => File.Copy(targetPath, temp), targetVersion);
+            if (!write.Succeeded)
+                return false;
             repo.Index.Add(normalizedPath);
             repo.Index.Write();
             AppendMergeMsg(repoRoot, Path.GetFileName(relativePath));
@@ -66,17 +70,25 @@ public static class ConflictApplier
 
     public static void Apply(FileDiff diff, string outPath, bool gitAdd = true)
     {
+        if (diff.HasUnsafeKeyConflicts)
+            throw new InvalidOperationException("存在重复主键，必须先修复源表并重新比对；已阻止写回和 git add。\n"
+                + string.Join("\n", diff.StructuralConflicts.Take(10)));
         // 未决 sheet 属于配置冲突；任何入口均不得写回或 git add。
         if (diff.HasUnresolved)
             throw new InvalidOperationException(
                 "仍有未确认的行或 sheet 决策，已阻止写回和 git add。"
             );
 
-        // 以 OURS 文件为基础复制到目标路径（若路径不同）
-        if (!outPath.Equals(diff.OursPath, StringComparison.OrdinalIgnoreCase))
-            File.Copy(diff.OursPath, outPath, overwrite: true);
+        if (!diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.OursPath))
+            || !diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.TheirsPath)))
+            throw new InvalidOperationException("缺少比对时的来源版本，请重新比对。");
+        var targetVersion = diff.TargetVersion?.IsFor(outPath) == true
+            ? diff.TargetVersion : FileVersionSnapshot.ExpectAbsent(outPath);
+        foreach (var version in diff.SourceVersions) version.EnsureUnchanged("来源");
+        targetVersion.EnsureUnchanged("目标");
 
-        using var pkg = new ExcelPackage(new FileInfo(outPath));
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        using var pkg = new ExcelPackage(new FileInfo(diff.OursPath));
 
         foreach (var sheetDiff in diff.Sheets)
         {
@@ -154,8 +166,20 @@ public static class ConflictApplier
             }
         }
 
-        pkg.Save();
-        Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(outPath);
+        // Normalization can collapse incoming keys (for example " 1 " becomes 1).
+        // Check the whole result before publishing, not just rows changed in ours.
+        foreach (var sheet in pkg.Workbook.Worksheets)
+            if (sheet.Dimension != null)
+                BuildKeyRowMap(sheet, FindKeyColIndex(sheet));
+
+        var write = XlsxEditor.AtomicFileWriter.Write(outPath, temp =>
+        {
+            pkg.SaveAs(new FileInfo(temp));
+            Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
+            foreach (var version in diff.SourceVersions) version.EnsureUnchanged("来源");
+        }, targetVersion);
+        if (!write.Succeeded)
+            throw new InvalidOperationException("安全写回失败，目标文件未替换，未执行 git add。", write.Error);
 
         if (gitAdd)
             GitAdd(outPath);

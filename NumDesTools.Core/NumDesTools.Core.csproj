@@ -21,4 +21,8 @@
     <InternalsVisibleTo Include="NumDesTools.Core.Tests" />
   </ItemGroup>
 
+  <!-- Share the existing writer instead of maintaining two atomic-write implementations. -->
+  <ItemGroup>
+    <Compile Include="..\NumDesTools.XlsxEditor\AtomicFileWriter.cs" Link="IO\AtomicFileWriter.cs" />
+  </ItemGroup>
 </Project>

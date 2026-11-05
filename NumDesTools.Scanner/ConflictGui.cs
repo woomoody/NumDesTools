@@ -51,7 +51,8 @@ internal static class ConflictGui
             FileDiff diff;
             try
             {
-                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: true);
+                diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, basePath, requireManual: true,
+                    targetPath: outPath);
             }
             catch (Exception ex)
             {

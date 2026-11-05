@@ -21,9 +21,12 @@ public static class ExcelConflictDiffer
     /// </summary>
     public static bool IsSemanticNoOp(string basePath, string sourcePath, string targetPath)
     {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
         var baseAtoms = ReadSemanticAtoms(basePath);
         var sourceAtoms = ReadSemanticAtoms(sourcePath);
         var targetAtoms = ReadSemanticAtoms(targetPath);
+        if (baseAtoms == null || sourceAtoms == null || targetAtoms == null)
+            return false;
 
         foreach (var key in baseAtoms.Keys.Union(sourceAtoms.Keys).Distinct(StringComparer.Ordinal))
         {
@@ -48,9 +51,15 @@ public static class ExcelConflictDiffer
         string? basePath = null,
         bool requireManual = false,
         string? logicalFileName = null,
-        Func<string, string, string, string, bool>? theirsHistoryProbe = null
+        Func<string, string, string, string, bool>? theirsHistoryProbe = null,
+        string? targetPath = null
     )
     {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var targetVersion = FileVersionSnapshot.Capture(targetPath ?? oursPath);
+        var sourceVersions = new List<FileVersionSnapshot> { FileVersionSnapshot.Capture(oursPath), FileVersionSnapshot.Capture(theirsPath) };
+        var baseVersion = basePath == null ? null : FileVersionSnapshot.Capture(basePath);
+        if (baseVersion != null) sourceVersions.Add(baseVersion);
         var safeOurs = EnsureXmlNamespace(oursPath);
         var safeTheirs = EnsureXmlNamespace(theirsPath);
         var safeBase = basePath != null ? EnsureXmlNamespace(basePath) : null;
@@ -156,23 +165,22 @@ public static class ExcelConflictDiffer
         SheetBundle theirsBundle = new() { Sheets = new() };
         SheetBundle baseBundle = new() { Sheets = new() };
 
-        // 两边同名新增且内容相同的 sheet 不进 sheetChanges、仍在 sheetNames 里，但 base 没有它：
-        // 不去读（读不存在的 sheet 会抛），下方回落为 null 走两方比对。
-        // theirs 缺选定 sheet 仍然抛出——那是文件结构异常，需要暴露给用户。
-        var baseSheets = sheetNames.Where(baseAllSheets.Contains).ToList();
+        // Whole-workbook publication requires checking structure even in sheets not shown in
+        // the row diff (including copied/removed sheets). Only read base sheets that exist.
+        // A selected sheet missing from theirs still raises the original read error.
         if (safeBase != null)
         {
             Parallel.Invoke(
-                () => oursBundle = ReadAllSheets(safeOurs, sheetNames, readMeta: true),
-                () => theirsBundle = ReadAllSheets(safeTheirs, sheetNames, readMeta: true),
-                () => baseBundle = ReadAllSheets(safeBase, baseSheets, readMeta: false)
+                () => oursBundle = ReadAllSheets(safeOurs, oursAllSheets, readMeta: true),
+                () => theirsBundle = ReadAllSheets(safeTheirs, theirsAllSheets.Union(sheetNames).ToList(), readMeta: true),
+                () => baseBundle = ReadAllSheets(safeBase, baseAllSheets, readMeta: false)
             );
         }
         else
         {
             Parallel.Invoke(
-                () => oursBundle = ReadAllSheets(safeOurs, sheetNames, readMeta: true),
-                () => theirsBundle = ReadAllSheets(safeTheirs, sheetNames, readMeta: true)
+                () => oursBundle = ReadAllSheets(safeOurs, oursAllSheets, readMeta: true),
+                () => theirsBundle = ReadAllSheets(safeTheirs, theirsAllSheets.Union(sheetNames).ToList(), readMeta: true)
             );
         }
 
@@ -197,7 +205,17 @@ public static class ExcelConflictDiffer
         if (safeBase != null && safeBase != basePath)
             TryDelete(safeBase);
 
-        return new FileDiff(oursPath, theirsPath, sheetDiffs) { SheetChanges = sheetChanges };
+        foreach (var version in sourceVersions) version.EnsureUnchanged("来源");
+        targetVersion.EnsureUnchanged("目标");
+        return new FileDiff(oursPath, theirsPath, sheetDiffs)
+        {
+            SourceVersions = sourceVersions.ToArray(),
+            TargetVersion = targetVersion,
+            SheetChanges = sheetChanges,
+            StructuralConflicts = FindDuplicateKeys(oursBundle, "ours")
+                .Concat(FindDuplicateKeys(theirsBundle, "theirs"))
+                .Concat(FindDuplicateKeys(baseBundle, "base")).ToArray(),
+        };
     }
 
     /// <summary>按 workbook.xml 里 &lt;sheet&gt; 的顺序返回全部 sheet 名，与 EPPlus Workbook.Worksheets 一致。</summary>
@@ -279,6 +297,7 @@ public static class ExcelConflictDiffer
 
     private struct SheetData
     {
+        public int PhysicalKeyIndex;
         public List<string> Columns;
         public List<string[]> Rows; // 每行按 Columns 顺序存字符串，避免字典开销
         public Dictionary<string, string> TypeRow;
@@ -366,6 +385,7 @@ public static class ExcelConflictDiffer
 
             bundle.Sheets[sheetName] = new SheetData
             {
+                PhysicalKeyIndex = colEntries.FindIndex(c => c.letter == "B"),
                 Columns = columns,
                 Rows = rows,
                 TypeRow = typeRow,
@@ -482,11 +502,29 @@ public static class ExcelConflictDiffer
         return rows;
     }
 
-    private static Dictionary<string, string> ReadSemanticAtoms(string path)
+    public static IReadOnlyList<string> GetStructuralConflicts(string path)
+    {
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        return FindDuplicateKeys(ReadAllSheets(path, ReadSheetNames(path), readMeta: false), Path.GetFileName(path)).ToArray();
+    }
+
+    private static IEnumerable<string> FindDuplicateKeys(SheetBundle bundle, string side)
+    {
+        foreach (var (name, sheet) in bundle.Sheets)
+        {
+            BuildKeyIndex(sheet.Rows, sheet.PhysicalKeyIndex, out var duplicates);
+            foreach (var key in duplicates)
+                yield return $"{side} / {name}: 重复 key「{key}」";
+        }
+    }
+
+    private static Dictionary<string, string>? ReadSemanticAtoms(string path)
     {
         using var package = new ExcelPackage(new FileInfo(path));
         var sheetNames = package.Workbook.Worksheets.Select(sheet => sheet.Name).ToList();
         var bundle = ReadAllSheets(path, sheetNames, readMeta: true);
+        if (FindDuplicateKeys(bundle, Path.GetFileName(path)).Any())
+            return null;
         var atoms = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var sheetName in sheetNames)
@@ -581,18 +619,20 @@ public static class ExcelConflictDiffer
 
         // base 数据（三方对比用）
         Dictionary<string, int>? baseDict = null;
+        List<string> baseDuplicates = [];
         int[] baseColIdxMap = [];
         if (baseData is { Rows: { Count: > 0 } } bd)
         {
             var baseCols = bd.Columns ?? [];
             var baseKeyIdx = baseCols.IndexOf(keyCol);
-            baseDict = BuildKeyIndex(bd.Rows, baseKeyIdx, out _);
+            baseDict = BuildKeyIndex(bd.Rows, baseKeyIdx, out baseDuplicates);
             baseColIdxMap = BuildColIndexMap(allCols, baseCols);
         }
 
         var rows = new List<RowConflict>(oursDict.Count + theirsDict.Count / 4);
         var duplicateKeys = oursDuplicates
             .Concat(theirsDuplicates)
+            .Concat(baseDuplicates)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(x => x)
             .ToList();

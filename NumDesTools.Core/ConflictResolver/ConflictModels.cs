@@ -411,9 +411,13 @@ public sealed class SheetChange : INotifyPropertyChanged
 
 public record FileDiff(string OursPath, string TheirsPath, List<SheetDiff> Sheets)
 {
+    public IReadOnlyList<FileVersionSnapshot> SourceVersions { get; init; } = [];
+    public FileVersionSnapshot? TargetVersion { get; init; }
     public List<SheetChange> SheetChanges { get; init; } = [];
-    public bool HasChanges => TotalConflictRows > 0 || SheetChanges.Count > 0;
-    public bool HasUnresolved => Sheets.Any(s => s.Rows.Any(r => r.DiffType != RowDiffType.Same && !r.IsResolved))
+    public IReadOnlyList<string> StructuralConflicts { get; init; } = [];
+    public bool HasUnsafeKeyConflicts => StructuralConflicts.Count > 0 || Sheets.Any(s => s.HasUnsafeKeyConflicts);
+    public bool HasChanges => HasUnsafeKeyConflicts || TotalConflictRows > 0 || SheetChanges.Count > 0;
+    public bool HasUnresolved => HasUnsafeKeyConflicts || Sheets.Any(s => s.Rows.Any(r => r.DiffType != RowDiffType.Same && !r.IsResolved))
         || SheetChanges.Any(s => !s.IsResolved);
     public int TotalConflictRows =>
         Sheets.Sum(s => s.Rows.Count(r => r.DiffType != RowDiffType.Same));

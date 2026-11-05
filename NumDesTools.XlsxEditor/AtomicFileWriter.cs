@@ -1,4 +1,5 @@
 using System.IO;
+using NumDesTools.ConflictResolver;
 
 namespace NumDesTools.XlsxEditor;
 
@@ -30,18 +31,24 @@ public static class AtomicFileWriter
     /// 写入委托：接收 tmp 文件路径，负责把完整内容写到该路径。
     /// 抛异常即视为写入失败，原文件不受影响。
     /// </param>
-    public static AtomicWriteResult Write(string finalPath, Action<string> writeToTemp)
+    public static AtomicWriteResult Write(string finalPath, Action<string> writeToTemp,
+        FileVersionSnapshot? expectedVersion = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(finalPath);
         ArgumentNullException.ThrowIfNull(writeToTemp);
 
-        var tempPath = finalPath + ".tmp";
+        // Preview callers pass their earlier snapshot; never recapture their target at save time.
+        var tempPath = finalPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
         // 清掉可能残留的上次失败的 tmp，避免委托误以为是已有内容
         TryDelete(tempPath);
 
         try
         {
+            expectedVersion ??= FileVersionSnapshot.Capture(finalPath);
+            if (!expectedVersion.IsFor(finalPath))
+                throw new InvalidOperationException("目标版本与写入路径不一致。");
+            expectedVersion.EnsureUnchanged("目标");
             writeToTemp(tempPath);
         }
         catch (Exception ex)
@@ -57,7 +64,8 @@ public static class AtomicFileWriter
 
         try
         {
-            if (File.Exists(finalPath))
+            expectedVersion!.EnsureUnchanged("目标");
+            if (expectedVersion.Exists)
             {
                 // 原文件存在：原子替换，不生成 .bak（git 管备份）
                 File.Replace(tempPath, finalPath, destinationBackupFileName: null);

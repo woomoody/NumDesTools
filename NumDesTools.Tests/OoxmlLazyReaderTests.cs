@@ -125,25 +125,8 @@ public sealed class OoxmlLazyReaderTests
         return Assert.IsAssignableFrom<T>(memberValue);
     }
 
-    private static Type LoadReaderType()
-    {
-        var assemblyPath = Path.GetFullPath(
-            Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "NumDesTools.XlsxEditor",
-                "bin",
-                "Debug",
-                "net9.0-windows",
-                "NumDesTools.XlsxEditor.dll"
-            )
-        );
-        var assembly = Assembly.LoadFrom(assemblyPath);
-        return assembly.GetType("NumDesTools.XlsxEditor.OoxmlLazyReader", throwOnError: true)!;
-    }
+    private static Type LoadReaderType() =>
+        TestPaths.XlsxEditorType("NumDesTools.XlsxEditor.OoxmlLazyReader");
 
     private static int GetColumnNumber(string columnName)
     {

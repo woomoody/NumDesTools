@@ -290,8 +290,8 @@ public static partial class CommitCheckRunner
             if (textScore >= 0.6)
                 continue; // 文字高度相似 → 认可
 
-            // 6) 模糊带 → AI 仲裁
-            if (useAi)
+            // 6) 模糊带 → AI 仲裁；暂停期间保留纯规则判定，不发送模型请求。
+            if (useAi && AiFeatureAvailability.IsEnabled)
             {
                 var verdict = AiJudge(intent, change, rowFam, aiCache, aiApiKey, aiEndpoint);
                 if (verdict.Level == "ok")

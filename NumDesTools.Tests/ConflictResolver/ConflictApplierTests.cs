@@ -84,7 +84,9 @@ public class ConflictApplierTests : IDisposable
             TypeRow = new() { ["id"] = "int", ["name"] = "string" },
             LabelRow = new() { ["id"] = "编号", ["name"] = "名称" },
         };
-        var diff = new FileDiff(oursPath, theirsPath, [sheetDiff]);
+        // Hand-crafted choices still need a real preview's source/target versions.
+        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, targetPath: outPath)
+            with { Sheets = [sheetDiff] };
 
         ConflictApplier.Apply(diff, outPath, gitAdd: false);
 
@@ -140,7 +142,9 @@ public class ConflictApplierTests : IDisposable
             TypeRow = new() { ["id"] = "int", ["name"] = "string" },
             LabelRow = new() { ["id"] = "编号", ["name"] = "名称" },
         };
-        var diff = new FileDiff(oursPath, theirsPath, [sheetDiff]);
+        // Hand-crafted choices still need a real preview's source/target versions.
+        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, targetPath: outPath)
+            with { Sheets = [sheetDiff] };
 
         ConflictApplier.Apply(diff, outPath, gitAdd: false);
 
@@ -193,7 +197,9 @@ public class ConflictApplierTests : IDisposable
             TypeRow = new() { ["id"] = "int", ["name"] = "string" },
             LabelRow = new() { ["id"] = "编号", ["name"] = "名称" },
         };
-        var diff = new FileDiff(oursPath, theirsPath, [sheetDiff]);
+        // Hand-crafted choices still need a real preview's source/target versions.
+        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, targetPath: outPath)
+            with { Sheets = [sheetDiff] };
 
         ConflictApplier.Apply(diff, outPath, gitAdd: false);
 
@@ -241,7 +247,9 @@ public class ConflictApplierTests : IDisposable
             TypeRow = new() { ["id"] = "int", ["name"] = "string" },
             LabelRow = new() { ["id"] = "编号", ["name"] = "名称" },
         };
-        var diff = new FileDiff(oursPath, theirsPath, [sheetDiff]);
+        // Hand-crafted choices still need a real preview's source/target versions.
+        var diff = ExcelConflictDiffer.Diff(oursPath, theirsPath, targetPath: outPath)
+            with { Sheets = [sheetDiff] };
 
         ConflictApplier.Apply(diff, outPath, gitAdd: false);
 

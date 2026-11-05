@@ -1,4 +1,5 @@
 using OfficeOpenXml;
+using NumDesTools.ConflictResolver;
 
 namespace NumDesTools.Sync;
 
@@ -191,17 +192,25 @@ internal static class XlsxCrossSync
         string fromPath,
         string toPath,
         bool reverse,
-        SyncScope scope
+        SyncScope scope,
+        Func<string, bool>? confirmSync = null,
+        Action<string>? notify = null
     )
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
 
+        confirmSync ??= text => MessageBox.Show(text, "跨表同步 - 预览确认", MessageBoxButtons.OKCancel) == DialogResult.OK;
+        notify ??= text => MessageBox.Show(text, "跨表同步");
+
+        // Capture before opening either package, not after the confirmation dialog.
+        var sourceVersion = FileVersionSnapshot.Capture(fromPath);
+        var targetVersion = FileVersionSnapshot.Capture(toPath);
         using var fromPkg = new ExcelPackage(new FileInfo(fromPath));
         using var toPkg = new ExcelPackage(new FileInfo(toPath));
 
         if (reverse)
         {
-            ExecuteColumnSync(fromPkg, toPkg, toPath, scope);
+            ExecuteColumnSync(fromPkg, toPkg, toPath, scope, confirmSync, notify, sourceVersion, targetVersion);
             return;
         }
 
@@ -240,22 +249,18 @@ internal static class XlsxCrossSync
         }
 
         if (bOnlyBySheet.Count > 0)
-            MessageBox.Show(
+            notify(
                 "检测到 b 有 a 没有的合法列，本次 a→b 不会处理：\n"
                     + string.Join(
                         "\n",
                         bOnlyBySheet.Select(s => $"[{s.SheetName}] {string.Join("、", s.Cols)}")
                     )
-                    + "\n\n建议先打开 b 侧文件执行「b→a」把这些列同步过去，再继续 a→b。",
-                "跨表同步 - 发现 b 独有列"
+                    + "\n\n建议先打开 b 侧文件执行「b→a」把这些列同步过去，再继续 a→b。"
             );
 
         if (plans.Count == 0)
         {
-            MessageBox.Show(
-                "没有找到可同步的同名 Sheet（需要两侧都有 id 列且至少一列同名）。",
-                "跨表同步"
-            );
+            notify("没有找到可同步的同名 Sheet（需要两侧都有 id 列且至少一列同名）。");
             return;
         }
 
@@ -280,7 +285,7 @@ internal static class XlsxCrossSync
         var totalDeleted = previews.Sum(p => p.Deleted);
         if (totalUpdates == 0 && totalInserts == 0 && totalDeleted == 0)
         {
-            MessageBox.Show("没有需要同步的差异。", "跨表同步");
+            notify("没有需要同步的差异。");
             return;
         }
 
@@ -293,15 +298,13 @@ internal static class XlsxCrossSync
         // 增量同步：源侧新 key 插入、已存在的 key 更新；不按 key 集合清理对侧独有行。
         // 唯一删除方式：源行第1列文本严格等于"删除"，且对侧存在同 key 时，删掉对侧那一整行。
         var scopeNote = scope.SheetName is null ? "" : "\n（当前选中了整行/整列，仅同步选中范围）";
-        var confirm = MessageBox.Show(
+        var confirm = confirmSync(
             $"正向 a→b{scopeNote}\n{detail}\n\n"
                 + "新增行只会写入 id 列 + 同步列，其余列留空需自行补全。\n"
                 + "源第1列标注「删除」的行，若对侧存在同 key 会被整行删除。\n"
-                + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？",
-            "跨表同步 - 预览确认",
-            MessageBoxButtons.OKCancel
+                + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？"
         );
-        if (confirm != DialogResult.OK)
+        if (!confirm)
             return;
 
         foreach (var (fromSheet, toSheet, cols) in plans)
@@ -316,13 +319,8 @@ internal static class XlsxCrossSync
                 scope.RowEnd
             );
 
-        if (!SaveWithFriendlyError(toPkg, toPath))
-            return;
-
-        MessageBox.Show(
-            $"同步完成：更新 {totalUpdates} / 新增 {totalInserts} / 删除 {totalDeleted}",
-            "跨表同步"
-        );
+        SavePreviewedSync(toPkg, toPath, sourceVersion, targetVersion, notify);
+        notify($"同步完成：更新 {totalUpdates} / 新增 {totalInserts} / 删除 {totalDeleted}");
     }
 
     // b→a：只把 b 有而 a 没有的列（字段）搬到 a，数据只回填 a 中已存在的 id 行，不新增行、不管 a 独有列。
@@ -330,7 +328,11 @@ internal static class XlsxCrossSync
         ExcelPackage fromPkg,
         ExcelPackage toPkg,
         string toPath,
-        SyncScope scope
+        SyncScope scope,
+        Func<string, bool> confirmSync,
+        Action<string> notify,
+        FileVersionSnapshot sourceVersion,
+        FileVersionSnapshot targetVersion
     )
     {
         var plans =
@@ -373,7 +375,7 @@ internal static class XlsxCrossSync
 
         if (plans.Count == 0)
         {
-            MessageBox.Show("没有发现 b 独有的新列（a 已具备 b 的全部字段）。", "跨表同步 - b→a");
+            notify("没有发现 b 独有的新列（a 已具备 b 的全部字段）。");
             return;
         }
 
@@ -407,26 +409,19 @@ internal static class XlsxCrossSync
             )
         );
         var scopeNote = scope.SheetName is null ? "" : "\n（当前选中了整列，仅同步选中范围）";
-        var confirm = MessageBox.Show(
+        var confirm = confirmSync(
             $"反向 b→a 列结构同步{scopeNote}\n{detail}\n\n"
                 + "只新增列头（字段名/类型/标签），数据只回填 a 中已存在的 id 行，不新增行，a 独有列不受影响。\n"
-                + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？",
-            "跨表同步 - 预览确认",
-            MessageBoxButtons.OKCancel
+                + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？"
         );
-        if (confirm != DialogResult.OK)
+        if (!confirm)
             return;
 
         foreach (var (fromSheet, toSheet, fromColIdx, names) in plans)
             ApplyColumnSync(fromSheet, toSheet, fromColIdx, names);
 
-        if (!SaveWithFriendlyError(toPkg, toPath))
-            return;
-
-        MessageBox.Show(
-            $"列同步完成：新增 {previews.Sum(p => p.Names.Count)} 列，共 {previews.Sum(p => p.Matched)} 行被回填",
-            "跨表同步"
-        );
+        SavePreviewedSync(toPkg, toPath, sourceVersion, targetVersion, notify);
+        notify($"列同步完成：新增 {previews.Sum(p => p.Names.Count)} 列，共 {previews.Sum(p => p.Matched)} 行被回填");
     }
 
     // 统计 target 中有多少行的 id 在 source 里也存在（即会被回填的行数，仅预览用，不修改任何数据）。
@@ -437,25 +432,9 @@ internal static class XlsxCrossSync
         int targetKeyCol
     )
     {
-        var sourceKeys = new HashSet<string>(StringComparer.Ordinal);
-        if (source.Dimension is not null)
-            for (int r = DataStartRow; r <= source.Dimension.End.Row; r++)
-            {
-                var k = source.Cells[r, sourceKeyCol].Text?.Trim();
-                if (!string.IsNullOrEmpty(k))
-                    sourceKeys.Add(k);
-            }
-
-        if (target.Dimension is null)
-            return 0;
-        var count = 0;
-        for (int r = DataStartRow; r <= target.Dimension.End.Row; r++)
-        {
-            var k = target.Cells[r, targetKeyCol].Text?.Trim();
-            if (!string.IsNullOrEmpty(k) && sourceKeys.Contains(k))
-                count++;
-        }
-        return count;
+        var sourceKeys = ReadUniqueKeyRows(source, sourceKeyCol, "来源");
+        var targetKeys = ReadUniqueKeyRows(target, targetKeyCol, "目标");
+        return targetKeys.Keys.Count(sourceKeys.ContainsKey);
     }
 
     // 在 target 末尾追加 source 独有列（行1-4：分组/字段名/类型/标签），并对 target 中已存在的 id 行回填数据。
@@ -469,14 +448,8 @@ internal static class XlsxCrossSync
         var sourceKeyCol = PubMetToExcel.FindSourceCol(source, HeaderRow, KeyColumnName);
         var targetKeyCol = PubMetToExcel.FindSourceCol(target, HeaderRow, KeyColumnName);
 
-        var sourceKeyRow = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (source.Dimension is not null)
-            for (int r = DataStartRow; r <= source.Dimension.End.Row; r++)
-            {
-                var k = source.Cells[r, sourceKeyCol].Text?.Trim();
-                if (!string.IsNullOrEmpty(k))
-                    sourceKeyRow[k] = r;
-            }
+        var sourceKeyRow = ReadUniqueKeyRows(source, sourceKeyCol, "来源");
+        ReadUniqueKeyRows(target, targetKeyCol, "目标");
 
         var appendAt = target.Dimension?.End.Column ?? 1;
         var targetCols = new List<int>();
@@ -500,6 +473,24 @@ internal static class XlsxCrossSync
         }
     }
 
+    private static void SavePreviewedSync(ExcelPackage pkg, string path,
+        FileVersionSnapshot sourceVersion, FileVersionSnapshot targetVersion, Action<string> notify)
+    {
+        sourceVersion.EnsureUnchanged("来源");
+        targetVersion.EnsureUnchanged("目标");
+        var removed = LargeTableSave.StripConditionalFormats(pkg, onlySheets: null);
+        var result = XlsxEditor.AtomicFileWriter.Write(path, temp =>
+        {
+            pkg.SaveAs(new FileInfo(temp));
+            Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
+            sourceVersion.EnsureUnchanged("来源");
+        }, targetVersion);
+        if (!result.Succeeded)
+            throw new InvalidOperationException("同步保存失败，目标文件未替换，请重新预览。", result.Error);
+        if (LargeTableSave.Notice(new Dictionary<string, int> { [Path.GetFileName(path)] = removed }) is { } notice)
+            notify(notice);
+    }
+
     // EPPlus 遇到 DeleteFile 失败时不是直接抛 IOException，是包成 InvalidOperationException（内部异常才是 IOException）。
     internal static bool SaveWithFriendlyError(
         ExcelPackage pkg,
@@ -520,6 +511,19 @@ internal static class XlsxCrossSync
             );
             return false;
         }
+    }
+
+    private static Dictionary<string, int> ReadUniqueKeyRows(ExcelWorksheet sheet, int keyCol, string role)
+    {
+        var keys = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var row = DataStartRow; row <= (sheet.Dimension?.End.Row ?? 0); row++)
+        {
+            var key = sheet.Cells[row, keyCol].Text?.Trim();
+            if (string.IsNullOrEmpty(key)) continue;
+            if (!keys.TryAdd(key, row))
+                throw new InvalidOperationException($"{role} Sheet「{sheet.Name}」重复 key「{key}」（行 {keys[key]}、{row}），请修复后重新预览。");
+        }
+        return keys;
     }
 
     // 增量同步：源侧新 key 插入，已存在的 key 更新。不按 key 集合清理对侧独有行（对侧可能有不来自源的合法行）。
@@ -556,16 +560,8 @@ internal static class XlsxCrossSync
             targetColIdx[col] = tc;
         }
 
-        var targetKeyRow = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (target.Dimension is not null)
-        {
-            for (int r = DataStartRow; r <= target.Dimension.End.Row; r++)
-            {
-                var k = target.Cells[r, targetKeyCol].Text?.Trim();
-                if (!string.IsNullOrEmpty(k))
-                    targetKeyRow[k] = r;
-            }
-        }
+        ReadUniqueKeyRows(source, sourceKeyCol, "来源");
+        var targetKeyRow = ReadUniqueKeyRows(target, targetKeyCol, "目标");
 
         var targetEmpty = targetKeyRow.Count == 0;
         var updateOps = new List<(int TargetRow, int SourceRow)>();

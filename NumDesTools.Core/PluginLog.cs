@@ -11,11 +11,15 @@ namespace NumDesTools;
 /// </summary>
 internal static class PluginLog
 {
-    private static readonly string LogPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-        "workspace",
-        "plugin.log"
-    );
+    // Resolve once per process; tests install the override in their module initializer.
+    private static readonly string LogPath =
+        Environment.GetEnvironmentVariable("NUMDESTOOLS_LOG_PATH") is { Length: > 0 } path
+            ? Path.GetFullPath(path)
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "workspace",
+                "plugin.log"
+            );
 
     private const long MaxBytes = 2 * 1024 * 1024; // 2 MB
 

@@ -15,7 +15,8 @@ public partial class ExcelUdf
         Category = "UDF-ChatGPT专属函数",
         IsVolatile = true,
         IsMacroType = true,
-        Description = "使用ChatGPT辅助翻译-反应还是比较慢",
+        Description = "AI 翻译已暂停：LiteLLM 服务当前不可用",
+        IsHidden = true,
         Name = "ChatTransfer"
     )]
     public static object ChatTransfer(
@@ -41,6 +42,9 @@ public partial class ExcelUdf
             string ignoreValue
     )
     {
+        // 保留旧公式名称，避免已有工作簿变成 #NAME?；停用时不初始化 Excel 异步宿主。
+        if (!AI.AiFeatureAvailability.IsEnabled)
+            return AI.AiFeatureAvailability.DisabledMessage;
         return ExcelAsyncUtil.Run(
             "ChatTransfer",
             new object[] { sourceLan, lanType, addContent, ignoreValue },

@@ -42,5 +42,7 @@ public static class TypeSafeConfig
 
     /// <summary>已配置判定引擎（显式 key 或复用 LLM key）才启用，否则全部走旧逻辑。</summary>
     public static bool Enabled =>
-        !string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(Endpoint);
+        AiFeatureAvailability.IsEnabled
+        && !string.IsNullOrWhiteSpace(ApiKey)
+        && !string.IsNullOrWhiteSpace(Endpoint);
 }

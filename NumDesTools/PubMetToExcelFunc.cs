@@ -2112,106 +2112,37 @@ public static class PubMetToExcelFunc
         int specificColumnIndex = 2
     )
     {
-        // ── 索引快速路径：精确匹配 + 非特定列模式 + 索引就绪 ──────────────
-        var excelsRoot = ExcelIndex.ExcelIndexManager.Instance.ExcelsRoot;
-        var idx = ExcelIndex.ExcelIndexManager.Instance.Index;
-
-        // 内存索引重建中但磁盘有旧索引时，* 搜索用磁盘缓存，避免回落全文件扫描
-        if (
-            idx == null
-            && excelsRoot != null
-            && ExcelIndex.ExcelIndexManager.Instance.IsCurrentProject(rootPath)
-            && findValue.Contains('*')
-        )
+        // Read matches and completeness from one snapshot; failed reads are not a slow-scan trigger.
+        var manager = ExcelIndex.ExcelIndexManager.Instance;
+        if (manager.IsCurrentProject(rootPath))
         {
-            var jsonPath = ExcelIndex.ExcelSearchIndex.GetIndexPath(excelsRoot);
-            var diskIdx = ExcelIndex.ExcelSearchIndex.LoadFromDisk(jsonPath);
-            if (diskIdx != null)
-            {
-                PluginLog.Write(
-                    $"[ExcelIndex] * search using disk cache (memory index rebuilding)"
-                );
-                idx = diskIdx;
-            }
+            var hasWildcard = findValue.Contains('*');
+            var keyword = hasWildcard ? findValue.Replace("*", "") : findValue;
+            if (hasWildcard && keyword.Length < 2)
+                return [];
+
+            var mode = !hasWildcard
+                ? ExcelIndex.IndexSearchMode.Exact
+                : !findValue.StartsWith("*") && findValue.EndsWith("*")
+                    ? ExcelIndex.IndexSearchMode.Prefix
+                    : ExcelIndex.IndexSearchMode.Contains;
+            var query = manager.SearchWithStatus(
+                keyword, searchSpecificColumn ? specificColumnIndex : 0, mode);
+            if (query.Status == ExcelIndex.IndexQueryStatus.Incomplete)
+                throw new ExcelIndex.IncompleteIndexException(query.FailedFiles, query.Matches);
+            if (query.Status == ExcelIndex.IndexQueryStatus.Complete)
+                return query.Matches;
         }
 
-        if (
-            idx != null
-            && excelsRoot != null
-            && ExcelIndex.ExcelIndexManager.Instance.IsCurrentProject(rootPath)
-        )
-        {
-            if (!findValue.Contains('*'))
-            {
-                var colFilter = searchSpecificColumn ? specificColumnIndex : 0;
-                var indexResult = ExcelIndex.ExcelIndexManager.Instance.TrySearch(
-                    findValue,
-                    colFilter
-                );
-                if (indexResult != null)
-                {
-                    PluginLog.Write(
-                        $"[ExcelIndex] search hit: \"{findValue}\" col={colFilter} → {indexResult.Count} results"
-                    );
-                    return indexResult;
-                }
-            }
-            else
-            {
-                // * 模式：区分前缀匹配（abc*）和包含匹配（*abc* 或 *abc）
-                var keyword = findValue.Replace("*", "");
-                if (keyword.Length < 2)
-                {
-                    PluginLog.Write($"[ExcelIndex] contains keyword too short, skip");
-                    return new List<(string, string, int, int)>();
-                }
-
-                var colFilter = searchSpecificColumn ? specificColumnIndex : 0;
-                var isPrefix = !findValue.StartsWith("*") && findValue.EndsWith("*");
-
-                List<(string, string, int, int)>? fuzzyResult;
-                if (isPrefix)
-                {
-                    // 前缀匹配（abc*）：二分搜索，O(log N + k)
-                    fuzzyResult = ExcelIndex.ExcelIndexManager.Instance.TrySearchPrefix(
-                        keyword,
-                        colFilter
-                    );
-                }
-                else
-                {
-                    // 包含匹配（*abc* 或 *abc）：遍历 Contains，cap 500
-                    fuzzyResult = ExcelIndex.ExcelIndexManager.Instance.TrySearchContains(
-                        keyword,
-                        colFilter
-                    );
-                }
-
-                if (fuzzyResult != null)
-                {
-                    PluginLog.Write(
-                        $"[ExcelIndex] fuzzy hit: \"{keyword}\" prefix={isPrefix} → {fuzzyResult.Count} results"
-                    );
-                    return fuzzyResult;
-                }
-            }
-        }
-        else
-        {
-            PluginLog.Write($"[ExcelIndex] index not ready");
-            var msg =
-                "搜索索引未准备好（正在后台构建或缓存文件不存在）。\n\n"
-                + "• 点击「是」→ 使用慢速全文件遍历（可能需要几十秒）\n"
-                + "• 点击「否」→ 等待索引构建完成后重试（通常 30 秒内就绪）";
-            var choice = System.Windows.MessageBox.Show(
-                msg,
-                "搜索索引未就绪",
-                System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning
-            );
-            if (choice != System.Windows.MessageBoxResult.Yes)
-                return new List<(string, string, int, int)>();
-        }
+        PluginLog.Write("[ExcelIndex] index not ready");
+        var msg = "搜索索引未准备好（正在后台构建或缓存文件不存在）。\n\n"
+            + "• 点击「是」→ 使用慢速全文件遍历（可能需要几十秒）\n"
+            + "• 点击「否」→ 等待索引构建完成后重试";
+        var choice = System.Windows.MessageBox.Show(
+            msg, "搜索索引未就绪", System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning);
+        if (choice != System.Windows.MessageBoxResult.Yes)
+            return [];
 
         var filesCollection = new SelfExcelFileCollector(rootPath);
         var files = filesCollection.GetAllExcelFilesPath();
@@ -2466,6 +2397,11 @@ public static class PubMetToExcelFunc
         bool isMulti
     )
     {
+        var indexManager = ExcelIndex.ExcelIndexManager.Instance;
+        if (files.Length > 0 && indexManager.IsCurrentProject(files[0])
+            && indexManager.Index is { IsComplete: false } failedIndex)
+            throw new ExcelIndex.IncompleteIndexException(failedIndex.FailedFiles);
+
         // 索引快速路径：所有 ID 均为精确匹配 + 索引就绪 → 无需打开文件
         var hasPrefix = findValues.Any(v => v.Contains('*'));
         if (!hasPrefix && files.Length > 0)
@@ -2636,6 +2572,9 @@ public static class PubMetToExcelFunc
         string excelsRoot
     )
     {
+        if (!index.IsComplete)
+            throw new ExcelIndex.IncompleteIndexException(index.FailedFiles);
+
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var root = excelsRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -2680,19 +2619,19 @@ public static class PubMetToExcelFunc
         // 索引快速路径
         var excelsRoot = ExcelIndex.ExcelIndexManager.Instance.ExcelsRoot;
         var idx = ExcelIndex.ExcelIndexManager.Instance.Index;
-        if (excelsRoot != null && idx != null)
+        if (excelsRoot != null && idx != null
+            && ExcelIndex.ExcelIndexManager.Instance.IsCurrentProject(rootPath))
         {
             bool isContains = findValue.Contains('*');
             var searchVal = findValue.Replace("*", "");
             PluginLog.Write(
                 $"[ExcelIndex] SheetName index hit: \"{searchVal}\" contains={isContains}"
             );
-            return ExcelIndex.ExcelIndexManager.SearchSheetNameFromIndex(
-                searchVal,
-                isContains,
-                idx,
-                excelsRoot
-            );
+            var matches = ExcelIndex.ExcelIndexManager.SearchSheetNameFromIndex(
+                searchVal, isContains, idx, excelsRoot);
+            if (!idx.IsComplete)
+                throw new ExcelIndex.IncompleteIndexException(idx.FailedFiles, matches);
+            return matches;
         }
 
         var filesCollection = new SelfExcelFileCollector(rootPath);

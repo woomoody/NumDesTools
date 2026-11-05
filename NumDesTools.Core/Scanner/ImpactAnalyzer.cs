@@ -24,7 +24,9 @@ internal static class ImpactAnalyzer
             || h.Equals("handBook_id", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static int Run(string[] args)
+    public static int Run(string[] args) => Run(args, null);
+
+    internal static int Run(string[] args, string? indexPath)
     {
         int idx = Array.IndexOf(args, "--impact");
         if (idx < 0 || idx + 1 >= args.Length || args[idx + 1].StartsWith("--"))
@@ -41,7 +43,7 @@ internal static class ImpactAnalyzer
                 ? args[rootIdx + 1]
                 : @"C:\M1Work\Public\Excels";
 
-        var indexPath = ExcelSearchIndex.GetIndexPath(excelsRoot);
+        indexPath ??= ExcelSearchIndex.GetIndexPath(excelsRoot);
         var index = ExcelSearchIndex.LoadFromDisk(indexPath);
         if (index == null)
         {
@@ -49,6 +51,13 @@ internal static class ImpactAnalyzer
                 $"[red]索引不存在:[/] {Markup.Escape(indexPath)}\n"
                     + "[yellow]先构建索引:[/] NumDesTools.Scanner.exe --build-index <excels-root-dir>"
             );
+            return 1;
+        }
+
+        if (!index.IsComplete)
+        {
+            AnsiConsole.MarkupLine(IndexBuilder.IncompleteIndexMessage(index));
+            AnsiConsole.MarkupLine("[red]已停止影响面分析，不能据此判断命中或无匹配。[/]");
             return 1;
         }
 

@@ -92,24 +92,42 @@ public class LteCoreUnitTests
     [Fact]
     public void MerTry_UsesMerWhenMerBAbsent()
     {
-        // merB = MerB("200","1","3","10") 结果不在 ids 里 → 取 Mer → "201"
-        // "201" 在 ids 里 → 走 merIndex != -1 → 要读 baseData["材质"]
-        // 传入 baseData 含 "材质" key 以避免 KeyNotFoundException
-        var dy = new Dictionary<string, string> { ["dep"] = "200" };
-        var ids = new List<string> { "201" };
-        // MerTry 在 merIndex != -1 时会读 baseData["材质"][merIndex]
-        // 为避免乱码 key 问题，直接给一个空 ids 让 merIndex = -1，验证 else 分支返回 "11010001"
-        var emptyIds = new List<string>();
-        var baseData = new Dictionary<string, List<string>>();
-        var result = LteCore.MerTry(dy, "dep", "1", "3", "10", emptyIds, baseData);
-        Assert.Equal("11010001", result);
+        // 超过尾数阈值：MerB=214，Mer=204。只存在 204，且“类型”包含“链”。
+        var dy = new Dictionary<string, string> { ["dep"] = "203" };
+        var ids = new List<string> { "204" };
+        var baseData = new Dictionary<string, List<string>> { ["类型"] = ["合成链"] };
+
+        Assert.Equal("214", LteCore.MerB(dy, "dep", "", "1", "3", "10"));
+        Assert.Equal("204", LteCore.MerTry(dy, "dep", "1", "3", "10", ids, baseData));
+    }
+
+    [Fact]
+    public void MerTry_PrefersMerBWhenBothCandidatesAreChains()
+    {
+        var dy = new Dictionary<string, string> { ["dep"] = "203" };
+        var ids = new List<string> { "204", "214" };
+        var baseData = new Dictionary<string, List<string>> { ["类型"] = ["链", "链"] };
+
+        Assert.Equal("214", LteCore.MerTry(dy, "dep", "1", "3", "10", ids, baseData));
+    }
+
+    [Theory]
+    [InlineData(false, "链")]
+    [InlineData(true, "地标")]
+    public void MerTry_MissingOrNonChainCandidate_ReturnsFallback(bool candidateExists, string type)
+    {
+        var dy = new Dictionary<string, string> { ["dep"] = "203" };
+        var ids = candidateExists ? new List<string> { "204" } : [];
+        var baseData = new Dictionary<string, List<string>> { ["类型"] = [type] };
+
+        Assert.Equal("11010001", LteCore.MerTry(dy, "dep", "1", "3", "10", ids, baseData));
     }
 
     [Fact]
     public void GetDic_ReturnsJoinedListWhenContains()
     {
         // val="100", Substring(0, 3-2)+"00" = "1"+"00" = "100" → key matches → return "100,101"
-        // Use ASCII key to avoid source-file encoding mismatch with GBK literals in LteCore
+        // 字典名可自定义，不依赖源文件编码；业务字段测试使用真实中文契约。
         var strDic = new Dictionary<string, Dictionary<string, List<string>>>();
         strDic["d"] = new Dictionary<string, List<string>> { ["100"] = new List<string> { "100", "101" } };
         var dy = new Dictionary<string, string> { ["itemKey"] = "100" };
@@ -117,16 +135,22 @@ public class LteCoreUnitTests
         Assert.Equal("100,101", res);
     }
 
-    [Fact]
-    public void CollectRow_ReturnsIdListWhenRequested()
+    [Theory]
+    [InlineData("1", "[100,101,102]")]
+    [InlineData("2", "[[[1,10,1],[2,20,2]],[[3,30,3]],[[4,40,4],[5,50,5]]]")]
+    [InlineData("3", "103")]
+    public void CollectRow_DefaultChineseFields_ReturnsExactRequestedMode(string mode, string expected)
     {
-        var baseData = new Dictionary<string, List<string>>();
-        baseData["id"] = new List<string> { "100", "101", "102" };
-        baseData["����ID��"] = new List<string> { "1#2", "1#2", "1#2" };
-        baseData["消耗量组"] = new List<string> { "1#1", "1#1", "1#1" };
+        var baseData = new Dictionary<string, List<string>>
+        {
+            ["id"] = ["100", "101", "102"],
+            ["消耗ID组"] = ["1#2", "3", "4#5"],
+            ["消耗量组"] = ["10#20", "30", "40#50"],
+        };
         var dy = new Dictionary<string, string> { ["dep"] = "100" };
-        var res = LteCore.CollectRow(dy, "dep", "1", "����ID��", "消耗量组", "2", "1", baseData, "id");
-        Assert.StartsWith("[", res);
+        // 空字段参数必须命中生产默认值“消耗ID组”/“消耗量组”，不能自传同一个乱码键蒙混。
+        var res = LteCore.CollectRow(dy, "dep", "1", "", "", "3", mode, baseData, "id");
+        Assert.Equal(expected, res);
     }
 
     [Fact]

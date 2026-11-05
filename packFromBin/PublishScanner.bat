@@ -10,6 +10,9 @@ mkdir "%OUT%"
 
 echo [Scanner] 打单文件独立包（win-x64）...
 dotnet publish "%PROJ%" -c Release -r win-x64 ^
+  /p:EnablePackaging=true ^
+  /p:RunExcelDnaPack=false ^
+  /p:RunPostBuildEvent=Never ^
   /p:PublishSingleFile=true ^
   /p:SelfContained=true ^
   /p:IncludeNativeLibrariesForSelfExtract=true ^

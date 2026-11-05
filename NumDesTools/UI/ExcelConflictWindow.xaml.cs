@@ -1816,6 +1816,13 @@ public partial class ExcelConflictWindow : FluentWindow
 
     private void Apply_Click(object sender, RoutedEventArgs e)
     {
+        if (_diff.HasUnsafeKeyConflicts)
+        {
+            MessageBox.Show("存在重复主键，不能通过选边解决。请先修复源表后重新比对。\n"
+                + string.Join("\n", _diff.StructuralConflicts.Take(10)), "禁止写回",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         // 检查未处理的冲突行
         var unresolved = _diff
             .Sheets.SelectMany(s => s.Rows)

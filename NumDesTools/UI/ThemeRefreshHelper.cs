@@ -14,22 +14,93 @@ namespace NumDesTools.UI;
 /// </summary>
 internal static class ThemeRefreshHelper
 {
-    /// <summary>订阅主题切换事件，Dispatcher 安全地刷新整棵控件树。</summary>
-    internal static void Subscribe(System.Windows.Controls.UserControl control)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        System.Windows.Controls.UserControl,
+        SubscriptionState
+    > Subscriptions = new();
+
+    // The table owns callback state only while the control is alive. The static event and
+    // queued dispatcher work hold a weak token, never the control (even for bound callbacks).
+    internal static System.IDisposable Subscribe(System.Windows.Controls.UserControl control) =>
+        Subscribe(control, static target => ReapplyDynamicResources(target));
+
+    internal static System.IDisposable Subscribe<T>(T control, System.Action<T> refresh)
+        where T : System.Windows.Controls.UserControl
     {
-        PluginLog.Verbose($"[ThemeRefresh] {control.GetType().Name} subscribed");
-        ThemeService.ModeChanged += () =>
+        control.Dispatcher.VerifyAccess();
+        return Subscriptions
+            .GetValue(control, target => new SubscriptionState(target, value => refresh((T)value)))
+            .Token;
+    }
+
+    /// <summary>Only call on actual destruction, not Unloaded/hidden/reparented.</summary>
+    internal static void Release(System.Windows.Controls.UserControl control)
+    {
+        if (Subscriptions.TryGetValue(control, out var state))
+            state.Token.Dispose();
+    }
+
+    private sealed class SubscriptionState
+    {
+        internal readonly System.Windows.Controls.UserControl Control;
+        internal readonly System.Action<System.Windows.Controls.UserControl> Refresh;
+        internal readonly SubscriptionToken Token;
+
+        internal SubscriptionState(
+            System.Windows.Controls.UserControl control,
+            System.Action<System.Windows.Controls.UserControl> refresh
+        )
         {
-            void Refresh()
+            Control = control;
+            Refresh = refresh;
+            Token = new SubscriptionToken(this);
+        }
+    }
+
+    private sealed class SubscriptionToken : System.IDisposable
+    {
+        private readonly System.WeakReference<SubscriptionState> _state;
+        private volatile bool _disposed;
+
+        internal SubscriptionToken(SubscriptionState state)
+        {
+            _state = new(state);
+            ThemeService.ModeChanged += OnModeChanged;
+        }
+
+        private void OnModeChanged()
+        {
+            if (_disposed)
+                return;
+            if (!_state.TryGetTarget(out var state))
             {
-                ReapplyDynamicResources(control);
-                PluginLog.Verbose($"[ThemeRefresh] {control.GetType().Name} done");
+                Dispose();
+                return;
             }
-            if (control.Dispatcher.CheckAccess())
+            var dispatcher = state.Control.Dispatcher;
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+            if (dispatcher.CheckAccess())
                 Refresh();
             else
-                control.Dispatcher.Invoke(Refresh);
-        };
+                dispatcher.InvokeAsync(Refresh);
+        }
+
+        private void Refresh()
+        {
+            if (!_disposed && _state.TryGetTarget(out var state))
+                state.Refresh(state.Control);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            ThemeService.ModeChanged -= OnModeChanged;
+            if (_state.TryGetTarget(out var state))
+                Subscriptions.Remove(state.Control);
+        }
     }
 
     /// <summary>
@@ -60,7 +131,9 @@ internal static class ThemeRefreshHelper
                 pending.Add((entry.Property, key));
         }
         if (pending.Count > 0)
-            PluginLog.Verbose($"[ThemeRefresh] {fe.GetType().Name}: {pending.Count} dynamic resources to refresh");
+            PluginLog.Verbose(
+                $"[ThemeRefresh] {fe.GetType().Name}: {pending.Count} dynamic resources to refresh"
+            );
         foreach (var (dp, key) in pending)
             fe.SetResourceReference(dp, key);
     }
@@ -73,7 +146,14 @@ internal static class ThemeRefreshHelper
         var type = value.GetType();
         // WPF 内部类型：DynamicResourceExpression / ResourceReferenceExpression / DynamicResourceExtension
         var name = type.FullName;
-        if (name is not ("System.Windows.DynamicResourceExpression" or "System.Windows.ResourceReferenceExpression" or "System.Windows.DynamicResourceExtension"))
+        if (
+            name
+            is not (
+                "System.Windows.DynamicResourceExpression"
+                or "System.Windows.ResourceReferenceExpression"
+                or "System.Windows.DynamicResourceExtension"
+            )
+        )
             return null;
         // 在不同 WPF 版本中，ResourceKey 属性或字段名可能不同
         var prop = type.GetProperty(
@@ -83,10 +163,7 @@ internal static class ThemeRefreshHelper
         if (prop is not null)
             return prop.GetValue(value) as string;
         // fallback: 查找 _resourceKey 字段
-        var field = type.GetField(
-            "_resourceKey",
-            BindingFlags.Instance | BindingFlags.NonPublic
-        );
+        var field = type.GetField("_resourceKey", BindingFlags.Instance | BindingFlags.NonPublic);
         return field?.GetValue(value) as string;
     }
 
