@@ -32,6 +32,9 @@ internal class ExcelIndexBuilder
         ConcurrentBag<(string relPath, string sheet, string val, int row, int col, string md5)>
     >? ScanOverride;
 
+    /// <summary>测试观察点：只计数真实 MD5 读取，不能替换摘要或跳过文件 IO。</summary>
+    internal Action<string>? HashingFile;
+
     public ExcelIndexBuilder(string excelsRoot, OpenXmlConfiguration? miniExcelConfig = null)
     {
         _excelsRoot = excelsRoot;
@@ -83,12 +86,16 @@ internal class ExcelIndexBuilder
         var total = files.Length;
         var done = 0;
 
-        // 定时重试跳过健康文件，正常构建仍验证整个项目的变化。
+        // 定时重试跳过健康文件，正常构建仍验证整个项目的完整 MD5。
+        // 发现变化时保留该完整版本作为扫描前版本，避免同一文件连续 hash 两次。
+        var beforeScan = new Dictionary<string, (long Length, DateTime LastWriteUtc, string Md5)>(
+            StringComparer.OrdinalIgnoreCase
+        );
         var toRebuild = files
             .Where(f =>
                 retryOnly
                     ? existing!.FailedFiles.ContainsKey(ToRelative(f))
-                    : NeedsRebuild(f, existing)
+                    : NeedsRebuild(f, existing, beforeScan, ct)
             )
             .ToArray();
 
@@ -123,7 +130,9 @@ internal class ExcelIndexBuilder
                 var fileHits = new ConcurrentBag<(string, string, string, int, int, string)>();
                 try
                 {
-                    var before = FileVersion(file);
+                    var before = beforeScan.TryGetValue(file, out var discovered)
+                        ? discovered
+                        : FileVersion(file);
                     if (ScanOverride != null)
                         ScanOverride(file, fileHits);
                     else
@@ -150,12 +159,18 @@ internal class ExcelIndexBuilder
             }
         );
 
-        // 一次迁移未改变及失败文件，避免每个失败都遍历整份大索引。
+        // 发布后命中列表只读；只复制字典，未受影响的列表结构共享。
+        // 成功重扫的文件整体替换，失败文件仍保留上次完整结果。
         if (existing != null)
-            MergeUnchanged(
+            IndexSnapshotReuse.CopyUnchanged(
                 existing,
-                files.Where(f => !successfulFiles.ContainsKey(ToRelative(f))),
-                newIndex
+                newIndex,
+                files.Select(ToRelative).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                files
+                    .Where(f => !successfulFiles.ContainsKey(ToRelative(f)))
+                    .Select(ToRelative)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase),
+                ct
             );
         foreach (var (file, failure) in failedFiles)
             newIndex.FailedFiles[ToRelative(file)] = failure;
@@ -167,14 +182,20 @@ internal class ExcelIndexBuilder
             ct.ThrowIfCancellationRequested();
             foreach (var (_, sheet, val, row, col, _) in scanned.Hits)
             {
-                AddHit(newIndex, relPath, sheet, val, row, col);
+                AddHit(newIndex, relPath, sheet, val, row, col, existing);
                 var pair = (newIndex.FileIds[relPath], newIndex.SheetIds[sheet]);
                 if (knownPairs.Add(pair))
                     newIndex.AllSheets.Add(pair);
             }
             newIndex.FileMd5[relPath] = scanned.Md5;
+            // 边提交边释放扫描缓冲，排序/序列化阶段不再保留另一整份命中 tuple。
+            scanned.Hits.Clear();
+            successfulFiles.TryRemove(relPath, out _);
         }
 
+        ct.ThrowIfCancellationRequested();
+        if (existing != null)
+            newIndex.ReuseSortedKeys(existing);
         ct.ThrowIfCancellationRequested();
         return newIndex;
     }
@@ -186,8 +207,14 @@ internal class ExcelIndexBuilder
 
     // ── 私有方法 ─────────────────────────────────────────────────────────────
 
-    private bool NeedsRebuild(string absPath, ExcelSearchIndex? existing)
+    private bool NeedsRebuild(
+        string absPath,
+        ExcelSearchIndex? existing,
+        Dictionary<string, (long Length, DateTime LastWriteUtc, string Md5)> beforeScan,
+        CancellationToken ct
+    )
     {
+        ct.ThrowIfCancellationRequested();
         if (existing == null)
             return true;
         var rel = ToRelative(absPath);
@@ -198,7 +225,11 @@ internal class ExcelIndexBuilder
             return true;
         try
         {
-            return ComputeMd5(absPath) != oldMd5;
+            var version = FileVersion(absPath);
+            if (version.Md5 == oldMd5)
+                return false;
+            beforeScan[absPath] = version;
+            return true;
         }
         catch
         {
@@ -296,67 +327,14 @@ internal class ExcelIndexBuilder
         }
     }
 
-    private void MergeUnchanged(
-        ExcelSearchIndex existing,
-        IEnumerable<string> unchangedAbs,
-        ExcelSearchIndex target
-    )
-    {
-        var unchangedRels = unchangedAbs
-            .Select(ToRelative)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        // 预先把 rel→fileId 转成 int set，内循环只做 int 比较，无 GC
-        var unchangedFileIds = unchangedRels
-            .Select(rel => existing.FileIds.TryGetValue(rel, out var id) ? id : -1)
-            .Where(id => id >= 0)
-            .ToHashSet();
-
-        // 把 existing 中属于未变化文件的命中迁移到 target
-        foreach (var (val, hits) in existing.Exact)
-        {
-            foreach (var hit in hits)
-            {
-                if (!unchangedFileIds.Contains(hit.FileId))
-                    continue;
-
-                var rel = hit.FileId < existing.Files.Count ? existing.Files[hit.FileId] : "";
-                var sheet = hit.SheetId < existing.Sheets.Count ? existing.Sheets[hit.SheetId] : "";
-                AddHit(target, rel, sheet, val, hit.Row, hit.Col);
-            }
-        }
-
-        // 迁移 MD5 快照
-        foreach (var rel in unchangedRels)
-            if (existing.FileMd5.TryGetValue(rel, out var md5))
-                target.FileMd5[rel] = md5;
-
-        // 迁移 AllSheets（搜索 Sheet 名依赖此字段，缺失导致未变化文件的 Sheet 搜不到）
-        var knownPairs = new HashSet<(int, int)>(target.AllSheets);
-        foreach (var (fid, sid) in existing.AllSheets)
-        {
-            if (fid >= existing.Files.Count || sid >= existing.Sheets.Count)
-                continue;
-            var rel = existing.Files[fid];
-            var sheet = existing.Sheets[sid];
-            if (!unchangedRels.Contains(rel))
-                continue;
-            if (!target.FileIds.TryGetValue(rel, out var newFid))
-                continue;
-            if (!target.SheetIds.TryGetValue(sheet, out var newSid))
-                continue;
-            if (knownPairs.Add((newFid, newSid)))
-                target.AllSheets.Add((newFid, newSid));
-        }
-    }
-
     private static void AddHit(
         ExcelSearchIndex idx,
         string relPath,
         string sheet,
         string val,
         int row,
-        int col
+        int col,
+        ExcelSearchIndex? previous = null
     )
     {
         if (!idx.FileIds.TryGetValue(relPath, out var fid))
@@ -377,6 +355,16 @@ internal class ExcelIndexBuilder
             list = new List<CellHit>(2);
             idx.Exact[val] = list;
         }
+        else if (
+            previous != null
+            && previous.Exact.TryGetValue(val, out var shared)
+            && ReferenceEquals(shared, list)
+        )
+        {
+            // 新文件也可能写入未变化文件的 key；绝不能向共享的旧快照追加。
+            list = new List<CellHit>(list);
+            idx.Exact[val] = list;
+        }
         list.Add(hit);
     }
 
@@ -388,14 +376,15 @@ internal class ExcelIndexBuilder
             : absPath;
     }
 
-    private static (long Length, DateTime LastWriteUtc, string Md5) FileVersion(string path)
+    private (long Length, DateTime LastWriteUtc, string Md5) FileVersion(string path)
     {
         var info = new FileInfo(path);
         return (info.Length, info.LastWriteTimeUtc, ComputeMd5(path));
     }
 
-    private static string ComputeMd5(string path)
+    private string ComputeMd5(string path)
     {
+        HashingFile?.Invoke(path);
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var md5 = System.Security.Cryptography.MD5.Create();
         return BitConverter.ToString(md5.ComputeHash(fs)).Replace("-", "");

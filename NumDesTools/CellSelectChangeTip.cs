@@ -14,7 +14,7 @@ namespace NumDesTools;
 /// - Excel 失焦时自动隐藏
 /// - 滚动检测：定时器轮询 ScrollRow/ScrollColumn，偏移时隐藏
 /// </summary>
-public sealed class CellSelectChangeTip : Form
+public sealed partial class CellSelectChangeTip : Form
 {
     private string? _text;
     private static readonly Font _tipFont = new Font("微软雅黑", 11);
@@ -169,6 +169,7 @@ public sealed class CellSelectChangeTip : Form
 
     public static void DisposeInstance()
     {
+        RetireTipRequests();
         if (_instance is { IsDisposed: false })
         {
             _instance._scrollTimer.Dispose();
@@ -185,48 +186,69 @@ public sealed class CellSelectChangeTip : Form
 
     public static void Enable(Application app)
     {
-        _app = app;
-        app.SheetSelectionChange += OnSelectionChange;
-        app.WindowDeactivate += OnWindowDeactivate;
-        app.WorkbookDeactivate += OnWorkbookDeactivate;
+        if (_active && ReferenceEquals(_app, app))
+            return;
+        RetireTipRequests();
+        _active = false;
+        if (AttachTipSubscriptions(app))
+            _active = true;
     }
 
     public static void Disable()
     {
-        if (_app == null)
-            return;
-        _app.SheetSelectionChange -= OnSelectionChange;
-        _app.WindowDeactivate -= OnWindowDeactivate;
-        _app.WorkbookDeactivate -= OnWorkbookDeactivate;
-        _app = null;
-        Instance.ClearBubble();
+        _active = false;
+        RetireTipRequests();
+        try
+        {
+            HideExistingBubble();
+        }
+        finally
+        {
+            DetachTipSubscriptions();
+        }
     }
 
-    private static void OnWindowDeactivate(object wb, object wn) => Instance.ClearBubble();
+    private static void OnWindowDeactivate(object wb, object wn) => OnTipDeactivate();
 
-    private static void OnWorkbookDeactivate(object wb) => Instance.ClearBubble();
+    private static void OnWorkbookDeactivate(object wb) => OnTipDeactivate();
 
     public static void OnSelectionChange(object sh, Range target)
     {
-        if (AppServices.App.CutCopyMode != 0)
+        var app = _app;
+        var generation = _generation;
+        if (app is null || !IsCurrentTipRequest(app, generation) || app.CutCopyMode != 0)
             return;
-        ExcelAsyncUtil.QueueAsMacro(() => TryShow(target));
+        if (IsCurrentTipRequest(app, generation))
+            QueueTipShow(target, app, generation);
     }
 
-    private static void TryShow(Range target)
+    private static void TryShow(Range target, Application app, long generation)
     {
         try
         {
-            if (target.Rows.Count >= 100 || target.Columns.Count >= 10)
+            var rows = target.Rows.Count;
+            if (!IsCurrentTipRequest(app, generation))
+                return;
+            if (rows >= 100)
             {
-                Instance.ClearBubble();
+                HideExistingBubble();
+                return;
+            }
+            var columns = target.Columns.Count;
+            if (!IsCurrentTipRequest(app, generation))
+                return;
+            if (columns >= 10)
+            {
+                HideExistingBubble();
                 return;
             }
 
             object rawVal = target.Value;
+            if (!IsCurrentTipRequest(app, generation))
+                return;
             if (rawVal == null)
             {
-                Instance.ClearBubble();
+                HideExistingBubble();
                 return;
             }
 
@@ -249,9 +271,11 @@ public sealed class CellSelectChangeTip : Form
             else
                 text = rawVal.ToString() ?? "";
 
+            if (!IsCurrentTipRequest(app, generation))
+                return;
             if (string.IsNullOrEmpty(text))
             {
-                Instance.ClearBubble();
+                HideExistingBubble();
                 return;
             }
 
@@ -260,7 +284,8 @@ public sealed class CellSelectChangeTip : Form
         catch (Exception ex)
         {
             PluginLog.Verbose($"[CellTip] {ex.GetType().Name}: {ex.Message}");
-            Instance.ClearBubble();
+            if (IsCurrentTipRequest(app, generation))
+                HideExistingBubble();
         }
     }
 

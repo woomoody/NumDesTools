@@ -44,6 +44,42 @@ public static class ColumnStoreExcelLoader
         return ReadSheet(reader);
     }
 
+    /// <summary>
+    /// 完整读取所有非 #、非空工作表。一个 Sylvan reader 顺序 NextResult，sharedStrings 仅解析一次。
+    /// 保持旧入口对不可读取（例如非 # 隐藏）工作表的 not-found 错误，不发布部分结果。
+    /// </summary>
+    public static IReadOnlyList<(string Name, ColumnStore Store)> LoadAll(string xlsxPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(xlsxPath);
+        var names = OoxmlLazyReader
+            .ReadSheetNames(xlsxPath)
+            .Where(n => !n.StartsWith('#'))
+            .ToArray();
+        if (names.Length == 0)
+            return [];
+        var remaining = new HashSet<string>(names, StringComparer.Ordinal);
+        var stores = new Dictionary<string, ColumnStore>(StringComparer.Ordinal);
+        using var reader = ExcelDataReader.Create(
+            xlsxPath,
+            new ExcelDataReaderOptions { Schema = ExcelSchema.NoHeaders }
+        );
+        do
+        {
+            var name = reader.WorksheetName;
+            if (name is null || !remaining.Remove(name))
+                continue;
+            var store = ReadSheet(reader);
+            if (store.RowCount != 0 && store.ColumnCount != 0)
+                stores.Add(name, store);
+        } while (reader.NextResult());
+        if (remaining.Count != 0)
+            throw new ArgumentException(
+                $"Worksheet '{names.First(remaining.Contains)}' not found in {xlsxPath}",
+                "sheetName"
+            );
+        return names.Where(stores.ContainsKey).Select(n => (n, stores[n])).ToList();
+    }
+
     private static ColumnStore ReadSheet(ExcelDataReader reader)
     {
         var initialColumns = Math.Max(reader.FieldCount, 1);

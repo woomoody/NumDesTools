@@ -204,8 +204,11 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
     private void ReleaseComObjects()
     {
-        // App 生命周期由 ExcelDNA 管理，不应手动 ReleaseComObject，否则其他持有方引用变悬垂
-        App = null;
+        // End only this instance's borrowed reference; a late finalizer/dispose must
+        // not clear a replacement instance's application. Never release the shared RCW.
+        if (ReferenceEquals(App, _lifetimeApplication))
+            App = null;
+        _lifetimeApplication = null;
     }
 
     #endregion 释放COM
@@ -237,12 +240,8 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             GlobalValue.SaveValue("CellHistoryTipText", CellHistoryTipText);
         }
 
-        if (FocusLabelText == "聚光灯：开启")
-            CrosslightController.Enable(App);
-
-        // 谁的锅：根据保存的配置恢复状态（首次默认关闭，GlobalVariable 默认值已设）
-        if (CellHistoryTipText == "谁的锅：开启")
-            CellGitHistoryController.Enable(App);
+        // AutoOpen owns feature restoration after host setup and authorization.
+        // Ribbon load alone must not start COM listeners or an overlay STA.
     }
 
     public override string GetCustomUI(string ribbonId)
@@ -456,6 +455,8 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
     public void OnButtonClick(IRibbonControl control)
     {
+        if (_unloading)
+            return;
         if (!_authorized)
         {
             MessageBox.Show(
@@ -618,7 +619,15 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         // user"），FindGitRoot/GitDiff 等因此静默失败。官方就有这个开关，关掉即可。
         LibGit2Sharp.GlobalSettings.SetOwnerValidation(false);
 
+        App ??= (Application)ExcelDnaUtil.Application;
+        _lifetimeApplication = App;
+        _unloading = false;
         AppServices.Init(App, GlobalValue, Config);
+        NumDesCTP.Initialize();
+        InvalidatePaneCallbacks();
+        if (!CrosslightController.ResetForLoad())
+            throw new InvalidOperationException("Previous spotlight owner still requires shutdown cleanup.");
+        BeginOwnedIndexLifetime();
 
         var xllBuildTime = File.GetLastWriteTime(ExcelDnaUtil.XllPath)
             .ToString("yyyy-MM-dd HH:mm:ss");
@@ -638,15 +647,8 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         IntelliSenseServer.Install();
 
         //新的右键管理器
-        _menuManager = new ExcelRightClickMenuManager(App);
-        App.SheetBeforeRightClick += OnSheetRightClick;
-        // 选中单元格变化时先按上下文预建右键菜单，BeforeRightClick 触发时菜单通常已经是最新的，
-        // 避免 BeforeRightClick 事件本身"这次改的下次才显示"的时序缺陷（见 ExcelRightClickMenuManager）
-        App.SheetSelectionChange += OnMenuSelectionChange;
-
-        //注册Excel事件
-        App.WorkbookActivate += ExcelApp_WorkbookActivate;
-        App.WorkbookBeforeClose += ExcelApp_WorkbookBeforeClose;
+        InitializeOwnedMenus(App);
+        AttachMainHostEvents(App);
 
         //注册动态参数函数
         ExcelIntegration.RegisterUnhandledExceptionHandler(ex => "!!! ERROR: " + ex);
@@ -662,59 +664,34 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         //注册动态命令函数
         ExcelRegistration.GetExcelCommands().RegisterCommands();
 
-        //添加快捷键触发,可以自定义快捷键，例如： Ctrl+Alt+L
-        App.OnKey("^%l", "ShowDnaLog");
+
 
         // 休息提醒：仅 git user.name 严格为 cent 的环境启用；阈值来自 NumDesGlobalKey.json。
         _breakReminderController = new BreakReminderController(Config);
         _breakReminderController.Start();
-        App.OnKey("^%+b", "BreakReminderControl");
+        AttachMainHostShortcuts(App);
 
         // 授权验证：放在所有注册完成之后，验证失败只锁按钮不杀进程
         _authorized = CheckRes();
+        if (_authorized)
+        {
+            RestoreInteractionControllers(App);
+            RestoreOptionalInteractionControllers(App);
+        }
     }
 
-    void IExcelAddIn.AutoClose()
-    {
-        TemplateRequests.CancelAll();
-        _breakReminderController?.Dispose();
-        _breakReminderController = null;
-
-        try
-        {
-            ExcelIndex.ExcelIndexManager.Instance.Stop();
-        }
-        catch (Exception ex)
-        {
-            PluginLog.Write($"[lifecycle] stop Excel index failed: {ex.Message}");
-        }
-        NumDesCTP.DisposeAll();
-        IntelliSenseServer.Uninstall();
-
-        //新的右键管理器
-        _menuManager.PrintPerformanceReport();
-        _menuManager.Dispose();
-
-        App.WorkbookActivate -= ExcelApp_WorkbookActivate;
-        App.WorkbookBeforeClose -= ExcelApp_WorkbookBeforeClose;
-        App.SheetBeforeRightClick -= OnSheetRightClick;
-        App.SheetSelectionChange -= OnMenuSelectionChange;
-
-        //解除快捷键触发，例如： Ctrl+Alt+L
-        App.OnKey("^%l");
-        App.OnKey("^%+b");
-
-        ReleaseComObjects();
-    }
+    void IExcelAddIn.AutoClose() => ShutdownOwnedServices();
 
     private void OnSheetRightClick(object sh, Range target, ref bool cancel)
     {
-        _menuManager.UD_RightClickButton(sh, target, ref cancel);
+        if (!_unloading)
+            DispatchWorkbookMenuRightClick(sh, target, ref cancel);
     }
 
     private void OnMenuSelectionChange(object sh, Range target)
     {
-        _menuManager.OnSelectionChange(sh, target);
+        if (!_unloading)
+            DispatchWorkbookMenuSelection(sh, target);
     }
     #endregion
 }

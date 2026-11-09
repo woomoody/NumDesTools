@@ -226,7 +226,8 @@ public partial class LteData
         HashSet<string> DataRepeatWritten,
         List<(string, int, int, string, string, string)> CheckResult,
         GlobalVariable CheckConfig,
-        SurgicalJournal Journal
+        SurgicalJournal Journal,
+        LteCollectRowContext CollectRowContext
     );
 
     // 记下对每个工作簿的全部写格操作，保存时能用手术式写回代替 EPPlus 全量保存。
@@ -269,6 +270,7 @@ public partial class LteData
     )
     {
         var strDictionary = new Dictionary<string, Dictionary<string, List<string>>>();
+        var collectRowContext = new LteCollectRowContext();
         var stage = Stopwatch.StartNew();
 
         var idList = baseData[id];
@@ -375,7 +377,8 @@ public partial class LteData
                     checkConfig,
                     probeWrites,
                     probeRows,
-                    packageCache
+                    packageCache,
+                    collectRowContext
                 )
             )
             {
@@ -398,7 +401,8 @@ public partial class LteData
                     checkConfig,
                     probeWrites,
                     probeRows,
-                    packageCache
+                    packageCache,
+                    collectRowContext
                 )
             )
             {
@@ -478,7 +482,8 @@ public partial class LteData
                     dataRepeatWritten,
                     checkResult,
                     checkConfig,
-                    journal
+                    journal,
+                    collectRowContext
                 );
 
                 var indexMs = phaseSw.ElapsedMilliseconds;
@@ -530,7 +535,8 @@ public partial class LteData
                                     strDictionary,
                                     baseData,
                                     id,
-                                    itemId
+                                    itemId,
+                                    collectRowContext
                                 )
                                 : itemId;
                         if (string.IsNullOrEmpty(lookupId))
@@ -635,7 +641,8 @@ public partial class LteData
                             strDictionary,
                             baseData,
                             id,
-                            itemId
+                            itemId,
+                            collectRowContext
                         );
 
                         if (j == 2 && cellRealValue == string.Empty)
@@ -1014,7 +1021,8 @@ public partial class LteData
         GlobalVariable checkConfig,
         Dictionary<string, Dictionary<string, List<CellWrite>>> probeWrites,
         Dictionary<(string File, string Sheet), ProbeState> probeRows,
-        Dictionary<string, ExcelPackage> packageCache
+        Dictionary<string, ExcelPackage> packageCache,
+        LteCollectRowContext collectRowContext
     )
     {
         var (path, sheetName, _) = PubMetToExcel.ResolveLteTarget(WkPath, modelSheetName);
@@ -1091,7 +1099,8 @@ public partial class LteData
                     strDictionary,
                     baseData,
                     id,
-                    itemId
+                    itemId,
+                    collectRowContext
                 );
                 if (j == 2 && (value == string.Empty || !written.Add(value)))
                     break;
@@ -1144,7 +1153,8 @@ public partial class LteData
         GlobalVariable checkConfig,
         Dictionary<string, Dictionary<string, List<CellWrite>>> probeWrites,
         Dictionary<(string File, string Sheet), ProbeState> probeRows,
-        Dictionary<string, ExcelPackage> packageCache
+        Dictionary<string, ExcelPackage> packageCache,
+        LteCollectRowContext collectRowContext
     )
     {
         var (path, sheetName, _) = PubMetToExcel.ResolveLteTarget(WkPath, modelSheetName);
@@ -1222,7 +1232,8 @@ public partial class LteData
                         strDictionary,
                         baseData,
                         id,
-                        itemId
+                        itemId,
+                        collectRowContext
                     )
                     : itemId;
             if (string.IsNullOrEmpty(lookupId))
@@ -1284,7 +1295,8 @@ public partial class LteData
                     strDictionary,
                     baseData,
                     id,
-                    itemId
+                    itemId,
+                    collectRowContext
                 );
                 if (j == 2 && (value == string.Empty || !repeat.Add(value)))
                     break;
@@ -1332,7 +1344,8 @@ public partial class LteData
                     strDictionary,
                     baseData,
                     id,
-                    itemId
+                    itemId,
+                    collectRowContext
                 );
                 if (j == 2 && (value == string.Empty || !repeat.Add(value)))
                     break;
@@ -1516,7 +1529,8 @@ public partial class LteData
                 ctx.StrDictionary,
                 ctx.BaseData,
                 ctx.Id,
-                itemId
+                itemId,
+                ctx.CollectRowContext
             );
 
             if (j == 2 && cellRealValue == string.Empty)
@@ -1563,7 +1577,8 @@ public partial class LteData
         Dictionary<string, Dictionary<string, List<string>>> strDictionary,
         Dictionary<string, List<string>> baseData,
         string id,
-        string itemId
+        string itemId,
+        LteCollectRowContext? collectRowContext = null
     )
     {
         // delegate to LteCore for pure logic
@@ -1574,7 +1589,8 @@ public partial class LteData
             strDictionary,
             baseData,
             id,
-            itemId
+            itemId,
+            collectRowContext
         );
     }
 

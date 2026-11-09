@@ -643,119 +643,50 @@ public static class PubMetToExcelFunc
 #pragma warning disable CA1305
         var maxRankValue = Convert.ToInt32(maxRankCell[0, 0]);
 #pragma warning restore CA1305
-        var permutations = PubMetToExcel.UniqueRandomMethod(maxRoll, maxRoll * 100000, 6);
-        var targetProcess = new Dictionary<int, List<int>>();
-        var bpProcess = new Dictionary<int, List<int>>();
-        var targetGift = new Dictionary<int, List<int>>();
-        var modCountDiv = maxRoll;
-
-        for (var i = 0; i < permutations.Count; i++)
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        var rewards = new int[24];
+        for (var i = 0; i < rewards.Length; i++)
         {
-            var targetProcessTemp = new List<int>();
-            var bpProcessTemp = new List<int>();
-            var targetGiftTemp = new List<int>();
-            for (var j = 0; j < maxGridLoop * 24; j++)
-            {
-                var modCount = (j + 1) % modCountDiv;
-                if (modCount == 0)
-                    modCount = modCountDiv;
-                if (j == 0)
-                {
-                    targetProcessTemp.Add(permutations[i][0]);
-                    bpProcessTemp.Add(permutations[i][0]);
-                    var tempValue = targetRank[0, 0];
-                    if (tempValue is ExcelEmpty)
-                        tempValue = null;
-#pragma warning disable CA1305
-                    targetGiftTemp.Add(Convert.ToInt32(tempValue));
-#pragma warning restore CA1305
-                }
-                else
-                {
-                    var targetTemp = targetProcessTemp[j - 1] + permutations[i][modCount - 1];
-                    var processTemp = bpProcessTemp[j - 1] + permutations[i][modCount - 1];
-                    bpProcessTemp.Add(processTemp);
-                    targetTemp %= 24;
-                    if (targetTemp == 0)
-                        targetTemp = 24;
-                    targetProcessTemp.Add(targetTemp);
-                    var tempValue = targetRank[targetTemp - 1, 0];
-                    if (tempValue is ExcelEmpty)
-                        tempValue = null;
-#pragma warning disable CA1305
-                    var targetTemp2 = targetGiftTemp[j - 1] + Convert.ToInt32(tempValue);
-#pragma warning restore CA1305
-                    targetGiftTemp.Add(targetTemp2);
-                }
-            }
-
-            targetProcess[i] = targetProcessTemp;
-            bpProcess[i] = bpProcessTemp;
-            targetGift[i] = targetGiftTemp;
+            var value = targetRank[i, 0];
+            rewards[i] = Convert.ToInt32(value is ExcelEmpty ? null : value, culture);
         }
-
-        var filteredData = targetProcess;
+        var exact = new List<NumDesTools.Core.Simulation.RollPositionConstraint>();
         for (var i = 0; i < targetKey.GetLength(0); i++)
         {
-            var rollTimes = targetKey[i, 0];
-            var rollGrid = targetKey[i, 1];
-            if (!(rollTimes is ExcelEmpty))
-            {
-#pragma warning disable CA1305
-                var colIndex = Convert.ToInt32(rollTimes) - 1;
-#pragma warning restore CA1305
-#pragma warning disable CA1305
-                var colValue = Convert.ToInt32(rollGrid);
-#pragma warning restore CA1305
-                filteredData = filteredData
-                    .Where(entry => entry.Value[colIndex] == colValue)
-                    .ToDictionary(entry => entry.Key, entry => entry.Value);
-            }
+            if (targetKey[i, 0] is not ExcelEmpty)
+                exact.Add(new(
+                    Convert.ToInt32(targetKey[i, 0], culture),
+                    Convert.ToInt32(targetKey[i, 1], culture)));
         }
-
+        var visits = new List<NumDesTools.Core.Simulation.PositionVisitConstraint>();
         for (var i = 0; i < targetKeySoft.GetLength(0); i++)
         {
-            var softTimes = targetKeySoft[i, 1];
-            var softGrid = targetKeySoft[i, 0];
-            if (!(softGrid is ExcelEmpty))
-#pragma warning disable CA1305
-#pragma warning disable CA1305
-                filteredData = filteredData
-                    .Where(pair =>
-                        pair.Value.Take(maxRoll).Count(item => item == Convert.ToInt32(softGrid))
-                        == Convert.ToInt32(softTimes)
-                    )
-                    .ToDictionary(pair => pair.Key, pair => pair.Value);
-#pragma warning restore CA1305
-#pragma warning restore CA1305
+            if (targetKeySoft[i, 0] is not ExcelEmpty)
+                visits.Add(new(
+                    Convert.ToInt32(targetKeySoft[i, 0], culture),
+                    Convert.ToInt32(targetKeySoft[i, 1], culture)));
         }
-
-        var filteredDataGift = new Dictionary<int, int>();
-        var filteredDataMethod = new List<List<object>>();
-        var filteredDataBpProcess = new List<List<object>>();
-        foreach (var key in filteredData.Keys)
-            filteredDataGift[key] = targetGift[key][maxRoll];
-        var modeValue = maxRankValue;
-        var filteredDataGiftMode = filteredDataGift.Where(pair => pair.Value == modeValue).ToList();
-        var filteredDataGiftList = new List<List<object>>();
-        foreach (var kvp in filteredDataGiftMode)
+        var simulation = NumDesTools.Core.Simulation.AliceSimulation.Run(
+            new(maxRoll, unchecked(maxRoll * 100000), maxGridLoop, rewards, exact, visits, maxRankValue),
+            new Random());
+        var count = simulation.Rows.Count;
+        var methods = new object[count, 1];
+        var gifts = new object[count, 1];
+        var steps = new object[count, 1];
+        for (var i = 0; i < count; i++)
         {
-            var key = kvp.Key;
-            var value = kvp.Value;
-            filteredDataGiftList.Add([value]);
-            filteredDataBpProcess.Add([bpProcess[key][maxRoll]]);
-            var methodStr = "";
-            foreach (var method in permutations[key])
-                methodStr += method + ",";
-            methodStr = methodStr.Substring(0, methodStr.Length - 1);
-            filteredDataMethod.Add([methodStr]);
+            var row = simulation.Rows[i];
+            methods[i, 0] = row.Method;
+            gifts[i, 0] = row.Gift;
+            steps[i, 0] = row.Steps;
         }
 
+        // Preserve the original clearing ranges and complete output; never truncate samples.
         var emptyData = new object[65535 - 17 + 1, 6 - 6 + 1];
         PubMetToExcel.WriteExcelDataC(sheetName, 21, 65534, 4, 4, emptyData);
         PubMetToExcel.WriteExcelDataC(sheetName, 21, 65534, 5, 5, emptyData);
         PubMetToExcel.WriteExcelDataC(sheetName, 21, 65534, 6, 6, emptyData);
-        if (filteredDataBpProcess.Count == 0)
+        if (count == 0)
         {
             var error = new object[1, 1];
             error[0, 0] = "#Error#";
@@ -763,30 +694,9 @@ public static class PubMetToExcelFunc
         }
         else
         {
-            PubMetToExcel.WriteExcelDataC(
-                sheetName,
-                21,
-                21 + filteredDataBpProcess.Count - 1,
-                6,
-                6,
-                PubMetToExcel.ConvertListToArray(filteredDataBpProcess)
-            );
-            PubMetToExcel.WriteExcelDataC(
-                sheetName,
-                21,
-                21 + filteredDataGiftList.Count - 1,
-                5,
-                5,
-                PubMetToExcel.ConvertListToArray(filteredDataGiftList)
-            );
-            PubMetToExcel.WriteExcelDataC(
-                sheetName,
-                21,
-                21 + filteredDataMethod.Count - 1,
-                4,
-                4,
-                PubMetToExcel.ConvertListToArray(filteredDataMethod)
-            );
+            PubMetToExcel.WriteExcelDataC(sheetName, 21, 21 + count - 1, 6, 6, steps);
+            PubMetToExcel.WriteExcelDataC(sheetName, 21, 21 + count - 1, 5, 5, gifts);
+            PubMetToExcel.WriteExcelDataC(sheetName, 21, 21 + count - 1, 4, 4, methods);
         }
     }
 
@@ -1033,166 +943,7 @@ public static class PubMetToExcelFunc
 
     public static void FormularBaseCheck()
     {
-        var app = AppServices.App;
-        var wk = app.ActiveWorkbook;
-        var basePath = wk.Path;
-
-        if (basePath.Contains("克朗代克"))
-        {
-            basePath = Path.GetDirectoryName(Path.GetDirectoryName(basePath));
-        }
-
-        basePath = Path.GetDirectoryName(basePath);
-        var baseFilePathList = new List<string>();
-
-        // 指定文件类型（扩展名）
-        string[] fileTypes = { "*.xlsx", "*.xlsm" }; // 例如，获取 .txt, .csv 和 .xml 文件
-
-        // 遍历每种文件类型
-        foreach (string fileType in fileTypes)
-        {
-            // 获取指定目录及其子目录中的所有指定类型的文件
-            if (basePath != null)
-            {
-                string[] files = Directory.GetFiles(
-                    basePath,
-                    fileType,
-                    SearchOption.AllDirectories
-                );
-
-                // 将文件路径添加到集合中
-                foreach (string file in files)
-                {
-                    baseFilePathList.Add(file);
-                }
-            }
-        }
-
-        var links = wk.LinkSources(XlLink.xlExcelLinks);
-        if (links == null || links.Length == 0)
-        {
-            MessageBox.Show("没有检测到有外链公式");
-            return;
-        }
-
-        var needFixLinks = new List<string>();
-        foreach (string link in links)
-        {
-            if (!baseFilePathList.Contains(link))
-            {
-                var fileName = Path.GetFileName(link);
-                var filePath = Path.GetDirectoryName(link);
-                //根目录与非根目录统一格式
-                if (!string.IsNullOrEmpty(filePath) && !filePath.EndsWith(@"\"))
-                {
-                    filePath += @"\";
-                }
-
-                var newLink = filePath + @"[" + fileName + @"]";
-                needFixLinks.Add(newLink);
-            }
-        }
-
-        if (needFixLinks.Count != 0)
-        {
-            var replaceFixLinks = new List<string>();
-            InputFormularWindow inputDialog = new InputFormularWindow(needFixLinks);
-            if (inputDialog.ShowDialog() == true)
-            {
-                replaceFixLinks = inputDialog.UserInputs;
-            }
-
-            if (replaceFixLinks != null)
-            {
-                AppServices.App.ScreenUpdating = false;
-                AppServices.App.Calculation = XlCalculation.xlCalculationManual;
-
-                // 遍历所有工作表
-                foreach (Worksheet worksheet in wk.Worksheets)
-                {
-                    var wsName = worksheet.Name;
-                    //跳过外链数据表
-                    if (wsName.Contains("【外源数据】"))
-                    {
-                        continue;
-                    }
-
-                    // 遍历工作表中的所有单元格
-                    Range usedRange = worksheet.UsedRange;
-                    foreach (Range cell in usedRange)
-                    {
-                        if (cell.HasFormula)
-                        {
-                            // 获取原始公式
-                            var originalFormula = cell.Formula;
-                            var newFormula = originalFormula;
-                            for (int indexFor = 0; indexFor < needFixLinks.Count; indexFor++)
-                            {
-                                var oldFor = needFixLinks[indexFor];
-                                var newFor = replaceFixLinks[indexFor];
-
-                                var checkNewFor = newFor.Replace("[", "").Replace("]", "");
-                                if (baseFilePathList.Contains(checkNewFor))
-                                {
-                                    // 替换公式样式
-                                    newFormula = newFormula.Replace(oldFor, newFor);
-
-                                    // 不带[]替换
-                                    var checkOldFor = oldFor.Replace("[", "").Replace("]", "");
-                                    newFormula = newFormula.Replace(checkOldFor, checkNewFor);
-                                }
-                                else
-                                {
-                                    //修改的公式也是错的，跳过
-                                    MessageBox.Show("修改的公式也是错误的，执行失败");
-                                    return;
-                                }
-                            }
-
-                            if (wsName.Contains("LTE【通用】"))
-                            {
-                                PluginLog.Verbose($"{wsName}:{cell.Address}");
-                                PluginLog.Verbose($"原公式:{originalFormula}");
-                                PluginLog.Verbose($"新公式:{newFormula}");
-                            }
-
-                            if (originalFormula != newFormula)
-                            {
-                                // 设置新的公式
-                                cell.Formula = newFormula;
-                            }
-                        }
-                    }
-
-                    // 遍历嵌入在工作表中的图表
-                    foreach (ChartObject chartObject in worksheet.ChartObjects())
-                    {
-                        var chart = chartObject.Chart;
-                        foreach (Series series in chart.SeriesCollection())
-                        {
-                            string formula = series.Formula;
-                            string newFormula = formula;
-                            for (int indexFor = 0; indexFor < needFixLinks.Count; indexFor++)
-                            {
-                                var oldFor = needFixLinks[indexFor];
-                                var newFor = replaceFixLinks[indexFor];
-                                // 替换公式样式
-                                newFormula = newFormula.Replace(oldFor, newFor);
-                            }
-
-                            if (formula != newFormula)
-                            {
-                                // 设置新的公式
-                                series.Formula = newFormula;
-                            }
-                        }
-                    }
-                }
-
-                AppServices.App.Calculation = XlCalculation.xlCalculationAutomatic;
-                AppServices.App.ScreenUpdating = true;
-            }
-        }
+        ExcelComEditCommands.RepairLinks(AppServices.App);
     }
 
     public static void LoopRunCac(string sheetName)
@@ -1247,52 +998,14 @@ public static class PubMetToExcelFunc
                 var maxRoll = Convert.ToInt32(maxRollCell[0, 0]);
 #pragma warning restore CA1305
 
-                var randFunList = PubMetToExcel.UniqueRandomMethod(maxRoll, maxRoll * 100000, 12);
-
-                //二维数据字典化方便查找
-                var pointFuncDic = PubMetToExcel.TwoDArrayToDictionary(pointFunc);
-
-                Dictionary<int, List<int>> pointTotalList = new Dictionary<int, List<int>>();
-                for (int i = 0; i < randFunList.Count; i++)
-                {
-                    var randFun = randFunList[i];
-                    List<int> pointTotal = new List<int>();
-                    var randMax = randFun.Count;
-                    double pointCount = 0;
-                    for (int j = 0; j < randMax; j++)
-                    {
-                        var randFunSeed = randFun[j];
-                        pointCount += Convert.ToDouble(pointFuncDic[randFunSeed][1]);
-                        pointTotal.Add(randFunSeed);
-                    }
-
-                    var pointAverage = pointCount / randMax;
-                    if (
-                        pointAverage >= averageRangeMin
-                        && pointAverage <= averageRangeMax
-                        && pointCount % 12 == 0
-                    )
-                    {
-                        pointTotalList[i] = pointTotal;
-                    }
-                }
-
-                //过滤至少包含某个值n次
-                pointTotalList = pointTotalList
-                    .Where(kvp => kvp.Value.Count(x => x == 1) >= 1)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-                pointTotalList = pointTotalList
-                    .Where(kvp => kvp.Value.Count(x => x == 6) >= 1)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-                //随机获取字典中最多10个数据
-                pointTotalList = PubMetToExcel.RandChooseDataFormDictionary(pointTotalList, 10);
-
-                var pointArray = PubMetToExcel.DictionaryTo2DArray(
-                    pointTotalList,
-                    maxRows: 10,
-                    maxCols: maxRoll
-                );
-                object[,] pointArrayStr = PubMetToExcel.ConvertToCommaSeparatedArray(pointArray);
+                var points = new double[12];
+                for (var i = 0; i < points.Length; i++)
+                    points[i] = Convert.ToDouble(
+                        pointFunc[i, 1], System.Globalization.CultureInfo.CurrentCulture);
+                var simulation = NumDesTools.Core.Simulation.WheelSimulation.Run(
+                    new(maxRoll, unchecked(maxRoll * 100000), points, averageRangeMin, averageRangeMax),
+                    new Random(), new Random());
+                object[,] pointArrayStr = simulation.Cells;
 
                 //清除老数据
                 var emptyData = new object[10, 1];
@@ -1404,117 +1117,13 @@ public static class PubMetToExcelFunc
     //替换查找的字符
     public static void ReplaceValueFormat(string specialCharsStr)
     {
-        var indexWk = AppServices.App.ActiveWorkbook;
-
-        var sourceSheet = indexWk.Worksheets["Sheet1"];
-
-        var sourceMaxCol = sourceSheet.UsedRange.Columns.Count;
-        var sourceMaxRow = sourceSheet.UsedRange.Rows.Count;
-        var sourceRange = sourceSheet.Range[
-            sourceSheet.Cells[5, 7],
-            sourceSheet.Cells[sourceMaxRow, sourceMaxCol]
-        ];
-        var sourceData = new List<(string, int, int)>();
-        // 将 specialCharsStr 中的转义字符转换为实际字符
-        var specialChars = specialCharsStr.Split('#').Select(Regex.Unescape).ToArray();
-        for (int col = 1; col <= sourceMaxCol - 7 + 1; col++)
-        {
-            for (int row = 1; row <= sourceMaxRow - 5 + 1; row++)
-            {
-                var cell = sourceRange[row, col];
-
-                // 检查单元格的字符串中是否有换行符
-                string cellValue = cell.Value2?.ToString() ?? "";
-                bool hasNewChar = specialChars.Any(cellValue.Contains);
-                if (!hasNewChar)
-                    continue;
-                int cellRow = cell.Row;
-                int cellCol = cell.Column;
-
-                sourceData.Add((cellValue, cellRow, cellCol));
-
-                //替换字符串
-                var replaceedValue = "";
-                for (int i = 0; i < specialChars.Length; i++)
-                {
-                    cellValue = cellValue.Replace(specialChars[i], replaceedValue);
-                }
-
-                cell.Value2 = cellValue;
-            }
-        }
-
-        if (sourceRange.Count == 0)
-        {
-            MessageBox.Show("未找到匹配值");
-        }
-        else
-        {
-            var ctpName = "表格查询结果";
-            NumDesCTP.DeleteCTP(true, ctpName);
-            _ = (CellSeachResult)
-                NumDesCTP.ShowCTP(
-                    550,
-                    ctpName,
-                    true,
-                    ctpName,
-                    new CellSeachResult(sourceData),
-                    MsoCTPDockPosition.msoCTPDockPositionRight
-                );
-        }
+        ExcelComEditCommands.Text(AppServices.App, specialCharsStr, true);
     }
 
     //查找字符
     public static void SeachValueFormat(string specialCharsStr)
     {
-        var indexWk = AppServices.App.ActiveWorkbook;
-
-        var sourceSheet = indexWk.Worksheets["Sheet1"];
-
-        var sourceMaxCol = sourceSheet.UsedRange.Columns.Count;
-        var sourceMaxRow = sourceSheet.UsedRange.Rows.Count;
-        var sourceRange = sourceSheet.Range[
-            sourceSheet.Cells[5, 7],
-            sourceSheet.Cells[sourceMaxRow, sourceMaxCol]
-        ];
-        var sourceData = new List<(string, int, int)>();
-        // 将 specialCharsStr 中的转义字符转换为实际字符
-        var specialChars = specialCharsStr.Split('#').Select(Regex.Unescape).ToArray();
-        for (int col = 1; col <= sourceMaxCol - 7 + 1; col++)
-        {
-            for (int row = 1; row <= sourceMaxRow - 5 + 1; row++)
-            {
-                var cell = sourceRange[row, col];
-
-                // 检查单元格的字符串中是否有换行符
-                string cellValue = cell.Value2?.ToString() ?? "";
-                bool hasNewChar = specialChars.Any(cellValue.Contains);
-                if (!hasNewChar)
-                    continue;
-                int cellRow = cell.Row;
-                int cellCol = cell.Column;
-                sourceData.Add((cellValue, cellRow, cellCol));
-            }
-        }
-
-        if (sourceRange.Count == 0)
-        {
-            MessageBox.Show("未找到匹配值");
-        }
-        else
-        {
-            var ctpName = "表格查询结果";
-            NumDesCTP.DeleteCTP(true, ctpName);
-            _ = (CellSeachResult)
-                NumDesCTP.ShowCTP(
-                    550,
-                    ctpName,
-                    true,
-                    ctpName,
-                    new CellSeachResult(sourceData),
-                    MsoCTPDockPosition.msoCTPDockPositionRight
-                );
-        }
+        ExcelComEditCommands.Text(AppServices.App, specialCharsStr, false);
     }
 
     //数据查重-MiniExcel
@@ -2226,38 +1835,13 @@ public static class PubMetToExcelFunc
         string searchColumnName = "B"
     )
     {
-        var sheetNames = MiniExcel.GetSheetNames(rootPath);
-
-        var targetList = new Dictionary<string, List<string>>();
-
-        foreach (var findValue in findValues)
-        {
-            foreach (var sheetName in sheetNames)
-            {
-                if (sheetName.Contains("#") || sheetName.Contains("Sheet") && sheetName != "Sheet1")
-                    continue;
-                var rows = MiniExcel
-                    .Query(rootPath, sheetName: sheetName)
-                    .Cast<IDictionary<string, object>>();
-                var result = rows.FirstOrDefault(row =>
-                    row.ContainsKey(searchColumnName)
-                    && row[searchColumnName]?.ToString() == findValue
-                );
-
-                if (result == null)
-                    continue;
-
-                var returnValue = new List<string>();
-                foreach (var returnColumnName in returnColumnNames)
-                {
-                    returnValue.Add(result[returnColumnName].ToString());
-                }
-
-                targetList[findValue] = returnValue;
-            }
-        }
-
-        return targetList;
+        return MultiIdSheetSearch.Search(
+            MiniExcel.GetSheetNames(rootPath),
+            findValues,
+            returnColumnNames,
+            searchColumnName,
+            sheet => MiniExcel.Query(rootPath, sheetName: sheet).Cast<IDictionary<string, object>>()
+        );
     }
 
     //MiniExcel查询：全局或指定查询

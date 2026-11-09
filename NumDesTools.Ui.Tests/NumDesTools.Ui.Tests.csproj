@@ -8,6 +8,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Aliases keep the real Editor host separate from existing source-linked Core helpers. -->
+    <ProjectReference Include="..\NumDesTools.XlsxEditor\NumDesTools.XlsxEditor.csproj" Aliases="EditorHost" />
+    <ProjectReference Include="..\NumDesTools.Core\NumDesTools.Core.csproj" Aliases="EditorCore" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
@@ -39,5 +42,15 @@
       Include="..\NumDesTools.Core\Editing\BatchReplaceWriteCursor.cs"
       Link="Production\BatchReplaceWriteCursor.cs"
     />
+    <Compile Include="..\NumDesTools\HighlightColorSession.cs" Link="Production\HighlightColorSession.cs" />
+    <Compile Include="..\NumDesTools\CellHistoryEntry.cs" Link="Production\CellHistoryEntry.cs" />
+    <Compile Include="..\NumDesTools\UI\CellHistoryDocument.cs" Link="Production\CellHistoryDocument.cs" />
+    <Compile Include="..\NumDesTools\HistoryRefreshQueue.cs" Link="Production\HistoryRefreshQueue.cs" />
+    <Compile Include="..\NumDesTools\HighlightSpanBatchWriter.cs" Link="Production\HighlightSpanBatchWriter.cs" />
+    <!-- Exercise the real preview constructor/template without the add-in/config startup. -->
+    <Using Include="System.Diagnostics" />
+    <Using Include="System.IO" />
+    <Compile Include="..\NumDesTools\UI\ImagePreviewControl.xaml.cs" Link="Production\ImagePreviewControl.xaml.cs" />
+    <Page Include="..\NumDesTools\UI\ImagePreviewControl.xaml" Link="Production\ImagePreviewControl.xaml" />
   </ItemGroup>
 </Project>

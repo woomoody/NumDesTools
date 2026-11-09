@@ -1,10 +1,9 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
-using NPOI.XSSF.UserModel;
+using NumDesTools.Activity;
 using static System.String;
 using Match = System.Text.RegularExpressions.Match;
-using NumDesTools.Activity;
 
 #pragma warning disable CA1416
 
@@ -38,20 +37,9 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var path = ActiveWorkbookPath() + @"\" + targetWorkbook;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var workbook = new XSSFWorkbook(fs);
-        var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-        var rowSource = sheet.GetRow(row);
-        if (rowSource == null)
-            return -1;
-        for (int j = rowSource.FirstCellNum; j <= rowSource.LastCellNum; j++)
-        {
-            var cell = rowSource.GetCell(j);
-            if (cell?.ToString() == searchValue)
-                return j;
-        }
-        return -1;
+        var root = ActiveWorkbookPath();
+        var path = root + @"\" + targetWorkbook;
+        return LookupQueryCache.FindKeyCol(root, path, row, searchValue, targetSheet);
     }
 
     [ExcelFunction(
@@ -77,17 +65,9 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var path = ActiveWorkbookPath() + @"\" + targetWorkbook;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var workbook = new XSSFWorkbook(fs);
-        var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-        for (var i = sheet.FirstRowNum; i <= sheet.LastRowNum; i++)
-        {
-            var rowSource = sheet.GetRow(i);
-            if (rowSource?.GetCell(col)?.ToString() == searchValue)
-                return i;
-        }
-        return -1;
+        var root = ActiveWorkbookPath();
+        var path = root + @"\" + targetWorkbook;
+        return LookupQueryCache.FindKeyRow(root, path, col, searchValue, targetSheet);
     }
 
     [ExcelFunction(
@@ -115,19 +95,9 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var path = ActiveWorkbookPath() + @"\" + targetWorkbook;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var workbook = new XSSFWorkbook(fs);
-        var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-        var rowSource = sheet.GetRow(row);
-        if (rowSource == null)
-            return "Error未找到";
-        for (int j = rowSource.FirstCellNum; j <= rowSource.LastCellNum; j++)
-        {
-            if (rowSource.GetCell(j)?.ToString() == searchValue)
-                return sheet.GetRow(rowOut)?.GetCell(j)?.ToString() ?? string.Empty;
-        }
-        return "Error未找到";
+        var root = ActiveWorkbookPath();
+        var path = root + @"\" + targetWorkbook;
+        return LookupQueryCache.FindKeyColToRow(root, path, row, rowOut, searchValue, targetSheet);
     }
 
     [ExcelFunction(
@@ -155,17 +125,9 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var path = ActiveWorkbookPath() + @"\" + targetWorkbook;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var workbook = new XSSFWorkbook(fs);
-        var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-        for (var i = sheet.FirstRowNum; i <= sheet.LastRowNum; i++)
-        {
-            var rowSource = sheet.GetRow(i);
-            if (rowSource?.GetCell(col)?.ToString() == searchValue)
-                return rowSource.GetCell(outCol)?.ToString() ?? string.Empty;
-        }
-        return "Error未找到";
+        var root = ActiveWorkbookPath();
+        var path = root + @"\" + targetWorkbook;
+        return LookupQueryCache.FindKeyRowToCol(root, path, col, outCol, searchValue, targetSheet);
     }
 
     [ExcelFunction(

@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using NPOI.XSSF.UserModel;
 using NumDesTools.Activity;
 
 namespace NumDesTools;
@@ -10,10 +8,6 @@ namespace NumDesTools;
 /// </summary>
 internal static class FormalTableLookupFallback
 {
-    private static readonly ConcurrentDictionary<string, string[]> BackupCandidateCache = new(
-        StringComparer.OrdinalIgnoreCase
-    );
-
     private static readonly Func<
         string,
         string,
@@ -34,20 +28,14 @@ internal static class FormalTableLookupFallback
         Lookup(
             activeWorkbookPath,
             targetWorkbook,
-            workbook =>
-            {
-                var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-                var rowSource = sheet.GetRow(row);
-                if (rowSource == null)
-                    return -1;
-                for (var j = rowSource.FirstCellNum; j <= rowSource.LastCellNum; j++)
-                {
-                    var cell = rowSource.GetCell(j);
-                    if (cell?.ToString() == searchValue)
-                        return j;
-                }
-                return -1;
-            },
+            path =>
+                LookupQueryCache.FindKeyCol(
+                    activeWorkbookPath,
+                    path,
+                    row,
+                    searchValue,
+                    targetSheet
+                ),
             -1,
             rootsProvider,
             liveFileFinder,
@@ -67,17 +55,14 @@ internal static class FormalTableLookupFallback
         Lookup(
             activeWorkbookPath,
             targetWorkbook,
-            workbook =>
-            {
-                var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-                for (var i = sheet.FirstRowNum; i <= sheet.LastRowNum; i++)
-                {
-                    var rowSource = sheet.GetRow(i);
-                    if (rowSource?.GetCell(col)?.ToString() == searchValue)
-                        return i;
-                }
-                return -1;
-            },
+            path =>
+                LookupQueryCache.FindKeyRow(
+                    activeWorkbookPath,
+                    path,
+                    col,
+                    searchValue,
+                    targetSheet
+                ),
             -1,
             rootsProvider,
             liveFileFinder,
@@ -98,19 +83,15 @@ internal static class FormalTableLookupFallback
         Lookup(
             activeWorkbookPath,
             targetWorkbook,
-            workbook =>
-            {
-                var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-                var rowSource = sheet.GetRow(row);
-                if (rowSource == null)
-                    return "Error未找到";
-                for (var j = rowSource.FirstCellNum; j <= rowSource.LastCellNum; j++)
-                {
-                    if (rowSource.GetCell(j)?.ToString() == searchValue)
-                        return sheet.GetRow(rowOut)?.GetCell(j)?.ToString() ?? string.Empty;
-                }
-                return "Error未找到";
-            },
+            path =>
+                LookupQueryCache.FindKeyColToRow(
+                    activeWorkbookPath,
+                    path,
+                    row,
+                    rowOut,
+                    searchValue,
+                    targetSheet
+                ),
             "Error未找到",
             rootsProvider,
             liveFileFinder,
@@ -131,29 +112,27 @@ internal static class FormalTableLookupFallback
         Lookup(
             activeWorkbookPath,
             targetWorkbook,
-            workbook =>
-            {
-                var sheet = workbook.GetSheet(targetSheet) ?? workbook.GetSheetAt(0);
-                for (var i = sheet.FirstRowNum; i <= sheet.LastRowNum; i++)
-                {
-                    var rowSource = sheet.GetRow(i);
-                    if (rowSource?.GetCell(col)?.ToString() == searchValue)
-                        return rowSource.GetCell(outCol)?.ToString() ?? string.Empty;
-                }
-                return "Error未找到";
-            },
+            path =>
+                LookupQueryCache.FindKeyRowToCol(
+                    activeWorkbookPath,
+                    path,
+                    col,
+                    outCol,
+                    searchValue,
+                    targetSheet
+                ),
             "Error未找到",
             rootsProvider,
             liveFileFinder,
             backupCandidatesProvider
         );
 
-    internal static void ResetBackupCandidateCache() => BackupCandidateCache.Clear();
+    internal static void ResetBackupCandidateCache() => LookupQueryCache.Clear();
 
     private static TResult Lookup<TResult>(
         string activeWorkbookPath,
         string targetWorkbook,
-        Func<XSSFWorkbook, TResult> workbookQuery,
+        Func<string, TResult> workbookQuery,
         TResult notFound,
         Func<(string BackupRoot, string LiveRoot)>? rootsProvider,
         Func<string, string, string?>? liveFileFinder,
@@ -240,14 +219,9 @@ internal static class FormalTableLookupFallback
         Func<string, string, IReadOnlyList<string>> backupCandidatesProvider
     )
     {
-        if (!ReferenceEquals(backupCandidatesProvider, DefaultBackupCandidatesProvider))
-            return backupCandidatesProvider(backupRoot, liveFileName);
-
-        var cacheKey = $"{backupRoot}|{liveFileName}";
-        return BackupCandidateCache.GetOrAdd(
-            cacheKey,
-            _ => backupCandidatesProvider(backupRoot, liveFileName).ToArray()
-        );
+        // Always resolve the current ordered candidates after a primary miss: newly created
+        // backups must not be hidden by an unbounded process-lifetime path-list cache.
+        return backupCandidatesProvider(backupRoot, liveFileName);
     }
 
     private static void AddCandidate(List<string> candidates, string? candidate)
@@ -260,7 +234,7 @@ internal static class FormalTableLookupFallback
 
     private static bool TryQueryWorkbook<TResult>(
         string workbookPath,
-        Func<XSSFWorkbook, TResult> workbookQuery,
+        Func<string, TResult> workbookQuery,
         out TResult result
     )
     {
@@ -270,14 +244,7 @@ internal static class FormalTableLookupFallback
 
         try
         {
-            using var fs = new FileStream(
-                workbookPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite
-            );
-            using var workbook = new XSSFWorkbook(fs);
-            result = workbookQuery(workbook);
+            result = workbookQuery(workbookPath);
             return true;
         }
         catch

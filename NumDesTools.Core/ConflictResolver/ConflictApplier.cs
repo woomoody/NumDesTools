@@ -1,4 +1,5 @@
 using LibGit2Sharp;
+using NumDesTools.Editing;
 using OfficeOpenXml;
 
 namespace NumDesTools.ConflictResolver;
@@ -49,8 +50,11 @@ public static class ConflictApplier
             if (!ExcelConflictDiffer.IsSemanticNoOp(basePath, sourcePath, targetPath))
                 return false;
 
-            var write = XlsxEditor.AtomicFileWriter.Write(workingPath,
-                temp => File.Copy(targetPath, temp), targetVersion);
+            var write = XlsxEditor.AtomicFileWriter.Write(
+                workingPath,
+                temp => File.Copy(targetPath, temp),
+                targetVersion
+            );
             if (!write.Succeeded)
                 return false;
             repo.Index.Add(normalizedPath);
@@ -71,20 +75,27 @@ public static class ConflictApplier
     public static void Apply(FileDiff diff, string outPath, bool gitAdd = true)
     {
         if (diff.HasUnsafeKeyConflicts)
-            throw new InvalidOperationException("存在重复主键，必须先修复源表并重新比对；已阻止写回和 git add。\n"
-                + string.Join("\n", diff.StructuralConflicts.Take(10)));
+            throw new InvalidOperationException(
+                "存在重复主键，必须先修复源表并重新比对；已阻止写回和 git add。\n"
+                    + string.Join("\n", diff.StructuralConflicts.Take(10))
+            );
         // 未决 sheet 属于配置冲突；任何入口均不得写回或 git add。
         if (diff.HasUnresolved)
             throw new InvalidOperationException(
                 "仍有未确认的行或 sheet 决策，已阻止写回和 git add。"
             );
 
-        if (!diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.OursPath))
-            || !diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.TheirsPath)))
+        if (
+            !diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.OursPath))
+            || !diff.SourceVersions.Any(v => v.Exists && v.IsFor(diff.TheirsPath))
+        )
             throw new InvalidOperationException("缺少比对时的来源版本，请重新比对。");
-        var targetVersion = diff.TargetVersion?.IsFor(outPath) == true
-            ? diff.TargetVersion : FileVersionSnapshot.ExpectAbsent(outPath);
-        foreach (var version in diff.SourceVersions) version.EnsureUnchanged("来源");
+        var targetVersion =
+            diff.TargetVersion?.IsFor(outPath) == true
+                ? diff.TargetVersion
+                : FileVersionSnapshot.ExpectAbsent(outPath);
+        foreach (var version in diff.SourceVersions)
+            version.EnsureUnchanged("来源");
         targetVersion.EnsureUnchanged("目标");
 
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
@@ -172,14 +183,22 @@ public static class ConflictApplier
             if (sheet.Dimension != null)
                 BuildKeyRowMap(sheet, FindKeyColIndex(sheet));
 
-        var write = XlsxEditor.AtomicFileWriter.Write(outPath, temp =>
-        {
-            pkg.SaveAs(new FileInfo(temp));
-            Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
-            foreach (var version in diff.SourceVersions) version.EnsureUnchanged("来源");
-        }, targetVersion);
+        var write = XlsxEditor.AtomicFileWriter.Write(
+            outPath,
+            temp =>
+            {
+                pkg.SaveAs(new FileInfo(temp));
+                Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
+                foreach (var version in diff.SourceVersions)
+                    version.EnsureUnchanged("来源");
+            },
+            targetVersion
+        );
         if (!write.Succeeded)
-            throw new InvalidOperationException("安全写回失败，目标文件未替换，未执行 git add。", write.Error);
+            throw new InvalidOperationException(
+                "安全写回失败，目标文件未替换，未执行 git add。",
+                write.Error
+            );
 
         if (gitAdd)
             GitAdd(outPath);
@@ -214,7 +233,7 @@ public static class ConflictApplier
     /// <summary>
     /// 按 THEIRS 原始顺序将 OnlyTheirs 行插入到正确位置，而不是追加到末尾。
     /// 使用 EPPlus InsertRow：物理插入新行，下方行整体下移，现有格式完整保留。
-    /// 算法：沿 THEIRS 顺序维护"前驱 OURS 行号"游标；每次 InsertRow 后更新 keyToRow。
+    /// 算法：沿 THEIRS 顺序聚合连续新增；统一映射原始物理行，最后一次更新 keyToRow。
     /// </summary>
     private static void InsertTheirsRowsInOrder(
         ExcelWorksheet sheet,
@@ -244,52 +263,49 @@ public static class ConflictApplier
             return;
         }
 
-        // lastSharedOursRow：最近一个"共有行（Same/Modified）"在当前 sheet 中的行号
-        // 初始值 4 = 最后一个表头行（数据从第 5 行开始），表示"所有共有行之前"
-        int lastSharedOursRow = 4;
+        var rowMap = new PhysicalRowMap(Math.Max(4, sheet.Dimension.End.Row));
+        var anchor = 4;
+        var pending = new List<RowConflict>();
 
+        void Flush()
+        {
+            if (pending.Count == 0)
+                return;
+            var at = WorksheetRowBatches.InsertAfter(sheet, rowMap, anchor, pending.Count, false);
+            foreach (var row in pending)
+            {
+                // Value normalization can alter NumberFormat. The next inserted row
+                // inherits the just-written predecessor, exactly like the old loop.
+                for (var col = 1; col <= sheet.Dimension.End.Column; col++)
+                    sheet.Cells[at, col].StyleID = sheet.Cells[at - 1, col].StyleID;
+                foreach (var (header, val) in row.TheirsFullRow!)
+                {
+                    if (string.IsNullOrEmpty(header))
+                        continue;
+                    var col = FindOrCreateHeaderCol(sheet, header, allCols);
+                    CellValueNormalizer.ApplyTo(sheet.Cells[at, col], val?.ToString());
+                }
+                at++;
+            }
+            pending.Clear();
+        }
+
+        // THEIRS can reorder shared rows. Do not reorder physical anchors.
         foreach (var row in theirsOrdered)
         {
             if (row.DiffType != RowDiffType.OnlyTheirs)
             {
-                // 共有行：更新前驱游标（keyToRow 已反映之前所有 InsertRow 的偏移）
-                if (keyToRow.TryGetValue(row.RowKey, out var currentOursRow))
-                    lastSharedOursRow = currentOursRow;
+                Flush();
+                if (keyToRow.TryGetValue(row.RowKey, out var originalRow))
+                    anchor = originalRow;
             }
             else if (row.RowChoice == ConflictChoice.Theirs && row.TheirsFullRow != null)
-            {
-                // OnlyTheirs 要保留：在前驱行紧后方插入
-                var insertAt = lastSharedOursRow + 1;
-
-                sheet.InsertRow(insertAt, 1);
-
-                // 样式从上一行复制（同包内 StyleID 安全）
-                // 不跨 Package 复制 THEIRS 样式：EPPlus StyleID 是包内索引，跨包赋值无效
-                if (insertAt > 1)
-                {
-                    var colCount = sheet.Dimension?.End.Column ?? 1;
-                    for (int col = 1; col <= colCount; col++)
-                        sheet.Cells[insertAt, col].StyleID = sheet.Cells[insertAt - 1, col].StyleID;
-                }
-
-                // 写入 THEIRS 行数据
-                foreach (var (header, val) in row.TheirsFullRow)
-                {
-                    if (string.IsNullOrEmpty(header))
-                        continue;
-                    var colIdx = FindOrCreateHeaderCol(sheet, header, allCols);
-                    CellValueNormalizer.ApplyTo(sheet.Cells[insertAt, colIdx], val?.ToString());
-                }
-
-                // InsertRow 使 insertAt 及之后的所有行号 +1，同步更新 keyToRow
-                foreach (var key in keyToRow.Keys.ToList())
-                    if (keyToRow[key] >= insertAt)
-                        keyToRow[key]++;
-
-                // 下一个连续 OnlyTheirs 行插在刚插入行的正下方
-                lastSharedOursRow = insertAt;
-            }
+                pending.Add(row);
         }
+        Flush();
+        // Deletion consumes the same dictionary, remapped only once.
+        foreach (var key in keyToRow.Keys.ToArray())
+            keyToRow[key] = rowMap.Current(keyToRow[key]);
     }
 
     // 旧版追加到末尾（仅用于无 TheirsRowIndex 数据的旧 diff 兼容）

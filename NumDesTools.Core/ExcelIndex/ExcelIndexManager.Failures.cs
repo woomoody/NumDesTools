@@ -24,7 +24,8 @@ internal sealed partial class ExcelIndexManager
     }
 
     private bool IsCurrentBuild(CancellationToken ct, int generation, string root) =>
-        !ct.IsCancellationRequested
+        _lifetimeActive
+        && !ct.IsCancellationRequested
         && generation == _generation
         && string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase);
 

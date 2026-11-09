@@ -40,6 +40,11 @@ public static class ExcelDataAutoInsert
 
     public static string StringRegPlace(string str, List<(int, int)> digit, int addValue)
     {
+        // A digit-bearing custom negative sign can create extra numeric matches. Keep the
+        // exact sequential re-match path for that rare culture instead of shifting rules.
+        if (!Regex.IsMatch(System.Globalization.NumberFormatInfo.CurrentInfo.NegativeSign, @"\d"))
+            return StringNumberReplacement.Replace(str, digit, addValue);
+
         var reg = "\\d+";
         var matches = Regex.Matches(str, reg);
         var matchCount = 0;

@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using Wpf.Ui.Markup;
-
 using Border = System.Windows.Controls.Border;
 using Brushes = System.Windows.Media.Brushes;
 using FlowDocumentScrollViewer = System.Windows.Controls.FlowDocumentScrollViewer;
@@ -20,6 +19,7 @@ namespace NumDesTools.UI;
 public sealed class CellHistoryBubbleWindow : Window
 {
     private readonly FlowDocumentScrollViewer _viewer;
+    private readonly CellHistoryDocument _history = new();
 
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoZOrder = 0x0004;
@@ -30,21 +30,21 @@ public sealed class CellHistoryBubbleWindow : Window
     {
         if (System.Windows.Application.Current is null)
         {
-            _ = new System.Windows.Application
-            {
-                ShutdownMode = ShutdownMode.OnExplicitShutdown,
-            };
+            _ = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         }
 
         var app = System.Windows.Application.Current!;
-        if (app.Resources.MergedDictionaries.Any(d =>
-                d.Source?.OriginalString.Contains("Wpf.Ui", StringComparison.OrdinalIgnoreCase) == true))
+        if (
+            app.Resources.MergedDictionaries.Any(d =>
+                d.Source?.OriginalString.Contains("Wpf.Ui", StringComparison.OrdinalIgnoreCase)
+                == true
+            )
+        )
             return;
 
-        app.Resources.MergedDictionaries.Add(new ThemesDictionary
-        {
-            Theme = Wpf.Ui.Appearance.ApplicationTheme.Dark,
-        });
+        app.Resources.MergedDictionaries.Add(
+            new ThemesDictionary { Theme = Wpf.Ui.Appearance.ApplicationTheme.Dark }
+        );
         app.Resources.MergedDictionaries.Add(new ControlsDictionary());
     }
 
@@ -80,54 +80,28 @@ public sealed class CellHistoryBubbleWindow : Window
         Content = outer;
 
         Loaded += (_, _) => Wpf.Ui.Appearance.SystemThemeWatcher.Watch(this);
+        Closed += (_, _) =>
+        {
+            _history.Clear();
+            _viewer.Document = null;
+        };
     }
 
     public bool IsActiveBubble => IsVisible;
 
-    internal void SetEntries(List<CellHistoryEntry> entries)
+    internal void SetEntries(IReadOnlyList<CellHistoryEntry> entries)
     {
-        var doc = new FlowDocument
+        _history.SetEntries(entries);
+        if (!ReferenceEquals(_viewer.Document, _history.Document))
         {
-            FontFamily = new FontFamily("微软雅黑"),
-            FontSize = 12,
-            PagePadding = new Thickness(0),
-        };
-        doc.SetResourceReference(TextElement.ForegroundProperty, "TextFillColorPrimaryBrush");
-
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var entry = entries[i];
-            var sha = entry.Sha.Length >= 8 ? entry.Sha[..8] : entry.Sha;
-
-            var header = new Paragraph { Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 0) };
-            AddRun(header, $"[{i + 1}] {entry.Date}  {entry.Author}", "HistoryTextBrush");
-            if (!string.IsNullOrEmpty(sha))
-                AddRun(header, $"  {sha}", "HistoryTextBrush");
-            if (!string.IsNullOrEmpty(entry.NewBranch))
-                AddRun(header, $"  [新:{entry.NewBranch}]", "TextFillColorSecondaryBrush");
-            doc.Blocks.Add(header);
-
-            var message = new Paragraph { Margin = new Thickness(0) };
-            AddRun(message, $"    {Shorten(entry.Msg, 40)}", "TextFillColorPrimaryBrush");
-            doc.Blocks.Add(message);
-
-            var values = new Paragraph { Margin = new Thickness(0) };
-            AddRun(values, "    旧值: ", "OursTextBrush");
-            AddRun(values, Shorten(entry.OldVal, 60), "OursTextBrush");
-            if (!string.IsNullOrEmpty(entry.OldBranch))
-                AddRun(values, $" [旧:{entry.OldBranch}]", "TextFillColorSecondaryBrush");
-            AddRun(values, "  →  ", "TextFillColorSecondaryBrush");
-            AddRun(values, "新值: ", "TheirsTextBrush");
-            AddRun(values, Shorten(entry.NewVal, 60), "TheirsTextBrush");
-            doc.Blocks.Add(values);
+            _viewer.Document = _history.Document;
+            ApplyWidthLimit();
         }
-
-        _viewer.Document = doc;
-        ApplyWidthLimit();
     }
 
     internal void SetMessage(string text)
     {
+        _history.Clear();
         var doc = new FlowDocument
         {
             FontFamily = new FontFamily("微软雅黑"),
@@ -149,10 +123,7 @@ public sealed class CellHistoryBubbleWindow : Window
             new WinPoint { X = cursor.X, Y = cursor.Y },
             MonitorDefaultToNearest
         );
-        var info = new MonitorInfo
-        {
-            Size = Marshal.SizeOf<MonitorInfo>(),
-        };
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (!GetMonitorInfo(monitor, ref info))
             return;
 
@@ -164,7 +135,7 @@ public sealed class CellHistoryBubbleWindow : Window
 
     /// <summary>
     /// Anchors once to the cursor, matching the original WinForms behavior. Later
-    /// streaming updates only replace the document; they never move the window.
+    /// streaming updates only append new entries; they never move the window.
     /// </summary>
     public void PlaceAtCursor()
     {
@@ -183,10 +154,7 @@ public sealed class CellHistoryBubbleWindow : Window
             new WinPoint { X = anchorX, Y = anchorY },
             MonitorDefaultToNearest
         );
-        var monitorInfo = new MonitorInfo
-        {
-            Size = Marshal.SizeOf<MonitorInfo>(),
-        };
+        var monitorInfo = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (!GetMonitorInfo(monitor, ref monitorInfo))
             return;
 
@@ -217,13 +185,13 @@ public sealed class CellHistoryBubbleWindow : Window
         if (y + height > monitorInfo.Work.Bottom)
             y = monitorInfo.Work.Bottom - height;
 
-        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
-            SwpNoSize | SwpNoZOrder | SwpNoActivate);
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
     }
 
     public new void Hide()
     {
-        _viewer.Document = new FlowDocument();
+        _history.Clear();
+        _viewer.Document = null;
         _viewer.MaxHeight = double.PositiveInfinity;
         base.Hide();
     }

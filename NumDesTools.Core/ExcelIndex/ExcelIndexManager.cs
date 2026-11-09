@@ -26,12 +26,26 @@ internal sealed partial class ExcelIndexManager
     internal ExcelIndexManager(
         Func<string, string> indexPath,
         Action<string> reportFailure,
-        Func<TimeSpan, Action, IDisposable> scheduleFailureRetry
+        Func<TimeSpan, Action, IDisposable> scheduleFailureRetry,
+        Func<string, FileSystemWatcher>? createWatcher = null,
+        Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null
     )
     {
         _indexPath = indexPath;
         _reportFailure = reportFailure;
         _scheduleFailureRetry = scheduleFailureRetry;
+        _createWatcher = createWatcher ?? (root => new FileSystemWatcher(root, "*.xlsx"));
+        _scheduleDebounce =
+            scheduleDebounce
+            ?? (
+                (delay, callback) =>
+                    new System.Threading.Timer(
+                        _ => callback(),
+                        null,
+                        delay,
+                        Timeout.InfiniteTimeSpan
+                    )
+            );
     }
 
     private readonly Func<string, string> _indexPath;
@@ -41,10 +55,11 @@ internal sealed partial class ExcelIndexManager
     private volatile ExcelSearchIndex? _index;
     private volatile string? _excelsRoot;
     private FileSystemWatcher? _watcher;
+
     private readonly ConcurrentDictionary<string, byte> _pendingRebuild = new(
         StringComparer.OrdinalIgnoreCase
     );
-    private System.Threading.Timer? _debounceTimer;
+    private IDisposable? _debounceTimer;
     private CancellationTokenSource _cts = new();
     private readonly object _stateLock = new();
     private readonly object _pendingLock = new();
@@ -68,17 +83,8 @@ internal sealed partial class ExcelIndexManager
     {
         lock (_stateLock)
         {
-            _generation++;
-            _cts.Cancel();
-            ResetFailureRetry();
-            _watcher?.Dispose();
-            _watcher = null;
-            _debounceTimer?.Dispose();
-            _debounceTimer = null;
-            lock (_pendingLock)
-                _pendingRebuild.Clear();
-            _index = null;
-            _excelsRoot = null;
+            _lifetimeActive = false;
+            RetireProjectUnderLock();
         }
     }
 
@@ -114,27 +120,19 @@ internal sealed partial class ExcelIndexManager
     /// <summary>插件加载时调用，传入当前工作簿路径，后台异步构建索引。</summary>
     public void StartForPath(string workbookPath)
     {
-        var root = FindExcelsRoot(workbookPath);
-        if (root == null)
-            return;
-
-        int generation;
-        CancellationToken ct;
+        long lifetime;
         lock (_stateLock)
         {
-            if (string.Equals(root, _excelsRoot, StringComparison.OrdinalIgnoreCase))
-                return;
-            _cts.Cancel();
-            _cts = new CancellationTokenSource();
-            ResetFailureRetry();
-            _index = null;
-            _excelsRoot = root;
-            generation = ++_generation;
-            ct = _cts.Token;
+            // Keep explicit legacy Stop/Start restartable. Already-entered starts still
+            // carry the captured ticket and cannot cross Stop or BeginLifetime.
+            if (!_lifetimeActive)
+            {
+                _lifetime++;
+                _lifetimeActive = true;
+            }
+            lifetime = _lifetime;
         }
-
-        SetupWatcher(root);
-        Task.Run(() => BuildIndex(ct, generation, root), ct);
+        StartForPathForLifetime(workbookPath, lifetime);
     }
 
     // ── 搜索 ────────────────────────────────────────────────────────────────
@@ -274,11 +272,16 @@ internal sealed partial class ExcelIndexManager
         }
         try
         {
+            ExcelSearchIndex? existing;
             lock (_stateLock)
+            {
                 if (!IsCurrentBuild(ct, generation, root))
                     return;
+                existing = _index;
+            }
             var jsonPath = _indexPath(root);
-            var existing = ExcelSearchIndex.LoadFromDisk(jsonPath);
+            // 查询可能已加载同项目快照；再反序列化会同时留下两份旧索引。
+            existing ??= ExcelSearchIndex.LoadFromDisk(jsonPath);
             if (
                 existing != null
                 && !string.Equals(existing.ExcelsRoot, root, StringComparison.OrdinalIgnoreCase)
@@ -310,7 +313,7 @@ internal sealed partial class ExcelIndexManager
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     PluginLog.Write("[ExcelIndex] 有大操作开始，本次构建中止，稍后重来");
-                    ScheduleRetry(() => BuildIndex(ct, generation, root));
+                    ScheduleRetry(() => BuildIndex(ct, generation, root), ct, generation, root);
                     return;
                 }
             }
@@ -342,7 +345,7 @@ internal sealed partial class ExcelIndexManager
         {
             // 丢掉半成品、保留旧索引，把内存还给其它功能；稍后再试
             ReleaseAfterOom();
-            ScheduleRetry(() => BuildIndex(ct, generation, root));
+            ScheduleRetry(() => BuildIndex(ct, generation, root), ct, generation, root);
         }
         catch (Exception ex)
         {
@@ -401,52 +404,50 @@ internal sealed partial class ExcelIndexManager
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
 
-    private void ScheduleRetry(Action rebuild) =>
-        _ = Task.Delay(RetryDelay).ContinueWith(_ => rebuild(), TaskScheduler.Default);
-
     // ── FileSystemWatcher ────────────────────────────────────────────────────
 
     private void SetupWatcher(string root)
     {
-        _watcher?.Dispose();
-        if (!Directory.Exists(root))
-            return;
-
-        _watcher = new FileSystemWatcher(root, "*.xlsx")
+        CancellationToken ct;
+        int generation;
+        lock (_stateLock)
         {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-            EnableRaisingEvents = true,
-        };
-        _watcher.Changed += OnFileChanged;
-        _watcher.Created += OnFileChanged;
-        _watcher.Deleted += OnFileChanged;
-        _watcher.Renamed += (_, e) =>
-        {
-            OnFileChanged(
-                null,
-                new FileSystemEventArgs(
-                    WatcherChangeTypes.Deleted,
-                    Path.GetDirectoryName(e.OldFullPath)!,
-                    e.OldName!
-                )
-            );
-            OnFileChanged(null, e);
-        };
+            ct = _cts.Token;
+            generation = _generation;
+        }
+        SetupWatcherForBuild(root, ct, generation);
     }
 
-    private void OnFileChanged(object? _, FileSystemEventArgs e)
+    private void OnWatcherError(object? sender, ErrorEventArgs e)
     {
-        lock (_pendingLock)
-            _pendingRebuild[e.FullPath] = 0;
-        // Debounce 5秒：Excel 保存时会连续触发多次事件
-        _debounceTimer?.Change(5000, Timeout.Infinite);
-        _debounceTimer ??= new System.Threading.Timer(
-            _ => IncrementalRebuild(),
-            null,
-            5000,
-            Timeout.Infinite
-        );
+        lock (_stateLock)
+        {
+            // 溢出说明事件已丢失，不能仅信任待办路径；原 Build 会全枚举并逐文件 MD5。
+            // 已退休 watcher 的晚到错误不能污染新项目或 Stop 后的待办。
+            if (!IsCurrentWatcher(sender))
+                return;
+            PluginLog.Write(
+                $"[ExcelIndex] watcher error ({e.GetException().GetType().Name}); scheduling full content validation"
+            );
+            OnFileChanged(
+                sender,
+                new FileSystemEventArgs(WatcherChangeTypes.All, _excelsRoot!, string.Empty)
+            );
+        }
+    }
+
+    private void OnFileChanged(object? sender, FileSystemEventArgs e)
+    {
+        lock (_stateLock)
+        {
+            if (!IsCurrentWatcher(sender))
+                return;
+            lock (_pendingLock)
+                _pendingRebuild[e.FullPath] = 0;
+            // Debounce 5秒：Excel 保存时会连续触发多次事件。
+            // Stop and event acceptance/timer registration use one state transition.
+            ScheduleDebounceUnderLock(TimeSpan.FromSeconds(5));
+        }
     }
 
     private void IncrementalRebuild()
@@ -454,19 +455,22 @@ internal sealed partial class ExcelIndexManager
         string root;
         int generation;
         CancellationToken ct;
+        string[] files;
         lock (_stateLock)
         {
-            if (_excelsRoot == null)
+            if (_excelsRoot == null || !IsCurrentBuild(_cts.Token, _generation, _excelsRoot))
                 return;
             root = _excelsRoot;
             generation = _generation;
             ct = _cts.Token;
-        }
-        string[] files;
-        lock (_pendingLock)
-        {
-            files = _pendingRebuild.Keys.ToArray();
-            _pendingRebuild.Clear();
+            _debounceTicket++;
+            _debounceTimer?.Dispose();
+            _debounceTimer = null;
+            lock (_pendingLock)
+            {
+                files = _pendingRebuild.Keys.ToArray();
+                _pendingRebuild.Clear();
+            }
         }
         if (files.Length == 0)
             return;
@@ -500,7 +504,7 @@ internal sealed partial class ExcelIndexManager
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
                         PluginLog.Write("[ExcelIndex] 有大操作开始，本次增量中止，稍后重来");
-                        Requeue(files);
+                        Requeue(files, ct, generation, root);
                         requeued = true;
                         return;
                     }
@@ -529,7 +533,7 @@ internal sealed partial class ExcelIndexManager
             catch (OutOfMemoryException)
             {
                 ReleaseAfterOom();
-                Requeue(files, RetryDelay);
+                Requeue(files, ct, generation, root, RetryDelay);
                 requeued = true;
             }
             catch (Exception ex)
@@ -538,24 +542,45 @@ internal sealed partial class ExcelIndexManager
             }
             finally
             {
-                _buildGate.Release();
-                bool pending;
-                lock (_pendingLock)
-                    pending = _pendingRebuild.Count > 0;
-                // 放回待办的已按自己的间隔排好，这里不再改成 1 秒
-                if (pending && !requeued)
-                    _debounceTimer?.Change(1000, Timeout.Infinite);
+                try
+                {
+                    lock (_stateLock)
+                    {
+                        bool pending;
+                        lock (_pendingLock)
+                            pending = _pendingRebuild.Count > 0;
+                        // 放回待办的已按自己的间隔排好，这里不再改成 1 秒
+                        if (pending && !requeued && IsCurrentBuild(ct, generation, root))
+                            ScheduleDebounceUnderLock(TimeSpan.FromSeconds(1));
+                    }
+                }
+                finally
+                {
+                    // Retirement/rescheduling is part of the serialized worker, too.
+                    _buildGate.Release();
+                }
             }
         });
     }
 
     // 没做成的增量放回待办，由 debounce 定时器稍后重跑
-    private void Requeue(string[] files, TimeSpan? delay = null)
+    private void Requeue(
+        string[] files,
+        CancellationToken ct,
+        int generation,
+        string root,
+        TimeSpan? delay = null
+    )
     {
-        lock (_pendingLock)
-            foreach (var f in files)
-                _pendingRebuild[f] = 0;
-        _debounceTimer?.Change(delay ?? TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+        lock (_stateLock)
+        {
+            if (!IsCurrentBuild(ct, generation, root))
+                return;
+            lock (_pendingLock)
+                foreach (var f in files)
+                    _pendingRebuild[f] = 0;
+            ScheduleDebounceUnderLock(delay ?? TimeSpan.FromSeconds(5));
+        }
     }
 
     /// <summary>前缀搜索：返回所有以 prefix 开头的 cell value 的命中位置。</summary>

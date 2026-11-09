@@ -38,20 +38,16 @@ public partial class NumDesAddIn
 
     private void ExcelApp_WorkbookActivate(Workbook wb)
     {
+        if (_unloading)
+            return;
         PluginLog.Verbose($"[CTP] WorkbookActivate: {wb.Name}, ShowAiText={ShowAiText}");
         App.StatusBar = wb.FullName;
 
         // 工作簿激活时按需启动索引构建（同项目则复用，跨项目则切换）
-        if (!string.IsNullOrEmpty(wb.Path))
-            Task.Run(() => ExcelIndex.ExcelIndexManager.Instance.StartForPath(wb.Path));
+        QueueOwnedIndexStart(wb);
 
-        // WorkbookBeforeClose 在最后一个工作簿关闭时会内部调用 Disable()，
-        // 但不更新 FocusLabelText。新工作簿激活时按用户意图自动恢复。
-        if (FocusLabelText == "聚光灯：开启" && !CrosslightController.IsActive)
-        {
-            PluginLog.Verbose("[crosslight] WorkbookActivate re-enable after last-workbook-close");
-            CrosslightController.Enable(App);
-        }
+        // Restore the stored intent after last-workbook cleanup, not just the caption.
+        RestoreOptionalInteractionControllers(App);
 
         var ctpName = "表格目录";
         if (SheetMenuText == "表格目录：开启")
@@ -70,30 +66,17 @@ public partial class NumDesAddIn
             PluginLog.Verbose($"[CTP] ShowCTP done: {ctpName}");
             if (NumDesCTP.TryGetCTP(ctpName, out var smPane2))
             {
-                var smWin = App.ActiveWindow?.Caption ?? "";
-                smPane2.VisibleStateChange += _ =>
-                {
-                    var smActiveWin = App.ActiveWindow?.Caption ?? "";
-                    PluginLog.Verbose(
-                        $"[CTP][WA] SheetMenu VisibleState: Visible={smPane2.Visible} SamePane={NumDesCTP.TryGetCTP(ctpName, out var smCur) && ReferenceEquals(smCur, smPane2)} CreatedWin={smWin} ActiveWin={smActiveWin}"
-                    );
-                    if (smPane2.Visible || App.Workbooks.Count == 0)
-                        return;
-                    if (!string.IsNullOrEmpty(smWin) && smActiveWin != smWin)
-                        return;
-                    // 2秒防抖：切换过渡中CTP会短暂False再变True，X关闭则永久False
-                    var _smP = smPane2;
-                    StartConfirmCtpClosed(
-                        _smP,
-                        "[CTP][X] SheetMenu X-close confirmed",
-                        () =>
-                        {
-                            SheetMenuText = "表格目录：关闭";
-                            CustomRibbon?.InvalidateControl("SheetMenu");
-                            GlobalValue.SaveValue("SheetMenuText", SheetMenuText);
-                        }
-                    );
-                };
+                WatchPaneClose(
+                    ctpName,
+                    smPane2,
+                    "[CTP][X] SheetMenu X-close confirmed",
+                    () =>
+                    {
+                        SheetMenuText = "表格目录：关闭";
+                        CustomRibbon?.InvalidateControl("SheetMenu");
+                        GlobalValue.SaveValue("SheetMenuText", SheetMenuText);
+                    }
+                );
             }
         }
         else
@@ -120,29 +103,17 @@ public partial class NumDesAddIn
             PluginLog.Verbose($"[CTP] ShowCTP done: {aiCtpName}");
             if (NumDesCTP.TryGetCTP(aiCtpName, out var chatPane2))
             {
-                var chatWin = App.ActiveWindow?.Caption ?? "";
-                chatPane2.VisibleStateChange += _ =>
-                {
-                    var chatActiveWin = App.ActiveWindow?.Caption ?? "";
-                    PluginLog.Verbose(
-                        $"[CTP][WA] Chat VisibleState: Visible={chatPane2.Visible} SamePane={NumDesCTP.TryGetCTP(aiCtpName, out var chatCur) && ReferenceEquals(chatCur, chatPane2)} CreatedWin={chatWin} ActiveWin={chatActiveWin}"
-                    );
-                    if (chatPane2.Visible || App.Workbooks.Count == 0)
-                        return;
-                    if (!string.IsNullOrEmpty(chatWin) && chatActiveWin != chatWin)
-                        return;
-                    var _chatP = chatPane2;
-                    StartConfirmCtpClosed(
-                        _chatP,
-                        "[CTP][X] Chat X-close confirmed",
-                        () =>
-                        {
-                            ShowAiText = "AI对话：关闭";
-                            CustomRibbon?.InvalidateControl("ShowAI");
-                            GlobalValue.SaveValue("ShowAIText", ShowAiText);
-                        }
-                    );
-                };
+                WatchPaneClose(
+                    aiCtpName,
+                    chatPane2,
+                    "[CTP][X] Chat X-close confirmed",
+                    () =>
+                    {
+                        ShowAiText = "AI对话：关闭";
+                        CustomRibbon?.InvalidateControl("ShowAI");
+                        GlobalValue.SaveValue("ShowAIText", ShowAiText);
+                    }
+                );
             }
         }
         else
@@ -168,28 +139,16 @@ public partial class NumDesAddIn
             PluginLog.Verbose($"[CTP] ShowCTP done: {agentCtpName}");
             if (NumDesCTP.TryGetCTP(agentCtpName, out var agentPane2))
             {
-                var agentWin = App.ActiveWindow?.Caption ?? "";
-                agentPane2.VisibleStateChange += _ =>
-                {
-                    var agentActiveWin = App.ActiveWindow?.Caption ?? "";
-                    PluginLog.Verbose(
-                        $"[CTP][WA] Agent VisibleState: Visible={agentPane2.Visible} SamePane={NumDesCTP.TryGetCTP(agentCtpName, out var agCur) && ReferenceEquals(agCur, agentPane2)} CreatedWin={agentWin} ActiveWin={agentActiveWin}"
-                    );
-                    if (agentPane2.Visible || App.Workbooks.Count == 0)
-                        return;
-                    if (!string.IsNullOrEmpty(agentWin) && agentActiveWin != agentWin)
-                        return;
-                    var _agentP = agentPane2;
-                    StartConfirmCtpClosed(
-                        _agentP,
-                        "[CTP][X] Agent X-close confirmed",
-                        () =>
-                        {
-                            _agentMode = false;
-                            CustomRibbon?.InvalidateControl("ShowAIAgent");
-                        }
-                    );
-                };
+                WatchPaneClose(
+                    agentCtpName,
+                    agentPane2,
+                    "[CTP][X] Agent X-close confirmed",
+                    () =>
+                    {
+                        _agentMode = false;
+                        CustomRibbon?.InvalidateControl("ShowAIAgent");
+                    }
+                );
             }
         }
         else
@@ -229,8 +188,10 @@ public partial class NumDesAddIn
         }
     }
 
-    private void ExcelApp_WorkbookBeforeClose(Workbook wb, ref bool cancel)
+    private void ExcelApp_WorkbookBeforeCloseCore(Workbook wb, ref bool cancel)
     {
+        if (_unloading || cancel)
+            return;
         if (App.Workbooks.Count == 1)
         {
             CellSelectChangeTip.Disable();
@@ -1049,7 +1010,11 @@ public partial class NumDesAddIn
                     ? "角色数据预览：关闭"
                     : "角色数据预览：开启";
             CustomRibbon.InvalidateControl("Button14");
-            _cellSelectChangePro ??= new CellSelectChangePro();
+            if (LabelTextRoleDataPreview == "角色数据预览：开启")
+                StartRolePreview(App);
+            else
+                StopRolePreview();
+            SaveRolePreviewIntent();
             App.StatusBar = false;
         }
         else
@@ -2402,6 +2367,7 @@ public partial class NumDesAddIn
             CellSelectChangeTip.Enable(App);
         else
             CellSelectChangeTip.Disable();
+        GlobalValue.SaveValue("LabelText", LabelText);
     }
 
     public void FocusLightOverlay_Click(IRibbonControl control)
@@ -2468,29 +2434,17 @@ public partial class NumDesAddIn
             // 用户手动点 X 关闭时更新 Ribbon 状态
             if (NumDesCTP.TryGetCTP(ctpName, out var sheetPane))
             {
-                var createdWin = App.ActiveWindow?.Caption ?? "";
-                sheetPane.VisibleStateChange += _ =>
-                {
-                    var activeWin = App.ActiveWindow?.Caption ?? "";
-                    PluginLog.Verbose(
-                        $"[CTP] SheetMenu VisibleStateChange: Visible={sheetPane.Visible} Workbooks={App.Workbooks.Count} CreatedWin={createdWin} ActiveWin={activeWin}"
-                    );
-                    if (sheetPane.Visible || App.Workbooks.Count == 0)
-                        return;
-                    if (!string.IsNullOrEmpty(createdWin) && activeWin != createdWin)
-                        return;
-                    var _sp2 = sheetPane;
-                    StartConfirmCtpClosed(
-                        _sp2,
-                        "[CTP][X] SheetMenu(ShowSheetMenu) X-close confirmed",
-                        () =>
-                        {
-                            SheetMenuText = "表格目录：关闭";
-                            CustomRibbon?.InvalidateControl("SheetMenu");
-                            GlobalValue.SaveValue("SheetMenuText", SheetMenuText);
-                        }
-                    );
-                };
+                WatchPaneClose(
+                    ctpName,
+                    sheetPane,
+                    "[CTP][X] SheetMenu(ShowSheetMenu) X-close confirmed",
+                    () =>
+                    {
+                        SheetMenuText = "表格目录：关闭";
+                        CustomRibbon?.InvalidateControl("SheetMenu");
+                        GlobalValue.SaveValue("SheetMenuText", SheetMenuText);
+                    }
+                );
             }
         }
         else
@@ -2624,28 +2578,16 @@ public partial class NumDesAddIn
             // 用户点 X 关掉 CTP 时同步 Ribbon 按钮状态
             if (NumDesCTP.TryGetCTP(ctpName, out var agentPane))
             {
-                var createdWin = App.ActiveWindow?.Caption ?? "";
-                agentPane.VisibleStateChange += _ =>
-                {
-                    var activeWin = App.ActiveWindow?.Caption ?? "";
-                    PluginLog.Verbose(
-                        $"[CTP] Agent VisibleStateChange: Visible={agentPane.Visible} Workbooks={App.Workbooks.Count} CreatedWin={createdWin} ActiveWin={activeWin}"
-                    );
-                    if (agentPane.Visible || App.Workbooks.Count == 0)
-                        return;
-                    if (!string.IsNullOrEmpty(createdWin) && activeWin != createdWin)
-                        return;
-                    var _ap2 = agentPane;
-                    StartConfirmCtpClosed(
-                        _ap2,
-                        "[CTP][X] Agent(ShowAIAgent) X-close confirmed",
-                        () =>
-                        {
-                            _agentMode = false;
-                            CustomRibbon?.InvalidateControl("ShowAIAgent");
-                        }
-                    );
-                };
+                WatchPaneClose(
+                    ctpName,
+                    agentPane,
+                    "[CTP][X] Agent(ShowAIAgent) X-close confirmed",
+                    () =>
+                    {
+                        _agentMode = false;
+                        CustomRibbon?.InvalidateControl("ShowAIAgent");
+                    }
+                );
             }
         }
         else
@@ -2703,29 +2645,17 @@ public partial class NumDesAddIn
                 // 用户点 X 关掉 CTP 时同步 Ribbon 按钮状态
                 if (NumDesCTP.TryGetCTP(ctpName, out var chatPane))
                 {
-                    var createdWin = App.ActiveWindow?.Caption ?? "";
-                    chatPane.VisibleStateChange += _ =>
-                    {
-                        var activeWin = App.ActiveWindow?.Caption ?? "";
-                        PluginLog.Verbose(
-                            $"[CTP] Chat VisibleStateChange: Visible={chatPane.Visible} Workbooks={App.Workbooks.Count} CreatedWin={createdWin} ActiveWin={activeWin}"
-                        );
-                        if (chatPane.Visible || App.Workbooks.Count == 0)
-                            return;
-                        if (!string.IsNullOrEmpty(createdWin) && activeWin != createdWin)
-                            return;
-                        var _cp2 = chatPane;
-                        StartConfirmCtpClosed(
-                            _cp2,
-                            "[CTP][X] Chat(ShowAi) X-close confirmed",
-                            () =>
-                            {
-                                ShowAiText = "AI对话：关闭";
-                                CustomRibbon?.InvalidateControl("ShowAI");
-                                GlobalValue.SaveValue("ShowAIText", ShowAiText);
-                            }
-                        );
-                    };
+                    WatchPaneClose(
+                        ctpName,
+                        chatPane,
+                        "[CTP][X] Chat(ShowAi) X-close confirmed",
+                        () =>
+                        {
+                            ShowAiText = "AI对话：关闭";
+                            CustomRibbon?.InvalidateControl("ShowAI");
+                            GlobalValue.SaveValue("ShowAIText", ShowAiText);
+                        }
+                    );
                 }
             }
             else
@@ -2933,35 +2863,19 @@ public partial class NumDesAddIn
         }
     }
 
-    private static async Task ConfirmCtpClosedAsync(
+    private static Task ConfirmCtpClosedAsync(
         CustomTaskPane pane,
         string logMessage,
-        System.Action onClosed
-    )
-    {
-        await Task.Delay(2000);
-        try
-        {
-            if (pane.Visible)
-                return;
-        }
-        catch (Exception ex)
-        {
-            PluginLog.Verbose($"[CTP] close check skipped: {ex.Message}");
-            return;
-        }
-        ExcelAsyncUtil.QueueAsMacro(() =>
-        {
-            PluginLog.Verbose(logMessage);
-            onClosed();
-        });
-    }
+        System.Action onClosed,
+        Func<bool> ownerIsCurrent
+    ) => NumDesCTP.ConfirmClosedAsync(pane, logMessage, onClosed, ownerIsCurrent);
 
     private static async void StartConfirmCtpClosed(
         CustomTaskPane pane,
         string logMessage,
-        System.Action onClosed
-    ) => await ConfirmCtpClosedAsync(pane, logMessage, onClosed);
+        System.Action onClosed,
+        Func<bool> ownerIsCurrent
+    ) => await ConfirmCtpClosedAsync(pane, logMessage, onClosed, ownerIsCurrent);
 
     private static string WpfInputBox(string prompt, string title)
     {

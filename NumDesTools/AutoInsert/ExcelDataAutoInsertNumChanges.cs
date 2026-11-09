@@ -5,9 +5,32 @@ using MessageBox = System.Windows.MessageBox;
 
 namespace NumDesTools.AutoInsert;
 
-public class ExcelDataAutoInsertNumChanges
+public partial class ExcelDataAutoInsertNumChanges
 {
     private string _excelPath;
+    private readonly Action<string> _log;
+    private readonly Action<string> _error;
+    private readonly NumChangesPerformanceMetrics _metrics;
+
+    public ExcelDataAutoInsertNumChanges()
+    {
+        _log = text => LogDisplay.RecordLine(text);
+        _error = text => MessageBox.Show(text);
+        _metrics = new NumChangesPerformanceMetrics();
+    }
+
+    internal ExcelDataAutoInsertNumChanges(
+        string excelPath,
+        Action<string> log,
+        Action<string> error,
+        NumChangesPerformanceMetrics metrics
+    )
+    {
+        _excelPath = excelPath;
+        _log = log;
+        _error = error;
+        _metrics = metrics;
+    }
 
     private Dictionary<string, (List<object>, List<List<object>>)> GetNumChangesData(
         int startRow,
@@ -58,22 +81,25 @@ public class ExcelDataAutoInsertNumChanges
         using var batch = LargeTableSave.BeginBatch("数值替换");
         foreach (var eachExcelData in data)
         {
+            OfficeOpenXml.ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
             var workBookName = eachExcelData.Key;
             var excelObj = new ExcelDataByEpplus();
             excelObj.GetExcelObj(_excelPath, workBookName);
             if (excelObj.ErrorList.Count > 0)
             {
-                LogDisplay.RecordLine($"[{DateTime.Now}] , {workBookName} 不存在，已跳过（少个#?）");
+                _log($"[{DateTime.Now}] , {workBookName} 不存在，已跳过（少个#?）");
                 continue; // 跳过不存在的工作簿，继续处理后续条目
             }
 
             var changeValueCount = 0;
 
             var sheetTarget = excelObj.Sheet;
-            var excelTarget = excelObj.Excel;
+            using var excelTarget = excelObj.Excel;
+            _metrics.PackageOpens++;
             var keyIndex = eachExcelData.Value.Item1[0]?.ToString();
             var keyIndexRowCount = eachExcelData.Value.Item2.Count;
             var keyIndexCol = excelObj.FindFromCol(sheetTarget, 2, keyIndex);
+            var keyRows = new NumChangesPerformanceRowIndex(sheetTarget, keyIndexCol, _metrics);
 
             for (int j = 1; j < eachExcelData.Value.Item1.Count; j++)
             {
@@ -85,7 +111,7 @@ public class ExcelDataAutoInsertNumChanges
                 var keyTargetCol = excelObj.FindFromCol(sheetTarget, 2, keyTarget);
                 if (keyIndexCol == -1 || keyTargetCol == -1)
                 {
-                    MessageBox.Show(workBookName + "*找不到字段");
+                    _error(workBookName + "*找不到字段");
                     return;
                 }
 
@@ -96,16 +122,12 @@ public class ExcelDataAutoInsertNumChanges
 
                     if (keyIndexValue != null && keyTargetValue != null && keyIndexValue != "")
                     {
-                        var keyIndexRow = excelObj.FindFromRow(
-                            sheetTarget,
-                            keyIndexCol,
-                            keyIndexValue
-                        );
-                        LogDisplay.RecordLine($"[{DateTime.Now}] , {keyIndexValue}");
+                        var keyIndexRow = keyRows.Find(keyIndexValue);
+                        _log($"[{DateTime.Now}] , {keyIndexValue}");
                         if (keyIndexRow == -1)
                         {
-                            MessageBox.Show($"{workBookName} 找不到Id：{keyIndexValue}");
-                            LogDisplay.RecordLine(
+                            _error($"{workBookName} 找不到Id：{keyIndexValue}");
+                            _log(
                                 $"[{DateTime.Now}] , {$"{workBookName} 找不到Id：{keyIndexValue}"}"
                             );
                             return;
@@ -122,6 +144,8 @@ public class ExcelDataAutoInsertNumChanges
                             )
                                 ? number
                                 : keyTargetValue;
+                            if (keyTargetCol == keyIndexCol)
+                                keyRows.Invalidate();
                             changeValueCount++;
                         }
                     }
@@ -129,7 +153,10 @@ public class ExcelDataAutoInsertNumChanges
             }
 
             if (changeValueCount > 0)
+            {
                 LargeTableSave.SaveAndNotify(excelTarget, "数值替换");
+                _metrics.Saves++;
+            }
         }
     }
 
@@ -159,21 +186,13 @@ public class ExcelDataAutoInsertNumChanges
         );
         // 导出全部活动时每个活动都会写一遍相同的表，包一层让条件格式清除提示只在全部结束后弹一次
         using var batch = LargeTableSave.BeginBatch("数值替换");
-        if (tips == MessageBoxResult.Yes)
-        {
-            for (var i = activityRank; i <= activityRankCount; i++)
-            {
-                activityRankRange.Value = i;
-                var data = GetNumChangesData(startRow, indexSheet, startValue, workBook);
-                SetNumChangesData(data);
-            }
-
-            activityRankRange.Value = activityRank;
-        }
-        else
-        {
-            var data = GetNumChangesData(startRow, indexSheet, startValue, workBook);
-            SetNumChangesData(data);
-        }
+        ExportPeriods(
+            tips == MessageBoxResult.Yes,
+            activityRank,
+            activityRankCount,
+            period => activityRankRange.Value = period,
+            () => CalculatePeriodDependencies(workBook),
+            () => GetNumChangesData(startRow, indexSheet, startValue, workBook)
+        );
     }
 }

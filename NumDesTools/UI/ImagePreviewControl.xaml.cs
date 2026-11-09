@@ -28,9 +28,9 @@ namespace NumDesTools.UI
                 imageDict.Select(kv => new ImageItemViewModel
                 {
                     DataId = kv.Key,
-                    ImageId = kv.Value[1],
-                    ImagePath = kv.Value[2],
-                    ImageContent = kv.Value[0],
+                    ImageId = kv.Value?.ElementAtOrDefault(1) ?? string.Empty,
+                    ImagePath = kv.Value?.ElementAtOrDefault(2) ?? string.Empty,
+                    ImageContent = kv.Value?.ElementAtOrDefault(0) ?? string.Empty,
                 })
             );
             DataContext = this;
@@ -117,6 +117,7 @@ namespace NumDesTools.UI
         public string ImageContent { get; set; }
         public string DataId { get; set; }
         public BitmapImage Thumbnail { get; private set; }
+        public string ImageStatus { get; private set; } = string.Empty;
 
         private string _imagePath;
         public string ImagePath
@@ -139,13 +140,21 @@ namespace NumDesTools.UI
             _thumbnailCts = new CancellationTokenSource();
             var requestId = Interlocked.Increment(ref _thumbnailRequestId);
             var imagePath = ImagePath;
+            Thumbnail = null;
+            OnPropertyChanged(nameof(Thumbnail));
+            ImageStatus = string.IsNullOrEmpty(imagePath) ? "图片未找到" : string.Empty;
+            OnPropertyChanged(nameof(ImageStatus));
+            if (string.IsNullOrEmpty(imagePath))
+                return;
+            var missingImage = false;
 
             try
             {
                 var bitmap = await Task.Run(
                     () =>
                     {
-                        if (!File.Exists(imagePath))
+                        missingImage = !File.Exists(imagePath);
+                        if (missingImage)
                         {
                             var sourcePath = Path.GetDirectoryName(imagePath);
                             imagePath = Path.Combine(sourcePath, "默认.gif");
@@ -166,13 +175,18 @@ namespace NumDesTools.UI
                     return;
                 Thumbnail = bitmap;
                 OnPropertyChanged(nameof(Thumbnail));
+                ImageStatus = missingImage ? "图片未找到" : string.Empty;
+                OnPropertyChanged(nameof(ImageStatus));
             }
             catch (OperationCanceledException)
             { /* 正常取消 */
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                MessageBox.Show($"缩略图加载失败: {ex.Message}");
+                if (requestId != Volatile.Read(ref _thumbnailRequestId))
+                    return;
+                ImageStatus = missingImage ? "图片未找到" : "图片加载失败";
+                OnPropertyChanged(nameof(ImageStatus));
             }
         }
 

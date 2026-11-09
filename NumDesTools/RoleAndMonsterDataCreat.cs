@@ -9,47 +9,85 @@ namespace NumDesTools;
 /// <summary>
 /// 卡牌英雄与怪物数据生成类
 /// </summary>
-public class CellSelectChangePro
+public partial class CellSelectChangePro : IDisposable
 {
     public CellSelectChangePro()
     {
-        AppServices.App.SheetSelectionChange += GetCellValueMulti;
+        Enable(AppServices.App);
     }
 
-    private static void GetCellValueMulti(object sh, Range range)
+    private void GetCellValueMulti(object sh, Range range)
     {
-        Worksheet ws2 = AppServices.App.ActiveSheet;
+        var app = _app;
+        var generation = _generation;
+        if (app is null || !IsCurrentPreview(app, generation))
+            return;
+        Worksheet ws2 = app.ActiveSheet;
+        if (!IsCurrentPreview(app, generation))
+            return;
         var name = ws2.Name;
+        if (!IsCurrentPreview(app, generation))
+            return;
         if (name == "角色基础")
         {
             if (NumDesAddIn.LabelTextRoleDataPreview != "角色数据预览：开启")
                 return;
-            if (range.Row < 16 || range.Column is < 5 or > 21)
+            var row = range.Row;
+            if (!IsCurrentPreview(app, generation))
+                return;
+            // Preserve the original short-circuit: an invalid row never reads Column.
+            var validColumn = false;
+            if (row >= 16)
             {
-                AppServices.App.StatusBar = "当前行不是角色数据行，另选一行";
+                var column = range.Column;
+                if (!IsCurrentPreview(app, generation))
+                    return;
+                validColumn = column is >= 5 and <= 21;
+            }
+            if (row < 16 || !validColumn)
+            {
+                app.StatusBar = "当前行不是角色数据行，另选一行";
             }
             else
             {
-                var roleName = ws2.Cells[range.Row, 5].Value2;
+                var cells = ws2.Cells;
+                if (!IsCurrentPreview(app, generation))
+                    return;
+                var dataRow = range.Row;
+                if (!IsCurrentPreview(app, generation))
+                    return;
+                var roleCell = (Range)cells[dataRow, 5];
+                if (!IsCurrentPreview(app, generation))
+                    return;
+                var roleName = roleCell.Value2;
+                if (!IsCurrentPreview(app, generation))
+                    return;
                 if (roleName != null)
                 {
-                    ws2.Range["X1"].Value2 = roleName;
-                    AppServices.App.StatusBar =
+                    var previewCell = ws2.Range["X1"];
+                    if (!IsCurrentPreview(app, generation))
+                        return;
+                    previewCell.Value2 = roleName;
+                    if (!IsCurrentPreview(app, generation))
+                        return;
+                    var status =
                         "角色：【" + roleName + "】数据已经更新，右侧查看~！~→→→→→→→→→→→→→→→~！~";
+                    if (!IsCurrentPreview(app, generation))
+                        return;
+                    app.StatusBar = status;
                 }
                 else
                 {
-                    AppServices.App.StatusBar = "当前行没有角色数据，另选一行";
+                    app.StatusBar = "当前行没有角色数据，另选一行";
                 }
             }
         }
         else
         {
-            NumDesAddIn.LabelTextRoleDataPreview = "角色数据预览：关闭";
-#pragma warning disable CA1416
-            NumDesAddIn.CustomRibbon.InvalidateControl("Button14");
-#pragma warning restore CA1416
-            AppServices.App.StatusBar = "当前非【角色基础】表，数据预览功能关闭";
+            var stoppedGeneration = StopPreview();
+            NotifyAutomaticallyDisabled(app, stoppedGeneration);
+            if (IsCurrentAutomaticStop(app, stoppedGeneration))
+                app.StatusBar = "当前非【角色基础】表，数据预览功能关闭";
         }
     }
 }

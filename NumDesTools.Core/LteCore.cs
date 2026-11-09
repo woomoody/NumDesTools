@@ -17,7 +17,8 @@ internal static class LteCore
         Dictionary<string, Dictionary<string, List<string>>> strDictionary,
         Dictionary<string, List<string>> baseData,
         string id,
-        string itemId
+        string itemId,
+        LteCollectRowContext? collectRowContext = null
     )
     {
         var cellRealValue = cellModelValue ?? string.Empty;
@@ -124,7 +125,8 @@ internal static class LteCore
                             funDy4,
                             funDy5,
                             baseData,
-                            id
+                            id,
+                            collectRowContext
                         ),
 
                     // 取动态值---非高级模式下直接取通配符值
@@ -587,7 +589,8 @@ internal static class LteCore
         string funDy4,
         string funDy5,
         Dictionary<string, List<string>> baseData,
-        string id
+        string id,
+        LteCollectRowContext? context = null
     )
     {
         funDy1 = string.IsNullOrEmpty(funDy1) ? "1" : funDy1;
@@ -628,7 +631,7 @@ internal static class LteCore
         // 首次登记
         var idCollect = collectRowId.ToString();
 
-        int findIndexFirst = idList.FindIndex(f => f == collectRowId.ToString());
+        int findIndexFirst = context?.FindFirst(idList, idCollect) ?? idList.IndexOf(idCollect);
 
         if (findIndexFirst != -1)
         {
@@ -674,7 +677,8 @@ internal static class LteCore
         {
             collectRowId += int.Parse(funDy1);
 
-            int findIndex = idList.FindIndex(f => f == collectRowId.ToString());
+            var nextId = collectRowId.ToString();
+            int findIndex = context?.FindFirst(idList, nextId) ?? idList.IndexOf(nextId);
 
             if (findIndex != -1)
             {

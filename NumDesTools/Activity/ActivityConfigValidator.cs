@@ -31,13 +31,7 @@ namespace NumDesTools.Activity;
 public static class ActivityConfigValidator
 {
     // ─── 规则配置文件路径（我的文档\NumDesTools\Config\ActivityTableRules.json）──────
-    private static string RulesFilePath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "NumDesTools",
-            "Config",
-            "ActivityTableRules.json"
-        );
+    private static string RulesFilePath => ActivityRulesPath.Resolve();
 
     // Lua 错误中行号的正则：[string "..."]:42:
     private static readonly Regex LuaErrorLineRegex = new(
@@ -1219,6 +1213,7 @@ public static class ActivityConfigValidator
             sb.Append($"{id},");
         sb.AppendLine("}");
         sb.AppendLine();
+        sb.AppendLine(ActivityValidationLua.LandmarkPrefixes);
 
         sb.AppendLine(
             @"
@@ -1517,7 +1512,7 @@ local function _checkClientData(actId, actData)
             -- bundleName is the parent dir; prefabs live one level deeper — _checkPrefab recurses one level.
             if Tables.LandmarkBuilding then
                 local _lbc = 0
-                for _lbid, _lb in pairs(Tables.LandmarkBuilding) do
+                for _lbid, _lb in _landmarksFor(_actId_s) do
                     if type(_lb) ~= 'table' then goto _lb_next end
                     if string.sub(tostring(_lbid), 1, #_actId_s) ~= _actId_s then goto _lb_next end
                     _lbc = _lbc + 1
@@ -1727,6 +1722,7 @@ end
             sb.AppendLine(
                 "local function _shouldCheck(id) return _filter[tostring(id)] == true end"
             );
+            sb.AppendLine(ActivityValidationLua.FilteredRows);
         }
         else
         {
@@ -1756,8 +1752,8 @@ end
 
             sb.AppendLine($"-- ════ 校验：{table.Name} ({table.Desc}) ════");
             sb.AppendLine($"if type({localVar}) == \"table\" then");
-            sb.AppendLine($"    for _id, _row in pairs({localVar}) do");
-            sb.AppendLine($"        if not _shouldCheck(_id) then goto _next_{localVar} end");
+            var iterator = filterIds is { Count: > 0 } ? "_filteredRows" : "pairs";
+            sb.AppendLine($"    for _id, _row in {iterator}({localVar}) do");
             sb.AppendLine();
 
             foreach (var field in table.Fields)

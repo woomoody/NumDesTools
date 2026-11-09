@@ -1,5 +1,6 @@
-using OfficeOpenXml;
 using NumDesTools.ConflictResolver;
+using NumDesTools.Editing;
+using OfficeOpenXml;
 
 namespace NumDesTools.Sync;
 
@@ -22,6 +23,9 @@ internal static class XlsxCrossSync
     private const string RootAKey = "XlsxSyncRootA";
     private const string RootBKey = "XlsxSyncRootB";
     private const string SuffixAKey = "XlsxSyncSuffixA";
+    private const string SourceDiskNotice =
+        "只读取来源文件已保存到磁盘的数据，Excel 中未保存的修改不会参与同步。\n"
+        + "如需同步最新修改，请取消并先在 Excel 保存来源文件。\n\n";
 
     // a 侧文件名可能比 b 侧多一个后缀（比如 ActivityClientData_Update.xlsx ↔ ActivityClientData.xlsx），
     // 后缀留空则要求两侧文件名完全一致。
@@ -199,18 +203,30 @@ internal static class XlsxCrossSync
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
 
-        confirmSync ??= text => MessageBox.Show(text, "跨表同步 - 预览确认", MessageBoxButtons.OKCancel) == DialogResult.OK;
+        confirmSync ??= text =>
+            MessageBox.Show(text, "跨表同步 - 预览确认", MessageBoxButtons.OKCancel)
+            == DialogResult.OK;
         notify ??= text => MessageBox.Show(text, "跨表同步");
 
         // Capture before opening either package, not after the confirmation dialog.
-        var sourceVersion = FileVersionSnapshot.Capture(fromPath);
+        // Read the saved source on disk, never the active workbook's unsaved COM state.
+        var sourceVersion = FileVersionSnapshot.CaptureReadOnlySource(fromPath);
         var targetVersion = FileVersionSnapshot.Capture(toPath);
         using var fromPkg = new ExcelPackage(new FileInfo(fromPath));
         using var toPkg = new ExcelPackage(new FileInfo(toPath));
 
         if (reverse)
         {
-            ExecuteColumnSync(fromPkg, toPkg, toPath, scope, confirmSync, notify, sourceVersion, targetVersion);
+            ExecuteColumnSync(
+                fromPkg,
+                toPkg,
+                toPath,
+                scope,
+                confirmSync,
+                notify,
+                sourceVersion,
+                targetVersion
+            );
             return;
         }
 
@@ -280,6 +296,8 @@ internal static class XlsxCrossSync
             previews.Add((fromSheet.Name, u, i, d));
         }
 
+        // The source permits an existing Excel writer; never show a stale disk preview.
+        sourceVersion.EnsureUnchanged("来源");
         var totalUpdates = previews.Sum(p => p.Updates);
         var totalInserts = previews.Sum(p => p.Inserts);
         var totalDeleted = previews.Sum(p => p.Deleted);
@@ -300,6 +318,7 @@ internal static class XlsxCrossSync
         var scopeNote = scope.SheetName is null ? "" : "\n（当前选中了整行/整列，仅同步选中范围）";
         var confirm = confirmSync(
             $"正向 a→b{scopeNote}\n{detail}\n\n"
+                + SourceDiskNotice
                 + "新增行只会写入 id 列 + 同步列，其余列留空需自行补全。\n"
                 + "源第1列标注「删除」的行，若对侧存在同 key 会被整行删除。\n"
                 + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？"
@@ -402,6 +421,7 @@ internal static class XlsxCrossSync
             )
             .ToList();
 
+        sourceVersion.EnsureUnchanged("来源");
         var detail = string.Join(
             "\n",
             previews.Select(p =>
@@ -411,6 +431,7 @@ internal static class XlsxCrossSync
         var scopeNote = scope.SheetName is null ? "" : "\n（当前选中了整列，仅同步选中范围）";
         var confirm = confirmSync(
             $"反向 b→a 列结构同步{scopeNote}\n{detail}\n\n"
+                + SourceDiskNotice
                 + "只新增列头（字段名/类型/标签），数据只回填 a 中已存在的 id 行，不新增行，a 独有列不受影响。\n"
                 + $"确认后原地覆写 {Path.GetFileName(toPath)}（git 可回溯）。是否继续？"
         );
@@ -421,7 +442,9 @@ internal static class XlsxCrossSync
             ApplyColumnSync(fromSheet, toSheet, fromColIdx, names);
 
         SavePreviewedSync(toPkg, toPath, sourceVersion, targetVersion, notify);
-        notify($"列同步完成：新增 {previews.Sum(p => p.Names.Count)} 列，共 {previews.Sum(p => p.Matched)} 行被回填");
+        notify(
+            $"列同步完成：新增 {previews.Sum(p => p.Names.Count)} 列，共 {previews.Sum(p => p.Matched)} 行被回填"
+        );
     }
 
     // 统计 target 中有多少行的 id 在 source 里也存在（即会被回填的行数，仅预览用，不修改任何数据）。
@@ -473,21 +496,38 @@ internal static class XlsxCrossSync
         }
     }
 
-    private static void SavePreviewedSync(ExcelPackage pkg, string path,
-        FileVersionSnapshot sourceVersion, FileVersionSnapshot targetVersion, Action<string> notify)
+    private static void SavePreviewedSync(
+        ExcelPackage pkg,
+        string path,
+        FileVersionSnapshot sourceVersion,
+        FileVersionSnapshot targetVersion,
+        Action<string> notify
+    )
     {
         sourceVersion.EnsureUnchanged("来源");
         targetVersion.EnsureUnchanged("目标");
         var removed = LargeTableSave.StripConditionalFormats(pkg, onlySheets: null);
-        var result = XlsxEditor.AtomicFileWriter.Write(path, temp =>
-        {
-            pkg.SaveAs(new FileInfo(temp));
-            Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
-            sourceVersion.EnsureUnchanged("来源");
-        }, targetVersion);
+        var result = XlsxEditor.AtomicFileWriter.Write(
+            path,
+            temp =>
+            {
+                pkg.SaveAs(new FileInfo(temp));
+                Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(temp);
+                sourceVersion.EnsureUnchanged("来源");
+            },
+            targetVersion
+        );
         if (!result.Succeeded)
-            throw new InvalidOperationException("同步保存失败，目标文件未替换，请重新预览。", result.Error);
-        if (LargeTableSave.Notice(new Dictionary<string, int> { [Path.GetFileName(path)] = removed }) is { } notice)
+            throw new InvalidOperationException(
+                "同步保存失败，目标文件未替换，请重新预览。",
+                result.Error
+            );
+        if (
+            LargeTableSave.Notice(
+                new Dictionary<string, int> { [Path.GetFileName(path)] = removed }
+            ) is
+            { } notice
+        )
             notify(notice);
     }
 
@@ -513,15 +553,22 @@ internal static class XlsxCrossSync
         }
     }
 
-    private static Dictionary<string, int> ReadUniqueKeyRows(ExcelWorksheet sheet, int keyCol, string role)
+    private static Dictionary<string, int> ReadUniqueKeyRows(
+        ExcelWorksheet sheet,
+        int keyCol,
+        string role
+    )
     {
         var keys = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var row = DataStartRow; row <= (sheet.Dimension?.End.Row ?? 0); row++)
         {
             var key = sheet.Cells[row, keyCol].Text?.Trim();
-            if (string.IsNullOrEmpty(key)) continue;
+            if (string.IsNullOrEmpty(key))
+                continue;
             if (!keys.TryAdd(key, row))
-                throw new InvalidOperationException($"{role} Sheet「{sheet.Name}」重复 key「{key}」（行 {keys[key]}、{row}），请修复后重新预览。");
+                throw new InvalidOperationException(
+                    $"{role} Sheet「{sheet.Name}」重复 key「{key}」（行 {keys[key]}、{row}），请修复后重新预览。"
+                );
         }
         return keys;
     }
@@ -597,30 +644,24 @@ internal static class XlsxCrossSync
         if (preview)
             return (updateOps.Count, insertOps.Count, deleteRows.Count);
 
-        // 2a. 删除标记行（倒序，修正后续行号）
+        var rowMap = new PhysicalRowMap(target.Dimension?.End.Row ?? DataStartRow - 1);
+        var deleted = deleteRows.ToHashSet();
         deleteRows.Sort((a, b) => b.CompareTo(a));
         foreach (var rowToDel in deleteRows)
         {
             target.DeleteRow(rowToDel);
-            for (int i = 0; i < updateOps.Count; i++)
-                if (updateOps[i].TargetRow > rowToDel)
-                    updateOps[i] = (updateOps[i].TargetRow - 1, updateOps[i].SourceRow);
+            rowMap.AddAfter(rowToDel, -1);
         }
 
-        // 2b. 原地更新
+        // Existing row identities remain in original coordinates until each write.
         foreach (var (targetRow, sourceRow) in updateOps)
         foreach (var col in syncCols)
-            target.Cells[targetRow, targetColIdx[col]].Value = source
+            target.Cells[rowMap.Current(targetRow), targetColIdx[col]].Value = source
                 .Cells[sourceRow, sourceColIdx[col]]
                 .Value;
 
-        // 2c. 分组插入：按 Key 前缀找同组最后一行插入其后；找不到同组或目标为空则追加末尾
-        // 锚点行一次性从 targetKeyRow 按前缀分组算出来（O(rows)），而不是每插入一行就整表反向扫一次
-        // （O(inserts*rows)——插入几千行时是主要耗时来源，见「大文件备份」还原大表的性能问题）。
-        // targetKeyRow 在插入循环开始前就已建好，跟旧的逐行 FindSourceRowBlur 扫的是同一份"插入前"
-        // 的表状态，语义等价。
         var prefixLastRow = targetKeyRow
-            .Where(kv => kv.Key.Length >= groupPrefixLen)
+            .Where(kv => !deleted.Contains(kv.Value) && kv.Key.Length >= groupPrefixLen)
             .GroupBy(kv => kv.Key[..groupPrefixLen])
             .ToDictionary(g => g.Key, g => g.Max(kv => kv.Value));
 
@@ -639,19 +680,26 @@ internal static class XlsxCrossSync
             }
             groupedInserts.Add((baseRow, op.Key, op.SourceRow));
         }
-        groupedInserts.Sort((a, b) => a.BaseRow.CompareTo(b.BaseRow));
-
-        int rowOffset = 0;
-        foreach (var (baseRow, key, sourceRow) in groupedInserts)
+        // OrderBy is stable: equal anchors preserve the source's same-group order.
+        foreach (var group in groupedInserts.OrderBy(op => op.BaseRow).GroupBy(op => op.BaseRow))
         {
-            int writeRow = baseRow + 1 + rowOffset;
-            target.InsertRow(writeRow, 1);
-            rowOffset++;
-            target.Cells[writeRow, targetKeyCol].Value = key;
-            foreach (var col in syncCols)
-                target.Cells[writeRow, targetColIdx[col]].Value = source
-                    .Cells[sourceRow, sourceColIdx[col]]
-                    .Value;
+            var rows = group.ToList();
+            var writeRow = WorksheetRowBatches.InsertAfter(
+                target,
+                rowMap,
+                group.Key,
+                rows.Count,
+                false
+            );
+            foreach (var (_, key, sourceRow) in rows)
+            {
+                target.Cells[writeRow, targetKeyCol].Value = key;
+                foreach (var col in syncCols)
+                    target.Cells[writeRow, targetColIdx[col]].Value = source
+                        .Cells[sourceRow, sourceColIdx[col]]
+                        .Value;
+                writeRow++;
+            }
         }
 
         foreach (var (key, sourceRow) in tailInserts)

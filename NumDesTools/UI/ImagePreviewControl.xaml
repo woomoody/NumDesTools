@@ -61,13 +61,22 @@
                             BorderThickness="1">
                             <StackPanel>
                                 <!--  图片  -->
-                                <Image
-                                    Width="150"
-                                    Height="100"
-                                    Cursor="Hand"
-                                    MouseLeftButtonDown="OpenPopup"
-                                    Source="{Binding Thumbnail}"
-                                    ToolTip="点击放大" />
+                                <Grid Width="150" Height="100">
+                                    <Image
+                                        Width="150"
+                                        Height="100"
+                                        Cursor="Hand"
+                                        MouseLeftButtonDown="OpenPopup"
+                                        Source="{Binding Thumbnail}"
+                                        ToolTip="点击放大" />
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                        IsHitTestVisible="False"
+                                        Text="{Binding ImageStatus}"
+                                        TextWrapping="Wrap" />
+                                </Grid>
                                 <ui:TextBlock
                                     HorizontalAlignment="Center"
                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"

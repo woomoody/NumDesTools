@@ -232,6 +232,8 @@
 
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WPF-UI" Version="4.3.0" />
+    <!-- 4.3.0 registers shared framework TextBlock DPs and fails after Excel-DNA reload.
+         Keep this compatible version until WpfUiLoadContextTests passes with an upgrade. -->
+    <PackageReference Include="WPF-UI" Version="4.2.0" />
   </ItemGroup>
 </Project>

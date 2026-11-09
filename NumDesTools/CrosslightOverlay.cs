@@ -14,7 +14,7 @@ namespace NumDesTools;
 /// 聚光灯 overlay：在独立 STA 线程上绘制整行/整列半透明色条，
 /// 坐标通过 ActivePane.PointsToScreenPixelsX/Y 精确对齐单元格，键盘导航也能跟随。
 /// </summary>
-internal sealed class CrosslightOverlay : IDisposable
+internal sealed partial class CrosslightOverlay : IDisposable
 {
     private static readonly Color RowColor = Color.FromArgb(255, 200, 50);
     private static readonly Color ColColor = Color.FromArgb(50, 160, 255);
@@ -27,10 +27,15 @@ internal sealed class CrosslightOverlay : IDisposable
     {
         get
         {
-            if (_instance != null)
-                return _instance;
+            var existing = Volatile.Read(ref _instance);
+            if (existing != null)
+                return existing;
             lock (_instanceLock)
-                return _instance ??= new CrosslightOverlay();
+            {
+                if (_instance is null && !CrosslightController.IsActive)
+                    throw new InvalidOperationException("Crosslight owner can only be created by an active Enable.");
+                return _instance ??= Create();
+            }
         }
     }
 
@@ -64,35 +69,12 @@ internal sealed class CrosslightOverlay : IDisposable
         EnsureStaThread();
     }
 
-    private void EnsureStaThread()
-    {
-        lock (_staLock)
-        {
-            if (_staThread is { IsAlive: true })
-                return;
-
-            _staThread = new Thread(() =>
-            {
-                _bandForm = new RowColBandForm();
-                System.Windows.Forms.Application.Run();
-            })
-            {
-                IsBackground = true,
-                Name = "CrosslightOverlay-STA",
-            };
-            _staThread.SetApartmentState(ApartmentState.STA);
-            _staThread.Start();
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (_bandForm is null && sw.ElapsedMilliseconds < 2000)
-                Thread.Sleep(10);
-        }
-    }
+    private void EnsureStaThread() => StartStaOwner();
 
     public void UpdateCross(Range target, bool forced = false)
     {
         // 宏体首行闸门：读任何 COM 之前作废，封死入队→执行之间的 TOCTOU 窗口。
-        if (CrosslightController.ShouldSuppressMacro())
+        if (_disposeRequested || CrosslightController.ShouldSuppressMacro())
         {
             PluginLog.Verbose("[crosslight] UpdateCross suppressed");
             return;
@@ -211,64 +193,17 @@ internal sealed class CrosslightOverlay : IDisposable
 
         if (!inGrid)
         {
-            _bandForm?.BeginInvoke((System.Action)(() => _bandForm?.HideBands()));
+            PostDisplay(() => _bandForm?.HideBands());
             return;
         }
 
-        _bandForm?.BeginInvoke(
-            (System.Action)(
-                () =>
-                {
-                    _bandForm.SetExcelHwnd(excelHwnd);
-                    _bandForm.ShowBands(cellRect, gridRect);
-                }
-            )
-        );
-    }
-
-    public void ClearCross()
-    {
-        _bandForm?.BeginInvoke((System.Action)(() => _bandForm?.HideBands()));
-    }
-
-    /// <summary>
-    /// 把 action 派发到 STA 消息线程执行（供 CrosslightController 安装 WinEventHook 用）。
-    /// </summary>
-    public void BeginInvokeOnSta(System.Action action) => _bandForm?.BeginInvoke(action);
-
-    public void Dispose()
-    {
-        // 先取出引用再置 null，lambda 用局部变量，避免与 BeginInvoke 竞态
-        var form = _bandForm;
-        _bandForm = null;
-        try
+        PostDisplay(() =>
         {
-            form?.BeginInvoke(
-                (System.Action)(
-                    () =>
-                    {
-                        try
-                        {
-                            form.Close();
-                            System.Windows.Forms.Application.ExitThread();
-                        }
-                        catch { }
-                    }
-                )
-            );
-        }
-        catch { }
-    }
-
-    public static void DisposeInstance()
-    {
-        CrosslightOverlay? old;
-        lock (_instanceLock)
-        {
-            old = _instance;
-            _instance = null;
-        }
-        old?.Dispose();
+            var form = _bandForm;
+            if (form is null) return;
+            form.SetExcelHwnd(excelHwnd);
+            form.ShowBands(cellRect, gridRect);
+        });
     }
 
     // ── Win32 helpers ────────────────────────────────────────────────────────
@@ -338,7 +273,7 @@ internal sealed class CrosslightOverlay : IDisposable
 
     // ── RowColBandForm ────────────────────────────────────────────────────────
 
-    private sealed class RowColBandForm : Form
+    private sealed partial class RowColBandForm : Form
     {
         private const int GwlExstyle = -20;
         private const int WsExLayered = 0x00080000;
@@ -446,7 +381,7 @@ internal sealed class CrosslightOverlay : IDisposable
             OnFocusCheck(null, EventArgs.Empty);
         }
 
-        private void OnFocusCheck(object? sender, EventArgs e)
+        private void CheckFocus(object? sender, EventArgs e)
         {
             if (_excelHwnd == IntPtr.Zero)
                 return;
@@ -630,7 +565,7 @@ internal sealed class CrosslightOverlay : IDisposable
 
 // ── CrosslightController ─────────────────────────────────────────────────────
 
-internal static class CrosslightController
+internal static partial class CrosslightController
 {
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -654,7 +589,7 @@ internal static class CrosslightController
         uint eventMin,
         uint eventMax,
         IntPtr hmodWinEventProc,
-        WinEventDelegate lpfnWinEventProc,
+        CrosslightWinEventCallback lpfnWinEventProc,
         uint idProcess,
         uint idThread,
         uint dwFlags
@@ -688,18 +623,8 @@ internal static class CrosslightController
     private const uint WinEventOutofcontext = 0x0000;
     private const uint WinEventSkipownprocess = 0x0002;
 
-    private delegate void WinEventDelegate(
-        IntPtr hWinEventHook,
-        uint eventType,
-        IntPtr hwnd,
-        int idObject,
-        int idChild,
-        uint dwEventThread,
-        uint dwmsEventTime
-    );
-
     private static Application? _app;
-    private static bool _active;
+    private static volatile bool _active;
     private static Range? _lastTarget;
     private static IntPtr _excelHwnd = IntPtr.Zero;
     private static volatile bool _paused;
@@ -719,10 +644,6 @@ internal static class CrosslightController
     // Excel 原生对话框（Find/Replace、格式等）激活时置 true，防止 refreshTimer COM 调用并发
     private static volatile bool _nativeDialogActive;
 
-    // WinEventHook 相关字段
-    private static IntPtr _winEventHook = IntPtr.Zero;
-    private static WinEventDelegate? _winEventProc; // 必须持有强引用，防 GC 回收后回调崩溃
-
     // WinEvent HIDE 后的延迟释放计时器（与 _refreshTimer 是不同的两个对象）
     private static System.Timers.Timer? _resumeDelayTimer;
 
@@ -732,12 +653,12 @@ internal static class CrosslightController
 
     private static System.Timers.Timer? _refreshTimer;
 
-    public static bool IsActive => _active;
+    public static bool IsActive => _active && !_shutdown;
 
     public static void Pause()
     {
         _paused = true;
-        CrosslightOverlay.Instance.ClearCross();
+        CrosslightOverlay.Existing?.ClearCross();
     }
 
     public static void Resume()
@@ -815,7 +736,7 @@ internal static class CrosslightController
     // 统一宏抑制闸门：入队前调一次 + 宏体首行调一次，封死 TOCTOU 时间窗。
     // _editing 由 WinEvent 权威管理，保留两道 Win32 探测作为纯防御兜底。
     internal static bool ShouldSuppressMacro() =>
-        _paused || _editing || _nativeDialogActive || IsExcelEditFocused() || IsExcelCaretActive();
+        !IsActive || _paused || _editing || _nativeDialogActive || IsExcelEditFocused() || IsExcelCaretActive();
 
     internal static void SetNativeDialogActive(bool active) => _nativeDialogActive = active;
 
@@ -852,58 +773,6 @@ internal static class CrosslightController
     }
 
     // ── WinEventHook ──────────────────────────────────────────────────────────
-
-    // 必须在有消息泵的线程（STA 线程）调用，才能让 OUTOFCONTEXT 回调正常投递。
-    // 通过 CrosslightOverlay.Instance.BeginInvokeOnSta(InstallCommentHook) 派发。
-    private static void InstallCommentHook()
-    {
-        if (_excelHwnd == IntPtr.Zero || _winEventHook != IntPtr.Zero)
-            return;
-        uint excelTid = GetWindowThreadProcessId(_excelHwnd, IntPtr.Zero);
-        _winEventProc = OnWinEvent;
-        _winEventHook = SetWinEventHook(
-            EventObjectShow,
-            EventObjectHide,
-            IntPtr.Zero,
-            _winEventProc,
-            0,
-            excelTid,
-            WinEventOutofcontext | WinEventSkipownprocess
-        );
-        PluginLog.Verbose(
-            $"[crosslight] WinEventHook installed tid={excelTid} hook={_winEventHook}"
-        );
-    }
-
-    private static void UninstallCommentHook()
-    {
-        if (_winEventHook != IntPtr.Zero)
-        {
-            UnhookWinEvent(_winEventHook);
-            _winEventHook = IntPtr.Zero;
-        }
-        // 不立即 null _winEventProc：WINEVENT_OUTOFCONTEXT 回调是 PostMessage 到 STA 队列的，
-        // UnhookWinEvent 后队列里仍可能有 pending callback，立即 null 会让 GC 回收 delegate，
-        // 下次回调执行时 function pointer 失效 → STA 线程崩溃。
-        // 将 null 操作 BeginInvoke 到 STA 线程，保证在所有 pending callback 执行完后才释放引用。
-        var keepAlive = _winEventProc;
-        try
-        {
-            CrosslightOverlay.Instance.BeginInvokeOnSta(() =>
-            {
-                _ = keepAlive; // 让 GC 保留到此 lambda 执行完
-                _winEventProc = null;
-            });
-        }
-        catch
-        {
-            _winEventProc = null; // overlay 已销毁时退路
-        }
-        _resumeDelayTimer?.Stop();
-        _resumeDelayTimer?.Dispose();
-        _resumeDelayTimer = null;
-        PluginLog.Verbose("[crosslight] UninstallCommentHook done");
-    }
 
     private static void OnWinEvent(
         IntPtr hWinEventHook,
@@ -943,7 +812,7 @@ internal static class CrosslightController
                 // generation 前进：让已入队的 HIDE 回调检测到 mismatch 后自我失效
                 System.Threading.Interlocked.Increment(ref _resumeGen);
                 SetEditing(true); // SHOW：立即关闸，同时 SetEditing 内部停 _refreshTimer
-                CrosslightOverlay.Instance.ClearCross();
+                CrosslightOverlay.Existing?.ClearCross();
             }
             else // EventObjectHide
             {
@@ -953,23 +822,8 @@ internal static class CrosslightController
                 // 捕获 generation：回调执行时若值已变（SHOW 到来），则为 stale 直接丢弃
                 var expectedGen = System.Threading.Interlocked.Increment(ref _resumeGen);
                 _resumeDelayTimer = new System.Timers.Timer(400) { AutoReset = false };
-                _resumeDelayTimer.Elapsed += (_, _) =>
-                {
-                    try
-                    {
-                        if (_resumeGen != expectedGen)
-                            return; // SHOW 已到来，此回调已过期
-                        SetEditing(false); // 同时 SetEditing 内部重启 _refreshTimer
-                        if (_active)
-                            Resume();
-                    }
-                    catch (Exception ex)
-                    {
-                        PluginLog.Write(
-                            $"[crosslight] resumeDelayTimer EX: {ex.GetType().Name} {ex.Message}"
-                        );
-                    }
-                };
+                var resume = CreateResumeAction(Volatile.Read(ref _activationGeneration), expectedGen);
+                _resumeDelayTimer.Elapsed += (_, _) => resume();
                 _resumeDelayTimer.Start();
             }
         }
@@ -979,119 +833,18 @@ internal static class CrosslightController
         }
     }
 
-    // ── Enable / Disable ─────────────────────────────────────────────────────
-
-    public static void Enable(Application app)
-    {
-        if (_active)
-        {
-            TriggerCurrent();
-            return;
-        }
-        PluginLog.Verbose("[crosslight] Enable start");
-        _active = true;
-        _app = app;
-        _excelHwnd = (IntPtr)app.Hwnd;
-        _lastTarget = null; // 清除上一个会话的旧 Range，防止 Timer 在 QueueAsMacro 就绪前调用抛 NRE
-
-        app.SheetSelectionChange += OnSelectionChange;
-        app.SheetBeforeDoubleClick += OnSheetBeforeDoubleClick;
-        app.WindowDeactivate += OnWindowDeactivate;
-        app.WorkbookDeactivate += OnWorkbookDeactivate;
-        app.WindowActivate += OnWindowActivate;
-        app.SheetActivate += OnSheetActivate;
-        app.SheetDeactivate += OnSheetDeactivate;
-        app.WorkbookBeforeClose += OnWorkbookBeforeClose;
-
-        _refreshTimer = new System.Timers.Timer(250) { AutoReset = true };
-        _refreshTimer.Elapsed += (_, _) =>
-        {
-            try
-            {
-                if (_lastTarget is null || _app is null)
-                    return;
-                // 入队前闸门：编辑态下不投递宏
-                if (ShouldSuppressMacro())
-                {
-                    System.Threading.Interlocked.Increment(ref _suppressedTotal);
-                    return;
-                }
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    if (_lastTarget is null || _app is null)
-                        return;
-                    try
-                    {
-                        System.Threading.Interlocked.Increment(ref _updateCrossTotal);
-                        // 二次校验：封死入队→执行之间用户打开批注的 TOCTOU 窗口，
-                        // 读任何 COM 之前再判断一次，为 true 则作废。
-                        if (ShouldSuppressMacro() || !IsExcelForeground(_excelHwnd))
-                            return;
-                        CrosslightOverlay.Instance.UpdateCross(_lastTarget, forced: true);
-                    }
-                    catch (Exception ex)
-                    {
-                        PluginLog.Write(
-                            $"[crosslight] refreshTimer QueueAsMacro EX: {ex.GetType().Name} {ex.Message}"
-                        );
-                    }
-                });
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Write(
-                    $"[crosslight] refreshTimer Elapsed EX: {ex.GetType().Name} {ex.Message}"
-                );
-            }
-        };
-        _refreshTimer.Start();
-
-        // 必须派发到 STA 消息线程，才能让 WINEVENT_OUTOFCONTEXT 回调正常投递
-        CrosslightOverlay.Instance.BeginInvokeOnSta(InstallCommentHook);
-
-        TriggerCurrent();
-    }
-
-    public static void Disable()
-    {
-        UninstallCommentHook();
-
-        if (!_active || _app == null)
-            return;
-        _active = false;
-
-        _app.SheetSelectionChange -= OnSelectionChange;
-        _app.SheetBeforeDoubleClick -= OnSheetBeforeDoubleClick;
-        _app.WindowDeactivate -= OnWindowDeactivate;
-        _app.WorkbookDeactivate -= OnWorkbookDeactivate;
-        _app.WindowActivate -= OnWindowActivate;
-        _app.SheetActivate -= OnSheetActivate;
-        _app.SheetDeactivate -= OnSheetDeactivate;
-        _app.WorkbookBeforeClose -= OnWorkbookBeforeClose;
-
-        _refreshTimer?.Stop();
-        _refreshTimer?.Dispose();
-        _refreshTimer = null;
-        _lastTarget = null;
-        _editing = false;
-        _excelHwnd = IntPtr.Zero;
-
-        CrosslightOverlay.Instance.ClearCross();
-        _app = null;
-    }
-
     private static void TriggerCurrent()
     {
-        ExcelAsyncUtil.QueueAsMacro(() =>
+        QueueCurrentMacro(() =>
         {
             if (ShouldSuppressMacro())
                 return;
             try
             {
-                if (AppServices.App.Selection is Range sel)
+                if (_app?.Selection is Range sel)
                 {
                     _lastTarget = sel;
-                    CrosslightOverlay.Instance.UpdateCross(sel);
+                    CrosslightOverlay.Existing?.UpdateCross(sel);
                 }
             }
             catch (Exception ex)
@@ -1105,7 +858,7 @@ internal static class CrosslightController
 
     private static void OnSelectionChange(object sh, Range target)
     {
-        if (AppServices.App.CutCopyMode != 0)
+        if (!IsActive || _app is null || _app.CutCopyMode != 0)
             return;
         _lastTarget = target;
         // inline 单元格编辑（非批注）结束后，SelectionChange 触发且 caret 已消失。
@@ -1114,7 +867,7 @@ internal static class CrosslightController
             SetEditing(false);
         if (ShouldSuppressMacro())
             return;
-        ExcelAsyncUtil.QueueAsMacro(() => CrosslightOverlay.Instance.UpdateCross(target));
+        QueueCurrentMacro(() => CrosslightOverlay.Existing?.UpdateCross(target));
     }
 
     // BeforeDoubleClick 不再直接置位 _editing：
@@ -1126,13 +879,13 @@ internal static class CrosslightController
     }
 
     private static void OnWindowDeactivate(object wb, object wn) =>
-        CrosslightOverlay.Instance.ClearCross();
+        CrosslightOverlay.Existing?.ClearCross();
 
-    private static void OnWorkbookDeactivate(object wb) => CrosslightOverlay.Instance.ClearCross();
+    private static void OnWorkbookDeactivate(object wb) => CrosslightOverlay.Existing?.ClearCross();
 
     // Bug3：WindowActivate 经 QueueAsMacro 延迟一个宏周期，等 Excel 完成渲染再触发
     private static void OnWindowActivate(object wb, object wn) =>
-        ExcelAsyncUtil.QueueAsMacro(() =>
+        QueueCurrentMacro(() =>
         {
             try
             {
@@ -1147,7 +900,7 @@ internal static class CrosslightController
         });
 
     private static void OnSheetActivate(object sh) =>
-        ExcelAsyncUtil.QueueAsMacro(() =>
+        QueueCurrentMacro(() =>
         {
             try
             {
@@ -1161,8 +914,8 @@ internal static class CrosslightController
             }
         });
 
-    private static void OnSheetDeactivate(object sh) => CrosslightOverlay.Instance.ClearCross();
+    private static void OnSheetDeactivate(object sh) => CrosslightOverlay.Existing?.ClearCross();
 
     private static void OnWorkbookBeforeClose(Workbook wb, ref bool cancel) =>
-        CrosslightOverlay.Instance.ClearCross();
+        CrosslightOverlay.Existing?.ClearCross();
 }

@@ -44,6 +44,7 @@ public class ExcelSearchIndex
     public List<string> Sheets { get; set; } = new();
 
     /// <summary>所有 (fileId, sheetId) 组合，用于 sheet 名搜索</summary>
+    [JsonRequired]
     public List<(int FileId, int SheetId)> AllSheets { get; set; } = new();
 
     /// <summary>文件相对路径 → MD5，用于增量判断</summary>
@@ -77,7 +78,55 @@ public class ExcelSearchIndex
     /// <summary>构建前缀查询用的有序数组（索引 ready 后调用一次即可）</summary>
     public void BuildSortedKeys()
     {
-        SortedKeys = Exact.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        // Exact 仍是兼容的可变字典：必须验证 key 集合，不能仅按 Count 猜测未变。
+        if (SortedKeys != null && HasSameKeys(SortedKeys))
+            return;
+        var sorted = Exact.Keys.ToArray();
+        Array.Sort(sorted, StringComparer.Ordinal);
+        SortedKeys = sorted;
+    }
+
+    internal void ReuseSortedKeys(ExcelSearchIndex previous)
+    {
+        if (previous.SortedKeys is not { } sorted || !previous.HasSameKeys(sorted))
+            return;
+        if (HasSameKeys(sorted))
+        {
+            SortedKeys = sorted;
+            return;
+        }
+
+        // 只排序新增 key，再与旧的有序 key 做归并；移除的 key 不写入新数组。
+        // 不构造第二份全局 HashSet，也不为百万旧 key 分配 OrderBy 索引/缓冲。
+        var added = new List<string>();
+        foreach (var key in Exact.Keys)
+            if (!previous.Exact.ContainsKey(key))
+                added.Add(key);
+        added.Sort(StringComparer.Ordinal);
+        var merged = new string[Exact.Count];
+        var next = 0;
+        var written = 0;
+        foreach (var key in sorted)
+        {
+            if (!Exact.ContainsKey(key))
+                continue;
+            while (next < added.Count && string.CompareOrdinal(added[next], key) < 0)
+                merged[written++] = added[next++];
+            merged[written++] = key;
+        }
+        while (next < added.Count)
+            merged[written++] = added[next++];
+        SortedKeys = merged;
+    }
+
+    private bool HasSameKeys(string[] sorted)
+    {
+        if (sorted.Length != Exact.Count)
+            return false;
+        foreach (var key in sorted)
+            if (!Exact.ContainsKey(key))
+                return false;
+        return true;
     }
 
     /// <summary>
@@ -189,7 +238,45 @@ public class ExcelSearchIndex
     {
         WriteIndented = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters = { new SheetPairConverter() },
     };
+
+    // Keep format 2's transactional scan contract and public tuple API. Do not enable
+    // IncludeFields globally: default STJ wrote these tuples as {}, and those caches
+    // must be rejected, not silently turned into legitimate-looking (0, 0) pairs.
+    private sealed class SheetPairConverter : JsonConverter<(int FileId, int SheetId)>
+    {
+        public override (int FileId, int SheetId) Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        )
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            var pair = document.RootElement;
+            if (
+                pair.ValueKind != JsonValueKind.Object
+                || !pair.TryGetProperty("FileId", out var file)
+                || !pair.TryGetProperty("SheetId", out var sheet)
+                || !file.TryGetInt32(out var fileId)
+                || !sheet.TryGetInt32(out var sheetId)
+            )
+                throw new JsonException("AllSheets requires explicit integer FileId and SheetId.");
+            return (fileId, sheetId);
+        }
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            (int FileId, int SheetId) value,
+            JsonSerializerOptions options
+        )
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("FileId", value.FileId);
+            writer.WriteNumber("SheetId", value.SheetId);
+            writer.WriteEndObject();
+        }
+    }
 
     /// <summary>
     /// 先写临时文件再替换正式文件，防止写入中断导致 JSON 损坏。
@@ -268,7 +355,15 @@ public class ExcelSearchIndex
             var idx = JsonSerializer.Deserialize<ExcelSearchIndex>(gz, _opts);
             if (idx?.FormatVersion != CurrentFormatVersion)
                 return null;
-            idx?.RebuildLookups();
+            if (
+                idx.AllSheets is null
+                || idx.AllSheets.Any(pair =>
+                    (uint)pair.FileId >= (uint)idx.Files.Count
+                    || (uint)pair.SheetId >= (uint)idx.Sheets.Count
+                )
+            )
+                throw new JsonException("AllSheets references missing file/sheet pool entries.");
+            idx.RebuildLookups();
             return idx;
         }
         catch (Exception ex)

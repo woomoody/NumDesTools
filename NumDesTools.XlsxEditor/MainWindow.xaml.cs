@@ -595,15 +595,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (filePath is null)
             return;
 
+        // Closing must publish/validate live editor text before treating this file as clean.
+        if (!TryCommitClosingEdits(_sheets.Values.Where(s => s.FilePath == filePath)))
+            return;
+
         if (_dirtyFiles.Contains(filePath))
         {
             Tabs.SelectedItem = wbTab; // 切到该工作簿，让 SaveCurrentFileAsync 取到当前 sheet
-            var result = MessageBox.Show(
-                this,
+            var result = AskToSaveChanges(
                 $"{Path.GetFileName(filePath)} 有未保存的更改，是否保存？",
-                "关闭工作簿",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question
+                "关闭工作簿"
             );
             switch (result)
             {
@@ -708,7 +709,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>
     /// P3.2 新加载路径：一次性流式把每个非 <c>#</c> 前缀、非空 sheet 读进 <see cref="ColumnStore"/>。
-    /// 用 <see cref="ColumnStoreExcelLoader.Load"/>（Sylvan 单趟前向扫描），不再首屏 200 行 + 后台逐行
+    /// 用 <see cref="ColumnStoreExcelLoader.LoadAll"/>（同一 Sylvan reader 顺序读完各 sheet），不再首屏 200 行 + 后台逐行
     /// Dispatcher.Invoke 灌 DataTable。批注（comment）当前不随流式加载读取（Sylvan 只读值），
     /// 故 comments 为空字典——批注提示是已知降级，见 status.md。
     /// </summary>
@@ -720,19 +721,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     )> BuildStoresFromExcel(string path)
     {
         var result = new List<(string, ColumnStore, Dictionary<(int Row, int Col), string>, int)>();
-        foreach (var sheetName in OoxmlLazyReader.ReadSheetNames(path))
+        foreach (var (sheetName, store) in ColumnStoreExcelLoader.LoadAll(path))
         {
-            if (sheetName.StartsWith('#'))
-            {
-                continue;
-            }
-
-            var store = ColumnStoreExcelLoader.Load(path, sheetName);
-            if (store.RowCount is 0 || store.ColumnCount is 0)
-            {
-                continue;
-            }
-
             result.Add(
                 (sheetName, store, new Dictionary<(int Row, int Col), string>(), store.RowCount)
             );
@@ -924,7 +914,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var newValue = (args.EditingElement as TextBox)?.Text ?? string.Empty;
             if (oldValue == newValue)
                 return;
-            var state = CurrentSheetState;
+            var state = FindEditOwner(grid, store);
             if (state is null)
                 return;
             // 写回 ColumnStore（RowView 索引器 set → SetCell 标脏）。DataGrid 提交时会自己写回，
@@ -934,7 +924,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 new CellBatchAction([new CellEditRecord(rowIndex, colIndex, oldValue, newValue)])
             );
             state.RedoStack.Clear();
-            MarkCurrentFileDirty();
+            MarkEditedFileDirty(state);
 
             // P13：修复编辑态残留的 MaxHeight，强制重新测量行高
             _ = grid.Dispatcher.BeginInvoke(
@@ -1651,6 +1641,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // P4: 在 UI 线程从 ColumnStore 组装写回计划（纯数据，不把 Store 传进后台线程）。
         // 无结构变更(StructureChanged=false) → 只写 DirtyCells（增量）；有结构变更 → 整表全量写回。
         var savedStores = _sheets.Values.Where(s => s.FilePath == filePath).ToList();
+        if (!TryCommitSaveEdits(savedStores))
+        {
+            StatusText.Text = "无法保存：单元格或行编辑尚未通过验证，请更正后重试（文件未写入）";
+            return false;
+        }
+
         var plans = savedStores
             .Select(s =>
             {
@@ -1687,7 +1683,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 try
                 {
-                    // 原子写：先尝试增量OOXML写回（只patch脏格的sheet XML entry，2.4x提速），
+                    // 原子写：先尝试流式增量 OOXML（仅压缩改动 sheet，其余 entry 透传压缩 payload），
                     // 失败（结构变更/稀疏格不存在）fallback 到 EPPlus 全量写回（保留格式+剥离图表公式）。
                     // 成功后 AtomicFileWriter 用 File.Replace 原子替换到原文件，不生成 .bak（git 管备份）。
                     var result = AtomicFileWriter.Write(
@@ -1726,28 +1722,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
         catch (Exception ex)
         {
-            var logPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                "workspace",
-                "xlsx-editor-save-error.log"
-            );
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-                File.AppendAllText(
-                    logPath,
-                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}\n\n"
-                );
-            }
-            catch { }
-
-            MessageBox.Show(
-                this,
-                $"保存失败：{ex.Message}\n\n详细信息已写入：{logPath}",
-                "保存错误",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error
-            );
+            ReportSaveFailure(ex);
             return false;
         }
         finally
@@ -2406,7 +2381,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 ])
             );
             state.RedoStack.Clear();
-            MarkCurrentFileDirty();
+            MarkEditedFileDirty(state);
 
             // P13：修复编辑态残留的 MaxHeight，强制重新测量行高
             _ = grid.Dispatcher.BeginInvoke(
@@ -3274,6 +3249,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
     {
+        // A live TextBox edit has not raised CellEditEnding or _dirtyFiles yet.
+        // Validate every closing grid before the clean/no-prompt decision or load cancellation.
+        if (!TryCommitClosingEdits(_sheets.Values))
+        {
+            e.Cancel = true;
+            return;
+        }
+
         foreach (var state in _sheets.Values)
         {
             state.LoadCts?.Cancel();
@@ -3283,12 +3266,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         e.Cancel = true; // 取消本次关闭，等用户确认后决定
         var files = string.Join(", ", _dirtyFiles.Select(Path.GetFileName));
-        var result = MessageBox.Show(
-            this,
+        var result = AskToSaveChanges(
             $"以下文件有未保存的更改：\n{files}\n\n是否保存当前文件？",
-            "未保存的更改",
-            MessageBoxButton.YesNoCancel,
-            MessageBoxImage.Question
+            "未保存的更改"
         );
         switch (result)
         {

@@ -20,13 +20,7 @@ namespace NumDesTools.Activity;
 public static class ActivityRulesUpdater
 {
     // ── 路径 ─────────────────────────────────────────────────────────────────
-    private static string RulesFilePath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "NumDesTools",
-            "Config",
-            "ActivityTableRules.json"
-        );
+    private static string RulesFilePath => ActivityRulesPath.Resolve();
 
     // 优先用已缓存的 Unity 项目根，别人机器上项目目录不叫 C:\M1Work\Code 也能找到
     private static string LuaRoot =>

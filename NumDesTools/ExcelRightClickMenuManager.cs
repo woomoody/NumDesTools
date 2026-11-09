@@ -9,7 +9,7 @@ using CommandBar = Microsoft.Office.Core.CommandBar;
 namespace NumDesTools;
 
 [SupportedOSPlatform("windows")]
-public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
+public partial class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 {
     private readonly Application _excelApp =
         excelApp ?? throw new ArgumentNullException(nameof(excelApp));
@@ -24,7 +24,9 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
     // 强引用住当前挂在菜单上的按钮，防止 .NET GC 在"创建到被点击"这段窗口期把 RCW 收走
     // 导致 Click 事件派发不到 —— 见 AddSafeButton 里的详细说明。
-    private readonly List<CommandBarButton> _liveButtons = [];
+    private readonly Dictionary<CommandBarButton, OwnedMenuButton> _liveButtons = new(
+        ReferenceEqualityComparer.Instance
+    );
 
     // 记录"上次实际应用到 CommandBar 上"的按钮集合（含目标是哪个bar），SelectionChange 和
     // BeforeRightClick 都靠它判断这次要不要真的碰 COM。初始为 null，保证第一次一定重建一次。
@@ -64,6 +66,8 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
     private void RebuildIfContextChanged(object sender, Range target, string source)
     {
+        if (_disposed)
+            return;
         var sw = Stopwatch.StartNew();
 
         // 判断选择范围类型 → 对应菜单栏
@@ -100,43 +104,14 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
     private const string BtnTagPrefix = "NumDesTools_";
 
-    // 不手动调用 Marshal.ReleaseComObject：对 foreach 枚举拿到的 COM 对象强制释放引用计数是
-    // Office 互操作里的已知反模式——同一个底层 COM 接口指针可能还被别的 RCW（比如 Excel 自己内部
-    // 的缓存）引用着，强制释放会导致那些引用变成"已从 RCW 分离"而报错，报错又被下面 catch{} 静默
-    // 吞掉，表现就是这次清理/重建没有真正成功但看不出来——多次右键里偶尔正常、偶尔失败，正好对应
-    // "点好几次才响应"这个症状。这里的 CommandBarButton 对象让 .NET GC 自然回收即可，插件是长驻
-    // 进程，不差这点 RCW 释放延迟。
+    // Only the retained ownership ledger authorizes deletion. A Tag prefix is not
+    // instance identity: a replacement or another add-in instance may share it.
+    // Leave borrowed RCWs to GC; never ReleaseComObject on the shared host objects.
     private void CleanExistingButtons(CommandBar commandBar)
     {
-        var toDelete = new List<CommandBarControl>();
-        foreach (var item in commandBar.Controls)
-        {
-            try
-            {
-                if (
-                    item is CommandBarControl control
-                    && control.Tag?.StartsWith(BtnTagPrefix) == true
-                )
-                    toDelete.Add(control);
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Verbose($"扫描右键菜单旧按钮失败: {ex.Message}");
-            }
-        }
-        foreach (var control in toDelete)
-        {
-            try
-            {
-                control.Delete();
-            }
-            catch (Exception ex)
-            {
-                PluginLog.Verbose($"删除右键菜单旧按钮失败: {ex.Message}");
-            }
-        }
-        // 旧按钮已经从 CommandBar 上删掉了，强引用也一起放开，允许被 GC 回收
-        _liveButtons.Clear();
+        RetireOwnedMenuButtons();
+        if (_liveButtons.Count != 0)
+            throw new InvalidOperationException("Previous menu cleanup is still pending.");
     }
 
     // 纯计算，不碰 CommandBar：只算出"这次上下文应该显示哪些按钮"，供上层跟"当前菜单上
@@ -389,6 +364,8 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
     private void AddSafeButton(CommandBar commandBar, ButtonConfig config, int position = 1)
     {
+        if (_disposed)
+            return;
         try
         {
             var control = commandBar.Controls.Add(
@@ -409,7 +386,8 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
             // 可能在这个更长的窗口期把它的 RCW 收走，导致 Click 事件在 COM 层面根本没派发过来
             // （实测现象：菜单显示正确但点击不执行，日志里连 Click 触发都没记录到）。
             // 用这份列表强引用住，防止被回收；CleanExistingButtons 时清空，让已删除的旧按钮可回收。
-            _liveButtons.Add(button);
+            var lifetime = new OwnedMenuButton(commandBar);
+            _liveButtons.Add(button, lifetime);
 
             button.Tag = BtnTagPrefix + config.Tag;
             button.Caption = "[策] " + config.Caption;
@@ -426,8 +404,16 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
             // 包装点击事件
             var buttonTag = config.Tag;
-            button.Click += (CommandBarButton btn, ref bool cancel) =>
+            _CommandBarButtonEvents_ClickEventHandler click = (
+                CommandBarButton btn,
+                ref bool cancel
+            ) =>
             {
+                if (_disposed)
+                {
+                    cancel = true;
+                    return;
+                }
                 PluginLog.Verbose($"[右键菜单][Click] 触发 tag={buttonTag}");
                 // 防抖检查——只防同一个按钮的连续误触发，不跟其它按钮共享时间戳。
                 var now = DateTime.Now;
@@ -443,6 +429,8 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
                 SafeExecuteWithCommonControls(config.Handler, btn, ref cancel);
             };
+            button.Click += click;
+            lifetime.Handler = click;
         }
         catch (Exception ex)
         {
@@ -527,16 +515,11 @@ public class ExcelRightClickMenuManager(Application excelApp) : IDisposable
 
     public void Dispose()
     {
-        if (_excelApp != null)
-        {
-            try
-            {
-                _excelApp.ScreenUpdating = true;
-                _excelApp.Calculation = XlCalculation.xlCalculationAutomatic;
-            }
-            catch (COMException) { }
-            Marshal.ReleaseComObject(_excelApp);
-        }
+        // Excel-DNA owns the shared Application RCW. Releasing it here invalidates
+        // the add-in's event cleanup and other owners; disposal must not reset the
+        // user's Calculation or ScreenUpdating settings either.
+        _disposed = true;
+        RetireOwnedMenuButtons();
     }
 
     private record ButtonConfig(

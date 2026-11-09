@@ -222,39 +222,49 @@ public partial class ExcelUdf
             ignoreEmpty = "TRUE";
         if (isOutline == "")
             isOutline = "TRUE";
-        // 拼接结果
-        var result = Empty;
-        // 分隔符处理
-        var delimiterList = delimiter.ToCharArray().Select(c => c.ToString()).ToArray();
-        if (delimiterList.Length < 3)
+        if (delimiter.Length < 3)
             throw new ArgumentException("分隔符至少需要三个字符，例如: {,}");
 
-        // 将所有范围转换为二维数组list
-        var allValues = new List<object[]>();
+        // Keep views over the original arrays instead of allocating flattened copies. Validate
+        // every range's type before checking lengths, preserving the legacy exception order.
+        var allValues = new List<(object[,] Values, int Columns, int RowLower, int ColLower)>();
         foreach (var range in ranges)
         {
             if (range.ToString() == "ExcelErrorValue")
                 continue;
             if (range is object[,] rangeObj)
-                allValues.Add(rangeObj.Cast<object>().ToArray());
+                allValues.Add(
+                    (
+                        rangeObj,
+                        rangeObj.GetLength(1),
+                        rangeObj.GetLowerBound(0),
+                        rangeObj.GetLowerBound(1)
+                    )
+                );
             else
                 throw new ArgumentException("输入的范围必须是二维数组");
         }
-
         if (allValues.Count == 0)
-            return "";
+            return Empty;
 
-        // 确保所有范围的长度一致
-        var maxLength = allValues.Max(arr => arr.Length);
-        if (allValues.Any(arr => arr.Length != maxLength))
-            throw new ArgumentException("所有单元格范围的长度必须一致");
+        var length = allValues[0].Values.Length;
+        foreach (var range in allValues)
+            if (range.Values.Length != length)
+                throw new ArgumentException("所有单元格范围的长度必须一致");
 
-        for (var i = 0; i < maxLength; i++)
+        var result = new StringBuilder();
+        if (isOutline == "TRUE")
+            result.Append(delimiter[0]);
+        var hasRows = false;
+        for (var index = 0; index < length; index++)
         {
-            var rowValues = new List<string>();
-            foreach (var rangeValues in allValues)
+            var hasValues = false;
+            foreach (var range in allValues)
             {
-                var value = rangeValues[i];
+                var value = range.Values[
+                    range.RowLower + index / range.Columns,
+                    range.ColLower + index % range.Columns
+                ];
                 if (ignoreEmpty == "TRUE")
                 {
                     var isExcelEmpty = value is ExcelEmpty;
@@ -263,27 +273,26 @@ public partial class ExcelUdf
                     if (isExcelEmpty || isStringEmpty || isExcelError)
                         continue;
                 }
-
-                rowValues.Add(value?.ToString() ?? Empty);
+                if (!hasValues)
+                {
+                    if (hasRows)
+                        result.Append(delimiter[1]);
+                    result.Append(delimiter[0]);
+                }
+                else
+                    result.Append(delimiter[1]);
+                result.Append(value?.ToString() ?? Empty);
+                hasValues = true;
             }
-
-            // 拼接每一行的值
-            if (rowValues.Count > 0)
-                result +=
-                    delimiterList[0]
-                    + Join(delimiterList[1], rowValues)
-                    + delimiterList[2]
-                    + delimiter[1];
+            if (hasValues)
+            {
+                result.Append(delimiter[2]);
+                hasRows = true;
+            }
         }
-
-        // 去掉最后一个多余的分隔符
-        if (!IsNullOrEmpty(result))
-            result = result.Substring(0, result.Length - 1);
-
         if (isOutline == "TRUE")
-            result = delimiterList[0] + result + delimiterList[2];
-
-        return result;
+            result.Append(delimiter[2]);
+        return result.ToString();
     }
 
     [ExcelFunction(

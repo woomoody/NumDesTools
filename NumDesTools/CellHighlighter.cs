@@ -29,7 +29,7 @@ internal static class ViewportHelper
         if (visible == null)
             return usedRange;
 
-        return AppServices.App.Intersect(usedRange, visible) ?? usedRange;
+        return AppServices.App.Intersect(usedRange, visible);
     }
 }
 
@@ -38,26 +38,28 @@ internal static class ViewportHelper
 /// 染色前记录每格原始颜色，清除时精确还原，不破坏用户已有背景色。
 /// 搜索范围限制在当前视口，避免大表卡顿。
 /// </summary>
-internal static class CellHighlighter
+internal static partial class CellHighlighter
 {
-    private static readonly List<(Range Cell, int ColorIndex, object Color)> _lastHighlighted = [];
-    private static Worksheet _lastSheet;
+    private static HighlightColorSession? _session;
+    private static CellHighlightComSurface? _surface;
+
+    internal static bool HasPendingRestoration => _session?.HasPendingRestoration == true;
 
     public static void Highlight(Worksheet ws, Range target)
     {
+        var screenUpdating = App.ScreenUpdating;
         App.ScreenUpdating = false;
         try
         {
-            ClearPrevious(ws);
-
+            ClearPrevious();
+            if (_session is not null)
+                return; // Preserve a pending restoration before starting another highlight.
             var searchValue = target.Cells[1, 1].Text as string;
             if (string.IsNullOrEmpty(searchValue))
                 return;
-
             var searchRange = ViewportHelper.GetViewportRange(ws);
             if (searchRange is null)
                 return;
-
             var first = searchRange.Find(
                 searchValue,
                 LookIn: XlFindLookIn.xlValues,
@@ -66,118 +68,102 @@ internal static class CellHighlighter
             );
             if (first == null)
                 return;
-
+            var matches = new List<HighlightCell>();
             var firstAddress = first.Address;
             var current = first;
             do
             {
-                var colorIndex = (int)current.Interior.ColorIndex;
-                var originalColor =
-                    colorIndex == (int)XlColorIndex.xlColorIndexNone
-                        ? null
-                        : current.Interior.Color;
-                current.Interior.Color = AppServices.Config.Ui.HighlightColor;
-                _lastHighlighted.Add((current, colorIndex, originalColor));
+                matches.Add(new(current.Row, current.Column));
                 current = searchRange.FindNext(current);
             } while (current != null && current.Address != firstAddress);
-
-            _lastSheet = ws;
+            var surface = new CellHighlightComSurface(App, ws);
+            _surface = surface;
+            _session = new HighlightColorSession(surface.Read, surface.Write);
+            _session.Refresh(matches, new(false, AppServices.Config.Ui.HighlightColor));
         }
         finally
         {
-            App.ScreenUpdating = true;
+            App.ScreenUpdating = screenUpdating;
         }
     }
 
     public static void ClearAll()
     {
+        var screenUpdating = App.ScreenUpdating;
         App.ScreenUpdating = false;
         try
         {
-            ClearPrevious(null);
+            ClearPrevious();
         }
         finally
         {
-            App.ScreenUpdating = true;
+            App.ScreenUpdating = screenUpdating;
         }
     }
 
-    private static void ClearPrevious(Worksheet ws)
+    private static void ClearPrevious()
     {
-        if (_lastHighlighted.Count == 0)
-            return;
-
-        if (ws != null && _lastSheet != null && _lastSheet != ws)
+        try
         {
-            _lastHighlighted.Clear();
-            _lastSheet = null;
-            return;
+            if (_surface?.IsOwnerOpen() == false)
+                _session?.Discard();
+            else
+                _session?.Clear();
         }
-
-        foreach (var (cell, colorIndex, originalColor) in _lastHighlighted)
+        finally
         {
-            try
+            if (_session?.HasPendingRestoration != true)
             {
-                if (colorIndex == (int)XlColorIndex.xlColorIndexNone)
-                    cell.Interior.ColorIndex = XlColorIndex.xlColorIndexNone;
-                else
-                    cell.Interior.Color = originalColor;
-            }
-            catch
-            {
-                // 单元格可能已失效，忽略
+                _session = null;
+                _surface = null;
             }
         }
-
-        _lastHighlighted.Clear();
-        _lastSheet = null;
     }
 
     private static Application App => AppServices.App;
 }
 
-internal static class CellHighlightController
+internal static partial class CellHighlightController
 {
-    private static Application _app;
+    private static Application? _app;
     private static bool _active;
 
     public static void Enable(Application app)
     {
-        if (_active)
+        if (_active && ReferenceEquals(_app, app))
             return;
-        _active = true;
-        _app = app;
-        app.SheetSelectionChange += OnSelectionChange;
-        app.SheetDeactivate += OnSheetDeactivate;
-        app.WorkbookDeactivate += OnWorkbookDeactivate;
-        app.WorkbookBeforeClose += OnWorkbookBeforeClose;
+        if (AttachSubscriptions(app))
+            _active = true;
     }
 
     public static void Disable()
     {
-        if (!_active || _app is null)
-            return;
         _active = false;
-        _app.SheetSelectionChange -= OnSelectionChange;
-        _app.SheetDeactivate -= OnSheetDeactivate;
-        _app.WorkbookDeactivate -= OnWorkbookDeactivate;
-        _app.WorkbookBeforeClose -= OnWorkbookBeforeClose;
-        CellHighlighter.ClearAll();
-        _app = null;
+        if (_app is null)
+            return;
+        RetryPendingRestoration();
     }
 
     private static void OnSelectionChange(object sh, Range target)
     {
+        if (!_active)
+        {
+            RetryPendingRestoration();
+            return;
+        }
         if (AppServices.App.CutCopyMode != 0)
             return;
         if (sh is Worksheet ws)
             CellHighlighter.Highlight(ws, target);
     }
 
-    private static void OnSheetDeactivate(object sh) => CellHighlighter.ClearAll();
+    private static void OnSheetDeactivate(object sh) => RetryPendingRestoration();
 
-    private static void OnWorkbookDeactivate(object wb) => CellHighlighter.ClearAll();
+    private static void OnWorkbookDeactivate(object wb) => RetryPendingRestoration();
 
-    private static void OnWorkbookBeforeClose(Workbook wb, ref bool cancel) =>
-        CellHighlighter.ClearAll();
+    private static void OnWorkbookBeforeClose(Workbook wb, ref bool cancel)
+    {
+        if (!cancel)
+            RetryPendingRestoration();
+    }
 }

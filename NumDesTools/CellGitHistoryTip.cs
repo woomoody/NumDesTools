@@ -12,29 +12,11 @@ using Timer = System.Windows.Forms.Timer;
 namespace NumDesTools;
 
 /// <summary>
-/// "谁的锅"气泡的一条历史变更记录（供 FillRichText 着色渲染）。
-/// sha 可为空（lua 反推路径无 sha）。
-/// NewBranch/OldBranch：diff 两端所在分支（init-only，不改主构造参数以兼容 lua 路径调用）。
-/// </summary>
-internal sealed record CellHistoryEntry(
-    string Sha,
-    string Date,
-    string Author,
-    string Msg,
-    string OldVal,
-    string NewVal
-)
-{
-    public string NewBranch { get; init; } = "";
-    public string OldBranch { get; init; } = "";
-};
-
-/// <summary>
 /// "谁的锅"气泡薄适配类：持有 WPF 气泡窗口 + Excel 滚动检测 timer。
 /// 对外 API 不变（Instance/ShowBubble/ClearBubble/DisposeInstance），
 /// 实际渲染交给 CellHistoryBubbleWindow（WPF + WPF-UI，零 Excel 依赖，可独立编译）。
 /// </summary>
-public sealed class CellGitHistoryTip
+public sealed partial class CellGitHistoryTip
 {
     private readonly CellHistoryBubbleWindow _window;
     private readonly Timer _scrollTimer;
@@ -50,10 +32,11 @@ public sealed class CellGitHistoryTip
         _window = new CellHistoryBubbleWindow();
         _scrollTimer = new Timer { Interval = 150 };
         _scrollTimer.Tick += OnScrollCheck;
+        _window.Closed += OnWindowClosed;
     }
 
     /// <summary>显示带历史记录的富文本气泡（着色渲染）。锁定时跳过，保持钉住的内容。</summary>
-    internal void ShowBubble(List<CellHistoryEntry> results)
+    internal void ShowBubble(IReadOnlyList<CellHistoryEntry> results)
     {
         CellHistoryBubbleWindow.EnsureWpfInitialized();
         _scrollTimer.Stop();
@@ -98,6 +81,7 @@ public sealed class CellGitHistoryTip
 
     public void ClearBubble()
     {
+        CellGitHistoryController.InvalidateRefresh();
         _scrollTimer.Stop();
         _window.Hide();
         _hasAnchor = false;
@@ -106,6 +90,7 @@ public sealed class CellGitHistoryTip
     /// <summary>强制关闭气泡（无视锁定，停 timer + 隐藏并清空）。不受 IsLocked 拦截。</summary>
     internal void ForceCloseBubble()
     {
+        CellGitHistoryController.InvalidateRefresh();
         _scrollTimer.Stop();
         _window.ForceClose();
         _hasAnchor = false;
@@ -122,11 +107,12 @@ public sealed class CellGitHistoryTip
 
     public static void DisposeInstance()
     {
-        if (_instance is null)
+        CellGitHistoryController.InvalidateRefresh();
+        var instance = _instance;
+        if (instance is null)
             return;
-        _instance._scrollTimer.Dispose();
-        _instance._window.Close();
-        _instance = null;
+        instance._window.Close();
+        instance.ReleaseWindowResources();
     }
 }
 
@@ -188,8 +174,10 @@ internal static class CellGitHistoryService
 
                     // 先立刻显示"搜索中"气泡，让用户知道已在查询
                     ExcelAsyncUtil.QueueAsMacro(() =>
-                        CellGitHistoryTip.Instance.ShowBubble("🔍 搜索提交历史中…")
-                    );
+                    {
+                        if (!ct.IsCancellationRequested)
+                            CellGitHistoryTip.Instance.ShowBubble("🔍 搜索提交历史中…");
+                    });
 
                     // 流式：每找到一条变更就立刻更新气泡，不等全部扫完
                     QueryHistoryStreaming(
@@ -1011,46 +999,48 @@ internal static class CellGitHistoryService
 
 // ── 事件控制器 ─────────────────────────────────────────────────────────────
 
-internal static class CellGitHistoryController
+internal static partial class CellGitHistoryController
 {
     private static Microsoft.Office.Interop.Excel.Application? _app;
     public static bool IsActive { get; private set; }
 
     public static void Enable(Microsoft.Office.Interop.Excel.Application app)
     {
-        if (IsActive)
-            return;
-        IsActive = true;
-        _app = app;
-        app.SheetSelectionChange += OnSelectionChange;
-        app.WindowDeactivate += OnWindowDeactivate;
-        app.WorkbookDeactivate += OnWorkbookDeactivate;
-        app.WorkbookBeforeClose += OnWorkbookBeforeClose;
+        if (IsActive && ReferenceEquals(_app, app)) return;
+        if (AttachHistorySubscriptions(app))
+            IsActive = true;
     }
 
     public static void Disable()
     {
-        if (!IsActive || _app == null)
-            return;
         IsActive = false;
-        CellGitHistoryService.CancelPending();
-        _app.SheetSelectionChange -= OnSelectionChange;
-        _app.WindowDeactivate -= OnWindowDeactivate;
-        _app.WorkbookDeactivate -= OnWorkbookDeactivate;
-        _app.WorkbookBeforeClose -= OnWorkbookBeforeClose;
-        _app = null;
-        CellGitHistoryTip.Instance.ClearBubble();
+        StopHistoryStep(InvalidateRefresh);
+        DetachHistorySubscriptions();
+        StopHistoryStep(CellGitHistoryTip.ClearExistingBubble);
     }
 
     private static void OnSelectionChange(object sh, Microsoft.Office.Interop.Excel.Range target)
     {
-        CellGitHistoryTip.Instance.ClearBubble();
-        CellGitHistoryTip.Instance.ResetAnchor();
+        if (!IsActive)
+        {
+            DetachHistorySubscriptions();
+            return;
+        }
+        CellGitHistoryTip.ClearExistingBubble();
         CellGitHistoryService.CancelPending();
-        ExcelAsyncUtil.QueueAsMacro(() => TryQuery(sh, target));
+        var generation = RefreshQueue.Begin();
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            if (IsActive && RefreshQueue.IsCurrent(generation))
+                TryQuery(sh, target, generation);
+        });
     }
 
-    private static void TryQuery(object sh, Microsoft.Office.Interop.Excel.Range target)
+    private static void TryQuery(
+        object sh,
+        Microsoft.Office.Interop.Excel.Range target,
+        long generation
+    )
     {
         try
         {
@@ -1122,11 +1112,7 @@ internal static class CellGitHistoryController
 
             // QueueAsMacro：把 ShowBubble 排入 Excel 主线程执行（与放大镜气泡做法一致）
             Action<List<CellHistoryEntry>> onResult = results =>
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    PluginLog.Verbose($"[谁的锅] ShowBubble count={results.Count}");
-                    CellGitHistoryTip.Instance.ShowBubble(results);
-                });
+                RefreshQueue.Publish(generation, results);
             CellGitHistoryService.Query(absFilePath, gitRoot, sheetName, rowKey, colName, onResult);
         }
         catch (Exception ex)
@@ -1137,21 +1123,23 @@ internal static class CellGitHistoryController
 
     private static void OnWindowDeactivate(object wb, object wn)
     {
-        // 用户点击气泡后气泡激活→Excel 触发 WindowDeactivate；此时不清，保留气泡供选文本复制。
-        if (CellGitHistoryTip.Instance.IsBubbleActive)
-            return;
-        CellGitHistoryTip.Instance.ClearBubble();
+        // Preserve an active bubble's text selection only while the feature is enabled.
+        if (IsActive && CellGitHistoryTip.IsExistingBubbleActive) return;
+        ClearAndRetryHistoryCleanup();
     }
 
     private static void OnWorkbookDeactivate(object wb)
     {
-        if (CellGitHistoryTip.Instance.IsBubbleActive)
-            return;
-        CellGitHistoryTip.Instance.ClearBubble();
+        if (IsActive && CellGitHistoryTip.IsExistingBubbleActive) return;
+        ClearAndRetryHistoryCleanup();
     }
 
     private static void OnWorkbookBeforeClose(
         Microsoft.Office.Interop.Excel.Workbook wb,
         ref bool cancel
-    ) => CellGitHistoryTip.Instance.ClearBubble();
+    )
+    {
+        if (!cancel)
+            ClearAndRetryHistoryCleanup();
+    }
 }
