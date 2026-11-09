@@ -66,6 +66,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/tests/test_packaging_safety.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/tests/test_all_build_safety.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: State excluded validation explicitly
         if: always()

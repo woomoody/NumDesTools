@@ -2,82 +2,77 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-    一键 Debug 启动 NumDesTools Excel-DNA 插件
+    Debug 仅构建插件及其项目依赖；Release 全量构建并打包。
 
 .DESCRIPTION
-    1. Build Debug 配置
-    2. 启动 Excel 并加载生成的 XLL
-    3. 输出 Excel PID，方便手动附加调试器
-
-    Release 模式只构建并执行打包脚本，不启动 Excel。
+    Debug 只构建 NumDesTools.csproj（含 Core 依赖），默认以 /x 启动独立 Excel；-NoLaunch 只构建。
+    Release 先构建 tools 下全部 Rust Release，再构建整个 NumDesTools.sln Release。
+    Release 默认同时生成 XLL 与 Scanner/MSI；-NoPackaging 只编译。
+    Release 指定 -ArtifactsPath 时必须加 -NoPackaging，旧打包链不支持隔离目录。
+    不自动部署 PATH 工具，不强制关闭 Excel。
 
 .NOTES
     Windows Terminal Command Palette 调用示例：
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\Debug-NumDesTools.ps1"
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "C:\Pro\ExcelToolsAlbum\ExcelDna-Pro\NumDesTools\tools\Debug-NumDesTools.ps1"
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Configuration = "Debug",
+    [ValidateSet('Debug', 'Release')][string]$Configuration = "Debug",
     [switch]$AttachVsCode,
     [switch]$NoBuild,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$NoPackaging,
+    [ValidateRange(1, 4)][int]$BuildJobs = 2,
+    [string]$ArtifactsPath
 )
 
+# Native dotnet/MSBuild output is UTF-8. Keep its decoder, the console code
+# pages and PowerShell's pipe writer aligned even when WT inherited CP936.
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+
 $ErrorActionPreference = "Stop"
-
-# 项目路径
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Project = Join-Path $RepoRoot "NumDesTools\NumDesTools.csproj"
-$PackScript = Join-Path $RepoRoot "packFromBin\ReNamePack.bat"
-$ExcelPath = "C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"
+. (Join-Path $PSScriptRoot 'Build-NumDesTools.ps1')
 
-# 兼容其他 Office 安装位置
+if (-not $NoBuild) {
+    $null = Invoke-NumDesToolsBuild -RepoRoot $RepoRoot -Configuration $Configuration `
+        -BuildJobs $BuildJobs -ArtifactsPath $ArtifactsPath -NoPackaging:$NoPackaging
+}
+
+if ($Configuration -eq 'Release' -or $NoLaunch) {
+    Write-Host 'Completed. Excel was not started.' -ForegroundColor Green
+    exit 0
+}
+
+# Only a requested Debug launch needs an Office installation.
+$ExcelPath = "C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"
 if (-not (Test-Path $ExcelPath)) {
     $ExcelPath = "C:\Program Files (x86)\Microsoft Office\root\Office16\EXCEL.EXE"
 }
 if (-not (Test-Path $ExcelPath)) {
-    Write-Error "找不到 EXCEL.EXE，请检查 Office 安装路径"
+    throw '找不到 EXCEL.EXE；构建已完成，可用 -NoLaunch 仅构建。'
 }
 
-# 构建
-if (-not $NoBuild) {
-    Write-Host "[1/3] Building $Configuration ..." -ForegroundColor Cyan
-    dotnet build `"$Project`" -c $Configuration
-    if ($LASTEXITCODE -ne 0) { throw "Build failed" }
-
+if ($ArtifactsPath) {
+    $xllCandidates = @(Get-ChildItem -LiteralPath (Join-Path $ArtifactsPath 'bin/NumDesTools') `
+        -Filter 'NumDesTools-AddIn64.xll' -Recurse |
+        Where-Object { $_.Directory.Name -like 'debug*' })
+    if ($xllCandidates.Count -ne 1) { throw '隔离产物中找不到唯一 Debug XLL。' }
+    $XllPath = $xllCandidates[0].FullName
+} else {
+    $XllPath = Join-Path $RepoRoot 'NumDesTools/bin/Debug/net9.0-windows/NumDesTools-AddIn64.xll'
+    if (-not (Test-Path -LiteralPath $XllPath -PathType Leaf)) { throw "找不到 XLL: $XllPath" }
 }
+Write-Host "XLL: $XllPath" -ForegroundColor Cyan
 
-# Release 只负责构建和打包，不启动 Excel。
-if ($Configuration -eq "Release") {
-    Write-Host "[2/2] Packing ..." -ForegroundColor Cyan
-    & $PackScript
-    if ($LASTEXITCODE -ne 0) { throw "Pack failed (ReNamePack.bat)" }
-    Write-Host "Release build and pack completed. Excel was not started." -ForegroundColor Green
-    exit 0
-}
-
-# 查找 XLL
-$XllDir = Join-Path $RepoRoot "NumDesTools\bin\$Configuration\net9.0-windows"
-$XllPath = Get-ChildItem -Path $XllDir -Filter "NumDesTools-AddIn64*.xll" | Select-Object -First 1 -ExpandProperty FullName
-
-if (-not $XllPath) {
-    throw "找不到 XLL 文件，请确认已 Build 成功: $XllDir"
-}
-
-Write-Host "[2/3] XLL: $XllPath" -ForegroundColor Cyan
-
-# 关闭已有 Excel 进程，确保新进程重新加载最新 XLL
-$existingExcel = Get-Process EXCEL -ErrorAction SilentlyContinue
-if ($existingExcel) {
-    Write-Host "检测到 $($existingExcel.Count) 个 Excel 进程正在运行，正在关闭以确保加载最新插件 ..." -ForegroundColor Yellow
-    $existingExcel | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-}
-
-# 启动 Excel 并加载 XLL
-Write-Host "[3/3] Launching Excel with XLL ..." -ForegroundColor Cyan
-$proc = Start-Process -FilePath $ExcelPath -ArgumentList `"$XllPath`" -PassThru
+# /x guarantees a separate process instead of opening the debug XLL in a user's
+# existing Excel via DDE. Actual locked build outputs are guarded by the helper.
+Write-Host "[3/3] Launching a separate Excel instance with Debug XLL ..." -ForegroundColor Cyan
+$proc = Start-Process -FilePath $ExcelPath -ArgumentList @('/x', ('"{0}"' -f $XllPath)) -PassThru
 
 Write-Host "Excel PID: $($proc.Id)" -ForegroundColor Green
 Write-Host "Excel Path: $ExcelPath" -ForegroundColor Green

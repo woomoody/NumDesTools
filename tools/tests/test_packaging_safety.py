@@ -3,7 +3,9 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -50,6 +52,48 @@ class PackagingSafetyTests(unittest.TestCase):
         if enabled:
             args += ["-p:EnablePackaging=true"]
         return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=40)
+
+    def test_all_nested_packaging_execs_preserve_utf8_chinese(self):
+        source = ET.parse(REPO / "NumDesTools.Scanner/NumDesTools.Scanner.csproj").getroot()
+        execs = list(source.iter("Exec"))
+        self.assertEqual(3, len(execs), "Cover nested publish and both MSI entry paths")
+        sandbox = ET.Element("Project")
+        target = ET.SubElement(sandbox, "Target", {"Name": "Probe"})
+        for node in execs:
+            # Keep the actual commands and encoding options. Only the external
+            # dotnet builders are replaced; MSBuild's real Exec decoder runs.
+            target.append(copy.deepcopy(node))
+        project = self.root / "Utf8Probe.proj"
+        ET.ElementTree(sandbox).write(project, encoding="utf-8", xml_declaration=True)
+        stdout = "正在确定要还原的项目，中文路径和标点完整。"
+        stderr = "中文标准错误流：发布和打包消息完整。"
+        probe = self.root / "native-utf8.py"
+        probe.write_text(
+            "import sys\n"
+            f"sys.stdout.buffer.write(bytes.fromhex('{(stdout + chr(10)).encode('utf-8').hex()}'))\n"
+            f"sys.stderr.buffer.write(bytes.fromhex('{(stderr + chr(10)).encode('utf-8').hex()}'))\n",
+            encoding="utf-8")
+        mock = self.root / "mockbin"
+        mock.mkdir()
+        (mock / "dotnet.cmd").write_text(
+            f'@echo off\n@"{sys.executable}" "{probe}" %*\n@exit /b %errorlevel%\n',
+            encoding="ascii")
+        dotnet = shutil.which("dotnet")
+        self.assertIsNotNone(dotnet)
+        env = dict(self.env, PATH=str(mock) + os.pathsep + self.env["PATH"],
+                   DOTNET_PROCESSOR_COUNT="2")
+        # UTF-8 outer output alone cannot fix an inner Exec decoding as CP936.
+        command = ("$utf8=[Text.UTF8Encoding]::new($false);"
+                   "[Console]::InputEncoding=$utf8;[Console]::OutputEncoding=$utf8;"
+                   "$OutputEncoding=$utf8;"
+                   f"& '{dotnet}' msbuild '{project}' -nologo -t:Probe -m:1;"
+                   "exit $LASTEXITCODE")
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                                env=env, cwd=self.root, capture_output=True, text=True,
+                                encoding="utf-8", timeout=40)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(len(execs), result.stdout.count(stdout), result.stdout + result.stderr)
+        self.assertEqual(len(execs), result.stdout.count(stderr), result.stdout + result.stderr)
 
     def test_regular_release_build_does_not_package_addin(self):
         props = self.plugin_properties()
