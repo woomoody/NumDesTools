@@ -190,7 +190,8 @@ function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 
 
 # LiteLLM 主模型和备用模型都失败时，使用 Codex CLI 的 ChatGPT 登录态。
 # 只把 diff 放进 prompt；运行于空临时目录、read-only sandbox，不允许改仓库。
-function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2) {
+. (Join-Path $PSScriptRoot 'lg_codex_models.ps1')
+function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [string]$StatePath = '') {
     $diag = @()
     $codex = Get-Command codex -ErrorAction SilentlyContinue
     if (-not $codex) {
@@ -206,71 +207,89 @@ function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2) {
 
     try {
         New-Item -ItemType Directory -Path $tempDir | Out-Null
-        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            $outputFile = Join-Path $tempDir ("last-message-{0}.txt" -f $attempt)
-            $codexPrompt = $prompt
-            if ($attempt -gt 1) {
-                $codexPrompt += "`n`n上次输出未通过格式校验。请严格遵守上面的标题格式，只输出最终提交信息，不要调用工具或修改文件。"
-            }
-            $codexArgs = @(
-                "exec",
-                "--ignore-user-config",
-                "--ephemeral",
-                "--sandbox", "read-only",
-                "--skip-git-repo-check",
-                "--color", "never",
-                "--cd", $tempDir,
-                "--output-last-message", $outputFile,
-                "-"
-            )
-
-            try {
-                $codexPrompt | & $codex.Source @codexArgs 2>&1 | Out-Null
-                $exitCode = $LASTEXITCODE
-            } catch {
-                $diag += "Codex ChatGPT 登录回退失败（尝试 $attempt）：$($_.Exception.Message)"
-                continue
-            }
-            if ($exitCode -ne 0) {
-                $diag += "Codex ChatGPT 登录回退失败（尝试 $attempt，退出码 $exitCode）；请确认 codex login 状态。"
-                continue
-            }
-            if (-not (Test-Path -LiteralPath $outputFile -PathType Leaf)) {
-                $diag += "Codex 未生成最终消息文件（尝试 $attempt）。"
-                continue
-            }
-
-            $raw = (Get-Content -LiteralPath $outputFile -Raw -Encoding UTF8).Trim()
-            if (-not $raw) {
-                $diag += "Codex 返回空内容（尝试 $attempt）。"
-                continue
-            }
-
-            $lines = @($raw -split "`r?`n" | ForEach-Object {
-                $_.Trim() -replace '^```(?:text|plaintext|md|markdown)?\s*', '' -replace '\s*```$', '' -replace '^[#>*\-]+\s*', '' -replace '^["\''`]+', '' -replace '["\''`]+$', ''
-            } | Where-Object { $_ })
-            $subject = $lines | Where-Object { $_ -match '^【AI生成】(feat|fix|refactor|chore|docs|style|perf|test)【[^】]+】\S.*$' } | Select-Object -First 1
-            if (-not $subject) {
-                $subject = $lines | Where-Object { $_ -match '^【AI生成】' } | Select-Object -First 1
-                if (-not $subject -or $attempt -lt $maxAttempts) {
-                    $diag += "Codex 输出未通过结构化标题校验（尝试 $attempt），重试中。"
+        if (-not $StatePath) { $StatePath = Join-Path $env:LOCALAPPDATA 'lazygit/codex-luna-state.json' }
+        $codexHome = if ($env:CODEX_HOME) { [IO.Path]::GetFullPath($env:CODEX_HOME) } else { Join-Path $HOME '.codex' }
+        $preferred = Get-CodexLunaPreference -StatePath $StatePath -CodexHome $codexHome
+        $catalog = @(Get-CodexModelCatalog -CodexPath $codex.Source -WorkingDirectory $tempDir)
+        $models = @(Select-CodexLunaModels -Models $catalog -PreferredModel $preferred)
+        if ($models.Count -eq 0) {
+            $diag += "Codex 当前模型目录没有可用 Luna；未擅自改用其他系列模型。"
+            return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth" }
+        }
+        $diag += "Codex Luna 自动候选：$($models -join ', ')"
+        foreach ($model in $models) {
+            $modelUnavailable = $false
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+                $outputFile = Join-Path $tempDir ("last-message-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+                $codexPrompt = $prompt
+                if ($attempt -gt 1) {
+                    $codexPrompt += "`n`n上次输出未通过格式校验。请严格遵守上面的标题格式，只输出最终提交信息，不要调用工具或修改文件。"
+                }
+                $codexArgs = @(
+                    "exec",
+                    "--ignore-user-config",
+                    "--ephemeral",
+                    "--sandbox", "read-only",
+                    "--skip-git-repo-check",
+                    "--color", "never",
+                    "--model", $model,
+                    "--cd", $tempDir,
+                    "--output-last-message", $outputFile,
+                    "-"
+                )
+                $run = Invoke-CodexCommitAttempt -CodexPath $codex.Source -CodexArgs $codexArgs -Prompt $codexPrompt
+                if ($run.exitCode -ne 0) {
+                    $kind = Get-CodexFailureKind -Output $run.output
+                    if ($kind -eq 'auth') {
+                        $diag += "Codex 登录可能已过期；请运行 codex login status 检查，必要时 codex login 重新授权。"
+                        return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth ($model)" }
+                    }
+                    if ($kind -eq 'model') {
+                        $diag += "Codex 模型 $model 不可用；改试目录中的其他 Luna（新版本优先）。"
+                        $modelUnavailable = $true
+                        break
+                    }
+                    $diag += "Codex $model 请求失败（尝试 $attempt，退出码 $($run.exitCode)）；不是已识别的模型不可用错误，不盲目切换型号。"
                     continue
                 }
-                $diag += "Codex 标题格式不完整，保留最后一次输出。"
+                if (-not (Test-Path -LiteralPath $outputFile -PathType Leaf)) {
+                    $diag += "Codex 未生成最终消息文件（尝试 $attempt）。"
+                    continue
+                }
+                $raw = (Get-Content -LiteralPath $outputFile -Raw -Encoding UTF8).Trim()
+                if (-not $raw) {
+                    $diag += "Codex 返回空内容（尝试 $attempt）。"
+                    continue
+                }
+                $lines = @($raw -split "`r?`n" | ForEach-Object {
+                    $_.Trim() -replace '^```(?:text|plaintext|md|markdown)?\s*', '' -replace '\s*```$', '' -replace '^[#>*\-]+\s*', '' -replace '^["\''`]+', '' -replace '["\''`]+$', ''
+                } | Where-Object { $_ })
+                $subject = $lines | Where-Object { $_ -match '^【AI生成】(feat|fix|refactor|chore|docs|style|perf|test)【[^】]+】\S.*$' } | Select-Object -First 1
+                if (-not $subject) {
+                    $subject = $lines | Where-Object { $_ -match '^【AI生成】' } | Select-Object -First 1
+                    if (-not $subject -or $attempt -lt $maxAttempts) {
+                        $diag += "Codex 输出未通过结构化标题校验（尝试 $attempt），重试中。"
+                        continue
+                    }
+                    $diag += "Codex 标题格式不完整，保留最后一次输出。"
+                }
+                if ($subject.Length -gt 120) {
+                    $diag += "Codex 标题过长（$($subject.Length) 字符，尝试 $attempt），重试中。"
+                    continue
+                }
+                $subjectIndex = [array]::IndexOf($lines, $subject)
+                $messageLines = $lines[$subjectIndex..($lines.Count - 1)]
+                $fullMsg = @($messageLines[0])
+                if ($messageLines.Count -gt 1) {
+                    $fullMsg += ""
+                    $fullMsg += $messageLines[1..($messageLines.Count - 1)]
+                }
+                try {
+                    Set-CodexLunaPreference -StatePath $StatePath -CodexHome $codexHome -Model $model -Models $models
+                } catch { $diag += "Codex 已成功生成标题，但未能保存模型偏好；下次重新发现。" }
+                return @{ ok = $true; msg = ($fullMsg -join "`n"); diag = $diag; model = "Codex ChatGPT auth ($model)" }
             }
-            if ($subject.Length -gt 120) {
-                $diag += "Codex 标题过长（$($subject.Length) 字符，尝试 $attempt），重试中。"
-                continue
-            }
-
-            $subjectIndex = [array]::IndexOf($lines, $subject)
-            $messageLines = $lines[$subjectIndex..($lines.Count - 1)]
-            $fullMsg = @($messageLines[0])
-            if ($messageLines.Count -gt 1) {
-                $fullMsg += ""
-                $fullMsg += $messageLines[1..($messageLines.Count - 1)]
-            }
-            return @{ ok = $true; msg = ($fullMsg -join "`n"); diag = $diag; model = "Codex ChatGPT auth" }
+            if (-not $modelUnavailable) { break }
         }
     } catch {
         $diag += "Codex ChatGPT 登录回退初始化失败：$($_.Exception.Message)"
