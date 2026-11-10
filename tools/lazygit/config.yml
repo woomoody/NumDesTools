@@ -45,7 +45,7 @@ customCommands:
     loadingText: "正在恢复 skip-worktree..."
   - key: "<c-a>"
     description: "AI 生成 commit message"
-    context: files
+    context: global
     command: "pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/ai_commit.ps1"
     output: log
     loadingText: "AI 正在分析 diff 生成 commit message..."
