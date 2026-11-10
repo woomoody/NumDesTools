@@ -46,4 +46,7 @@ if ($text -notmatch 'Get-CodexAiCommitMessage -prompt \$prompt') {
 if ($text -notmatch 'Write-Output "AI source:') {
     throw 'ai_commit.ps1 must report which provider generated the commit message'
 }
+if ($text -notmatch 'Codex 登录可能已过期' -or $text -notmatch 'codex login status' -or $text -notmatch 'codex login') {
+    throw 'AI commit failure must suggest checking Codex login and reauthorizing if needed'
+}
 Write-Output 'AI commit contract passed.'

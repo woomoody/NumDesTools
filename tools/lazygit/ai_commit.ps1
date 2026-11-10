@@ -305,7 +305,7 @@ if (-not $result.ok) {
     $result = Get-CodexAiCommitMessage -prompt $prompt
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
-        Write-Error "AI 生成失败：LiteLLM 与 Codex ChatGPT 登录回退均未得到有效提交标题；未提交更改。"
+        Write-Error "AI 生成失败：LiteLLM 与 Codex ChatGPT 登录回退均未得到有效提交标题；Codex 登录可能已过期，请运行 codex login status 检查，必要时运行 codex login 重新授权；未提交更改。"
         exit 1
     }
 }
