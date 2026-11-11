@@ -2,13 +2,15 @@
 
 mod app;
 mod backend;
+mod input;
 mod mpv;
 mod theme;
 mod ui;
 
 use app::{App, Focus, View};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -23,6 +25,7 @@ mod config;
 mod cover;
 mod disc;
 mod layout;
+mod session;
 mod state;
 mod visualizer;
 mod viz;
@@ -559,27 +562,42 @@ fn run(quality: String, cfg: config::Config, startup_check: bool) -> Result<(), 
 
     // 终端接管（异常退出也要还原）
     enable_raw_mode().map_err(|e| e.to_string())?;
-    let mut out = stdout();
-    execute!(out, EnterAlternateScreen, EnableMouseCapture).map_err(|e| e.to_string())?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = disable_raw_mode();
-        let mut o = stdout();
-        let _ = execute!(o, LeaveAlternateScreen, DisableMouseCapture);
+        restore_terminal();
         default_hook(info);
     }));
-
-    let mut terminal = Terminal::new(CrosstermBackend::new(out)).map_err(|e| e.to_string())?;
+    let mut out = stdout();
+    if let Err(error) = execute!(
+        out,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    ) {
+        restore_terminal();
+        return Err(error.to_string());
+    }
+    let mut terminal = match Terminal::new(CrosstermBackend::new(out)) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            restore_terminal();
+            return Err(error.to_string());
+        }
+    };
     let res = event_loop(&mut terminal, &mut ctl, cfg);
-
-    let _ = disable_raw_mode();
-    let _ = execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    );
+    restore_terminal();
     let _ = terminal.show_cursor();
     res
+}
+
+fn restore_terminal() {
+    let _ = execute!(
+        stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    let _ = disable_raw_mode();
 }
 
 /// 启动流程：账号 + 来源树 + 存档恢复（终端接管之前跑，无头自检也调它）
@@ -657,10 +675,27 @@ fn event_loop(
 ) -> Result<(), String> {
     let mut app = bootstrap(ctl, &cfg);
     let mut last_draw = Instant::now();
+    let mut paste_guard = input::PasteGuard::default();
 
     while !app.quit {
+        let mut inputs = Vec::new();
         if event::poll(Duration::from_millis(33)).map_err(|e| e.to_string())? {
-            let ev = event::read().map_err(|e| e.to_string())?;
+            // Drain the ready batch before potentially slow lyric/network work.
+            loop {
+                let ev = event::read().map_err(|e| e.to_string())?;
+                inputs.extend(paste_guard.push(ev, Instant::now()));
+                if !event::poll(Duration::ZERO).map_err(|e| e.to_string())? {
+                    break;
+                }
+            }
+        } else {
+            inputs.extend(paste_guard.flush_expired(Instant::now()));
+        }
+        for ev in inputs {
+            if let Event::Paste(text) = ev {
+                input::handle_paste(&mut app, &text);
+                continue;
+            }
             if let Event::Mouse(m) = ev {
                 handle_mouse(ctl, &mut app, m);
                 continue;
@@ -1046,6 +1081,10 @@ fn event_loop(
 }
 
 fn handle_key(ctl: &mut Ctl, app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    // 终端接管 Ctrl+V 时会发送 Paste；若终端转发原始 Ctrl+V，也不能把 v 当输入。
+    if mods.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('v' | 'V')) {
+        return;
+    }
     // 搜索输入模式
     if let Some(buf) = app.input.clone() {
         match code {
@@ -1434,7 +1473,7 @@ fn request_songs(ctl: &mut Ctl, app: &mut App, focus_songs: bool) {
         app.status = "这里还没有内容".to_string();
         return;
     }
-    // 猜你喜欢是电台流：一次一首、听完再取，不用固定列表
+    // 猜你喜欢是电台流：一次一批 5 首、播完续批，不循环旧批次
     if id == "songs:guess" {
         if focus_songs {
             app.focus = Focus::Songs;
@@ -1542,7 +1581,7 @@ fn guess_request_blocked(
     loading == Some("songs:guess") || retry_after.is_some_and(|retry_at| now < retry_at)
 }
 
-/// 取下一首猜你喜欢（后台）。first=true 时整列表就这一首，跟 QQ 一致：一上来只给一首。
+/// 取下一批 5 首猜你喜欢（后台）；first=true 表示本次运行首次进入该来源。
 fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
     // EOF 在请求完成前会持续为真；所有批次都必须标记 in-flight，避免并发消耗后端批次。
     if guess_request_blocked(
@@ -1580,14 +1619,7 @@ fn request_guess(ctl: &mut Ctl, app: &mut App, first: bool) {
 
 /// 客户端已持有的猜你喜欢 mid（交给后端去重）
 fn guess_seen(app: &App) -> String {
-    // 用猜你喜欢自己的那批（app.songs 可能是别的来源的列表）
-    let mut v: Vec<String> = app.guess_cache.iter().map(|s| s.mid.clone()).collect();
-    for q in &app.queue {
-        if !v.contains(&q.mid) {
-            v.push(q.mid.clone());
-        }
-    }
-    v.join(",")
+    session::guess_seen(app)
 }
 
 /// 拉「我喜欢」的 mid 集合（后台；用来显示 ♥ 和判断加/取消）
@@ -1899,48 +1931,14 @@ fn restore_state(ctl: &mut Ctl, app: &mut App) {
         app.volume = st.volume;
         let _ = ctl.mpv.set_volume(app.volume as f64);
     }
-    app.mode = app::PlayMode::from_key(&st.mode);
-    if !st.queue.is_empty() {
-        app.queue = st.queue.clone();
-        app.queue_pos = st.queue_pos.min(app.queue.len() - 1);
-        app.sync_queue_cursor();
-    }
-    if let Some(song) = st.song.clone() {
-        // 把上次那首摆到播放条上（显示为暂停）：不自动出声，按空格才从原位置起播
-        app.now = Some(song.clone());
-        app.pos = st.pos.max(0.0);
-        app.dur = song.duration as f64;
-        app.paused = true;
-        app.lyric.clear();
-        if st.pos > 1.0 {
-            app.status = format!(
-                "上次听到「{}」{} · 按空格继续",
-                song.name,
-                backend::fmt_time(st.pos)
-            );
-            ctl.resume = Some((song.mid.clone(), st.pos));
-        }
-        // 封面/歌词也补上，播放模式一进去就是完整的
-        ctl.pending_lyric = Some(song.mid.clone());
-        fetch_cover(ctl, &song);
-    }
     if !st.node_ids.is_empty() {
         restore_path(ctl, app, &st.node_ids);
     }
-    if !st.playback_source_id.is_empty() {
-        app.playback_source_id = st.playback_source_id;
-    } else if !st.node_ids.is_empty() {
-        // 兼容旧版状态文件：首次升级时用保存的来源路径推断播放来源。
-        app.playback_source_id = app.cur_source_id();
-    }
-    if app.playback_source_id == "songs:guess" {
-        // 旧版只保存了队列，未单独保存猜你喜欢缓存；恢复时用队列重建去重集合。
-        app.guess_cache = app.queue.clone();
-        if let Some(now) = app.now.as_ref() {
-            if !now.mid.is_empty() && !app.guess_cache.iter().any(|song| song.mid == now.mid) {
-                app.guess_cache.push(now.clone());
-            }
-        }
+    ctl.resume = session::restore_playback(app, &st);
+    if let Some(song) = app.now.clone() {
+        // 封面/歌词也补上，播放模式一进去就是完整的
+        ctl.pending_lyric = Some(song.mid.clone());
+        fetch_cover(ctl, &song);
     }
 
     // 同步载入当前节点的列表：启动首屏就该是完整的（异步拉会让首屏空白，还会和后续状态竞争）
@@ -1948,14 +1946,19 @@ fn restore_state(ctl: &mut Ctl, app: &mut App) {
         if let Some(id) = app.level().and_then(|l| l.cur()).map(|i| i.id.clone()) {
             let name = app.cur_source_name();
             let t0 = Instant::now();
-            match backend::fetch_songs(ctl.be.port(), &format!("/list/{id}?limit=50")) {
+            let port = ctl.be.port();
+            match session::load_initial_songs(app, |node, seen| {
+                if node == "songs:guess" {
+                    backend::fetch_next_guess(port, seen, 5)
+                } else {
+                    backend::fetch_songs(port, &format!("/list/{node}?limit=50"))
+                }
+            }) {
                 Ok(songs) => {
                     let n = songs.len();
-                    ctl.cache
-                        .insert(id.clone(), (songs.clone(), Instant::now()));
-                    app.loaded_source_id = id;
-                    app.loaded_source_name = name.clone();
-                    app.set_songs(songs);
+                    if id != "songs:guess" {
+                        ctl.cache.insert(id, (songs, Instant::now()));
+                    }
                     diag(&format!(
                         "同步载入「{name}」：{n} 首（{} ms）",
                         t0.elapsed().as_millis()
@@ -2087,6 +2090,18 @@ fn start_login(ctl: &mut Ctl, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_setup_delimits_paste_before_shortcut_dispatch() {
+        let source = include_str!("main.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap();
+        assert!(
+            implementation.contains("EnableBracketedPaste"),
+            "Ctrl+V payloads must be bracketed instead of becoming individual shortcuts"
+        );
+        assert!(implementation.contains("DisableBracketedPaste"));
+        assert!(implementation.contains("Event::Paste"));
+    }
 
     #[test]
     fn guess_requests_are_blocked_while_in_flight_or_in_backoff() {
