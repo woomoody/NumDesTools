@@ -195,13 +195,7 @@ mod tests {
                 unreachable!()
             };
             events.extend(guard.push(Event::Key(press), now));
-            events.extend(guard.push(
-                Event::Key(KeyEvent {
-                    kind: KeyEventKind::Release,
-                    ..press
-                }),
-                now,
-            ));
+            events.extend(guard.push(Event::Key(press.with_kind(KeyEventKind::Release)), now));
         }
         assert_eq!(events, vec![Event::Paste("q\n".into())]);
     }
