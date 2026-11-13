@@ -4,11 +4,14 @@ AI Token 使用统计 — 汇总 Claude、DSH 等本地会话并生成 HTML 报�
 支持 --date 参数筛选日期范围
 """
 import os, json, sys, subprocess, webbrowser, argparse, sqlite3
+from html import escape
 from collections import defaultdict
 from datetime import datetime, date, timedelta
 from token_model_catalog import load_api_key_from_hermes_config, sync_daily_catalog
 from aihot_leaderboard import find_reference, sync_leaderboard
 from dsh_token_source import collect_dsh_usage
+from token_stats_display import (MODEL_NAME_LIMIT, display_model_name, group_model_usage,
+                                 grouped_model_daily, model_group_mapping)
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -527,20 +530,29 @@ for proj,pi,po,pcr,pcw,pc in proj_list:
     proj_rows += f'<tr><td title="{proj}">{short}</td><td>{cn_num(pi)}</td><td>{cn_num(po)}</td><td>{cn_num(pcr)}</td><td>{cn_num(pcw)}</td><td>${pc:.2f}</td></tr>\n'
 
 # 模型汇总行（全历史，扁平化聚合）
+def model_label_html(name):
+    if len(name) <= MODEL_NAME_LIMIT:
+        return escape(name)
+    short = name[:MODEL_NAME_LIMIT - 1] + '…'
+    return (f'<button type="button" class="model-name" data-full="{escape(name, quote=True)}" '
+            f'data-short="{escape(short, quote=True)}" aria-expanded="false" '
+            f'title="点击查看完整模型名" onclick="toggleModelName(this)">{escape(short)}</button>')
+
 model_rows = ''
 model_flat = defaultdict(_zero)
 for d, md in model_daily.items():
     for m, v in md.items():
         for k in ('input','output','cache_read','cache_write','cost'):
             model_flat[m][k] += v[k]
+_model_group_map = model_group_mapping(model_flat)
 model_list = []
-for m, v in model_flat.items():
+for m, v in group_model_usage(model_flat, _model_group_map).items():
     mi,mo,mcr,mcw,mc = v['input'],v['output'],v['cache_read'],v['cache_write'],v['cost']
     if mi+mo+mcr+mcw == 0: continue
-    model_list.append((m, mi, mo, mcr, mcw, mc))
+    model_list.append((display_model_name(m, v['members']), mi, mo, mcr, mcw, mc))
 model_list.sort(key=lambda x: -x[1])
 for m,mi,mo,mcr,mcw,mc in model_list:
-    model_rows += f'<tr><td>{m}</td><td>{cn_num(mi)}</td><td>{cn_num(mo)}</td><td>{cn_num(mcr)}</td><td>{cn_num(mcw)}</td><td>{cn_num(mi+mo+mcr+mcw)}</td><td>${mc:.2f}</td></tr>\n'
+    model_rows += f'<tr><td>{model_label_html(m)}</td><td>{cn_num(mi)}</td><td>{cn_num(mo)}</td><td>{cn_num(mcr)}</td><td>{cn_num(mcw)}</td><td>{cn_num(mi+mo+mcr+mcw)}</td><td>${mc:.2f}</td></tr>\n'
 
 # ── 按日期筛选的模型汇总 ──
 model_date_rows = ''
@@ -641,12 +653,15 @@ for _model in {mm for _md in _model_daily_plain.values() for mm in _md}:
         }
 model_price_js = _json.dumps(_model_price_map)
 aihot_price_js = _json.dumps(_aihot_price_map, ensure_ascii=False)
+model_group_js = _json.dumps(_model_group_map)
 _all_dates_sorted = sorted(_model_daily_plain.keys())
 _date_min = _all_dates_sorted[0] if _all_dates_sorted else today.isoformat()
 _date_max = _all_dates_sorted[-1] if _all_dates_sorted else today.isoformat()
 model_date_js = r'''const MODEL_DAILY = ''' + model_daily_js + r''';
 const MODEL_PRICE = ''' + model_price_js + r''';
 const AIHOT_PRICE = ''' + aihot_price_js + r''';
+const MODEL_GROUP_KEY = ''' + model_group_js + r''';
+const MODEL_NAME_LIMIT = ''' + str(MODEL_NAME_LIMIT) + r''';
 const DAILY = ''' + daily_js + r''';
 const TODAY = "''' + _today_iso + r'''";
 const DATE_MIN = "''' + _date_min + r'''";
@@ -654,18 +669,32 @@ const DATE_MAX = "''' + _date_max + r'''";
 let mdChart=null, barChart=null, crChart=null, costChart=null;
 const gridColor='rgba(255,255,255,0.06)', tickColor='#666';
 function fmtN(n){ if(n>=1e8) return (n/1e8).toFixed(2)+'亿'; if(n>=1e4) return (n/1e4).toFixed(1)+'万'; return n.toLocaleString(); }
+function escapeHtml(s){ return s.replace(/[&<>"']/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function modelLabelHtml(full){
+  var chars=Array.from(full);
+  if(chars.length<=MODEL_NAME_LIMIT)return escapeHtml(full);
+  var short=chars.slice(0,MODEL_NAME_LIMIT-1).join('')+'…';
+  return '<button type="button" class="model-name" data-full="'+escapeHtml(full)+'" data-short="'+escapeHtml(short)+'" aria-expanded="false" title="点击查看完整模型名" onclick="toggleModelName(this)">'+escapeHtml(short)+'</button>';
+}
+function toggleModelName(button){
+  var expanded=button.getAttribute('aria-expanded')==='true';
+  button.setAttribute('aria-expanded',String(!expanded));
+  button.textContent=expanded?button.dataset.short:button.dataset.full;
+  button.classList.toggle('expanded',!expanded);
+}
 function offsetDate(d,n){ var dt=new Date(d+'T00:00:00Z'); dt.setUTCDate(dt.getUTCDate()+n); return dt.toISOString().substring(0,10); }
 function rangeKeys(start,end){ return Object.keys(DAILY).filter(function(d){return d>=start&&d<=end;}).sort(); }
 function renderMdTable(start, end, sortBy){
-  var agg={};
-  rangeKeys(start,end).forEach(function(d){ Object.keys(MODEL_DAILY[d]||{}).forEach(function(m){ var v=MODEL_DAILY[d][m]; if(!agg[m])agg[m]={input:0,output:0,cache_read:0,cache_write:0,cost:0}; agg[m].input+=v.input;agg[m].output+=v.output;agg[m].cache_read+=v.cache_read;agg[m].cache_write+=v.cache_write;agg[m].cost+=v.cost; }); });
-  var arr=Object.keys(agg).map(function(m){var x=agg[m];x.m=m;x.quota=x.input+x.output+x.cache_read+x.cache_write;return x;}).filter(function(x){return x.quota>0;});
+  var agg=Object.create(null);
+  rangeKeys(start,end).forEach(function(d){ Object.keys(MODEL_DAILY[d]||{}).forEach(function(m){ var v=MODEL_DAILY[d][m], isGroup=Object.prototype.hasOwnProperty.call(MODEL_GROUP_KEY,m), key=JSON.stringify([isGroup?1:0,isGroup?MODEL_GROUP_KEY[m]:m]); if(!agg[key])agg[key]={members:[],input:0,output:0,cache_read:0,cache_write:0,cost:0}; if(agg[key].members.indexOf(m)<0)agg[key].members.push(m); agg[key].input+=v.input;agg[key].output+=v.output;agg[key].cache_read+=v.cache_read;agg[key].cache_write+=v.cache_write;agg[key].cost+=v.cost; }); });
+  var groupNames=new Set(Object.values(MODEL_GROUP_KEY));
+  var arr=Object.keys(agg).map(function(key){var x=agg[key], parts=JSON.parse(key);x.members.sort();x.m=parts[0] ? parts[1]+'（包含：'+x.members.join('、')+'）' : parts[1];x.chartName=parts[0]?parts[1]:(groupNames.has(parts[1])?parts[1]+'（原名）':parts[1]);x.rawModel=x.members.length===1?x.members[0]:null;x.quota=x.input+x.output+x.cache_read+x.cache_write;return x;}).filter(function(x){return x.quota>0;});
   arr.sort(function(a,b){return (b[sortBy]||0)-(a[sortBy]||0);});
   var tbody=document.getElementById('mdTbody');
-  tbody.innerHTML = arr.length===0 ? '<tr><td colspan="10" style="text-align:center;color:#666;">该时间段无数据</td></tr>' : arr.map(function(x){ var a=AIHOT_PRICE[x.m]; return '<tr><td>'+x.m+'</td><td>'+(MODEL_PRICE[x.m]?(MODEL_PRICE[x.m].in.toFixed(2)+'/'+MODEL_PRICE[x.m].out.toFixed(2)):'-')+'</td><td>'+(a?(a.input_cny?.toFixed(2)+'/'+a.output_cny?.toFixed(2)):'-')+'</td><td>'+(a?(a.score??'-'):'-')+'</td><td>'+(a?(a.coverage?.toFixed(1)+'%'):'-')+'</td><td>'+fmtN(x.input)+'</td><td>'+fmtN(x.output)+'</td><td>'+fmtN(x.cache_read)+'</td><td>'+fmtN(x.cache_write)+'</td><td>$'+x.cost.toFixed(2)+'</td></tr>'; }).join('');
+  tbody.innerHTML = arr.length===0 ? '<tr><td colspan="10" style="text-align:center;color:#666;">该时间段无数据</td></tr>' : arr.map(function(x){ var a=x.rawModel&&AIHOT_PRICE[x.rawModel], p=x.rawModel&&MODEL_PRICE[x.rawModel]; return '<tr><td>'+modelLabelHtml(x.m)+'</td><td>'+(p?(p.in.toFixed(2)+'/'+p.out.toFixed(2)):'按原模型计费')+'</td><td>'+(a?(a.input_cny?.toFixed(2)+'/'+a.output_cny?.toFixed(2)):'-')+'</td><td>'+(a?(a.score??'-'):'-')+'</td><td>'+(a?(a.coverage?.toFixed(1)+'%'):'-')+'</td><td>'+fmtN(x.input)+'</td><td>'+fmtN(x.output)+'</td><td>'+fmtN(x.cache_read)+'</td><td>'+fmtN(x.cache_write)+'</td><td>$'+x.cost.toFixed(2)+'</td></tr>'; }).join('');
   document.getElementById('mdTitle').textContent='📅 '+start+' ~ '+end+' · 按模型消耗 Token';
   if(mdChart)mdChart.destroy();
-  mdChart=new Chart(document.getElementById('mdChart'),{type:'bar',data:{labels:arr.map(function(x){return x.m;}),datasets:[{label:'费用 USD',data:arr.map(function(x){return +x.cost.toFixed(2);}),backgroundColor:'rgba(245,166,35,0.7)'}]},options:{responsive:true,plugins:{legend:{labels:{color:'#aaa'}}},scales:{x:{ticks:{color:tickColor,maxRotation:45},grid:{color:gridColor}},y:{ticks:{color:tickColor,callback:function(v){return '$'+v;}},grid:{color:gridColor}}}}});
+  mdChart=new Chart(document.getElementById('mdChart'),{type:'bar',data:{labels:arr.map(function(x){return x.chartName;}),datasets:[{label:'费用 USD',data:arr.map(function(x){return +x.cost.toFixed(2);}),backgroundColor:'rgba(245,166,35,0.7)'}]},options:{responsive:true,plugins:{legend:{labels:{color:'#aaa'}},tooltip:{callbacks:{title:function(items){return arr[items[0].dataIndex].m;}}}},scales:{x:{ticks:{color:tickColor,maxRotation:45},grid:{color:gridColor}},y:{ticks:{color:tickColor,callback:function(v){return '$'+v;}},grid:{color:gridColor}}}}});
 }
 function renderDetailBody(start,end){
   var keys=rangeKeys(start,end).reverse();
@@ -734,6 +763,10 @@ html = f'''<!DOCTYPE html>
   table.data th:first-child {{ text-align: left; }}
   table.data td {{ padding: 5px 10px; text-align: right; border-bottom: 1px solid #222; white-space: nowrap; }}
   table.data td:first-child {{ text-align: left; color: #ccc; }}
+  table.data td:first-child {{ max-width: 300px; }}
+  .model-name {{ background: none; border: 0; color: #a8d8ea; cursor: pointer; font: inherit; text-align: left; display: inline-block; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }}
+  .model-name:hover {{ text-decoration: underline; }}
+  .model-name.expanded {{ white-space: normal; overflow-wrap: anywhere; }}
   table.data tr:hover td {{ background: #1e2a4a; }}
   .range-bar {{ background: #16213e; border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }}
   .range-label {{ color: #a8d8ea; font-size: .95em; font-weight: bold; min-width: 200px; }}
@@ -844,7 +877,7 @@ html = f'''<!DOCTYPE html>
   口径说明：<br>
   · 实计(in+out) = input + output，纯生成 token 量<br>
   · 配额消耗(全) = input + output + 缓存读 + 缓存写<br>
-  · 费用 USD 按当天 canonical 价格文件计算（model_prices.json），每天刷新一次<br>
+  · 费用 USD 按当天 canonical 价格文件计算（model_prices.json）；模型系列的计数与费用汇总后展示，原始逐模型记录与计费不变<br>
   · AIHOT ¥/MTok、共识分、评测完整度仅作为当前公开参考，不改变 USD 或缓存计费口径<br>
   · AIHOT 价格来源和核验日期来自 leaderboard；刷新失败继续使用上一次缓存<br>
   · 增减模型价格：编辑 claude_token_stats.py 中 _DEFAULT_PRICES，次日自动生效
@@ -867,6 +900,7 @@ with open(tui_path, 'w', encoding='utf-8') as f:
                'daily': {d: dict(v) for d, v in daily.items()},
                'monthly': {d: dict(v) for d, v in monthly.items()},
                'model_daily': {d: {m: dict(v) for m, v in md.items()} for d, md in model_daily.items()},
+               'model_daily_grouped': grouped_model_daily(model_daily, _model_group_map),
                'proj_daily': {p: {d: dict(v) for d, v in pd.items()} for p, pd in proj_daily.items()},
                'workbuddy_enabled': True}, f, ensure_ascii=False)
 
