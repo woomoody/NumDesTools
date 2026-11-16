@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace NumDesTools.Xlsx;
 
@@ -63,11 +65,16 @@ internal static class SurgicalXlsxWriter
         {
             using (var src = ZipFile.OpenRead(xlsxPath))
             {
+                var stylesEntry = src.GetEntry(StylesPatch.Path)
+                    ?? throw new SurgicalWriteUnsupportedException("缺少 styles.xml");
+                using (var validationStream = stylesEntry.Open())
+                    ValidatePartForSurgicalWrite(validationStream);
                 var styles = StylesPatch.Load(src);
                 var sheetParts = writes.ToDictionary(
-                    kv => ResolveSheetPath(src, kv.Key),
+                    kv => ResolveWritableSheetPath(src, kv.Key),
                     kv => kv.Value
                 );
+                var patchedParts = new HashSet<string>(StringComparer.Ordinal);
 
                 // sheet 边读边改边写，不整体进内存（Item.xlsx sheet 解压 245MB，整串拼接在 Excel 进程里 OOM）。
                 // 新数字格式会往 styles 追加 xf，所以 styles.xml 排到最后写
@@ -80,6 +87,11 @@ internal static class SurgicalXlsxWriter
                     using var o = ne.Open();
                     using var i = e.Open();
                     if (sheetParts.TryGetValue(e.FullName, out var sheetWrites))
+                    {
+                        if (!patchedParts.Add(e.FullName))
+                            throw new SurgicalWriteUnsupportedException($"重复工作表部件 {e.FullName}");
+                        using (var validationStream = e.Open())
+                            ValidatePartForSurgicalWrite(validationStream);
                         removedCf += StreamPatchSheet(
                             i,
                             o,
@@ -87,11 +99,14 @@ internal static class SurgicalXlsxWriter
                             styles,
                             removeConditionalFormats
                         );
+                    }
                     else if (e.FullName == StylesPatch.Path && styles.Dirty)
                         WriteUtf8(o, styles.Render());
                     else
                         i.CopyTo(o);
                 }
+                if (patchedParts.Count != sheetParts.Count)
+                    throw new SurgicalWriteUnsupportedException("部分工作表部件未写入");
             }
             File.Move(tmp, xlsxPath, overwrite: true);
             return removedCf;
@@ -100,6 +115,35 @@ internal static class SurgicalXlsxWriter
         {
             if (File.Exists(tmp))
                 File.Delete(tmp);
+        }
+    }
+
+    // The patcher matches literal unprefixed tags and double-quoted attributes. XML that
+    // the reader understands is not automatically safe for that string-based patcher.
+    private static void ValidatePartForSurgicalWrite(Stream input)
+    {
+        using var reader = XmlReader.Create(input, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            IgnoreComments = true,
+            IgnoreWhitespace = true,
+            CloseInput = false,
+        });
+        while (reader.Read())
+        {
+            if (reader.NodeType != XmlNodeType.Element)
+                continue;
+            if (reader.Prefix.Length != 0 || reader.NamespaceURI != MainNs)
+                throw new SurgicalWriteUnsupportedException($"工作表含不支持的 XML 元素 {reader.Name}");
+            if (!reader.HasAttributes)
+                continue;
+            while (reader.MoveToNextAttribute())
+            {
+                if (reader.QuoteChar != '"')
+                    throw new SurgicalWriteUnsupportedException($"工作表含不支持的单引号属性 {reader.Name}");
+            }
+            reader.MoveToElement();
         }
     }
 
@@ -167,6 +211,10 @@ internal static class SurgicalXlsxWriter
             var open = RowStart.Match(openTag);
             if (!open.Success || open.Index != 0)
             {
+                // A real row with an unfamiliar address must never be mistaken for an
+                // absent row: doing so can append a duplicate and silently corrupt data.
+                if (Regex.IsMatch(openTag, @"^<row(?=[\s/>])"))
+                    throw new SurgicalWriteUnsupportedException("行标签或行号格式不受支持");
                 // "<rowBreaks" 之类不是行，原样透传
                 writer.Write(openTag);
                 continue;
@@ -521,23 +569,61 @@ internal static class SurgicalXlsxWriter
         return head[..m.Index] + repl + head[(m.Index + m.Length)..];
     }
 
-    internal static string ResolveSheetPath(ZipArchive zip, string sheetName)
+    // The XML patcher still requires the old workbook tag spelling. Do not expand the
+    // write fast path merely because the read-side locator accepts more XML variants.
+    private static string ResolveWritableSheetPath(ZipArchive zip, string sheetName)
     {
-        var wb = ReadEntry(zip, "xl/workbook.xml");
-        // Excel 写 <sheet .../>，EPPlus 写 <sheet ...></sheet>：只匹配开标签，两种都认
-        var sheet = Regex.Match(
-            wb,
-            $@"<sheet\b[^>]*\bname=""{Regex.Escape(EscapeAttr(sheetName))}""[^>]*>"
-        );
-        if (!sheet.Success)
-            throw new SurgicalWriteUnsupportedException($"找不到 sheet {sheetName}");
+        var workbook = ReadEntry(zip, "xl/workbook.xml");
+        var sheet = Regex.Match(workbook,
+            $@"<sheet\b[^>]*\bname=""{Regex.Escape(EscapeAttr(sheetName))}""[^>]*>");
         var rid = Regex.Match(sheet.Value, @"\br:id=""([^""]+)""").Groups[1].Value;
         var rels = ReadEntry(zip, "xl/_rels/workbook.xml.rels");
         var rel = Regex.Match(rels, $@"<Relationship\b[^>]*\bId=""{Regex.Escape(rid)}""[^>]*>");
         var target = Regex.Match(rel.Value, @"\bTarget=""([^""]+)""").Groups[1].Value;
-        if (target.Length == 0)
-            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 关系缺失");
-        return target.StartsWith('/') ? target.TrimStart('/') : "xl/" + target;
+        if (!sheet.Success || rid.Length == 0 || target.Length == 0)
+            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 使用手术式写入不支持的格式");
+        var legacyPath = target.StartsWith('/') ? target.TrimStart('/') : "xl/" + target;
+        var path = ResolveSheetPath(zip, sheetName);
+        if (!string.Equals(path, legacyPath, StringComparison.Ordinal))
+            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 关系不适用于手术式写入");
+        return path;
+    }
+
+    internal static string ResolveSheetPath(ZipArchive zip, string sheetName)
+    {
+        const string officeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const string packageRelationships = "http://schemas.openxmlformats.org/package/2006/relationships";
+        XNamespace main = MainNs;
+        XNamespace office = officeRelationships;
+        XNamespace package = packageRelationships;
+
+        var workbook = XDocument.Parse(ReadEntry(zip, "xl/workbook.xml"));
+        var matches = workbook.Root?.Element(main + "sheets")?.Elements(main + "sheet")
+            .Where(s => (string?)s.Attribute("name") == sheetName).ToList() ?? [];
+        if (matches.Count != 1)
+            throw new SurgicalWriteUnsupportedException($"找不到或无法唯一确定 sheet {sheetName}");
+
+        var rid = (string?)matches[0].Attribute(office + "id");
+        var rels = XDocument.Parse(ReadEntry(zip, "xl/_rels/workbook.xml.rels"));
+        var relationships = rels.Root?.Elements(package + "Relationship")
+            .Where(r => (string?)r.Attribute("Id") == rid).ToList() ?? [];
+        if (string.IsNullOrEmpty(rid) || relationships.Count != 1)
+            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 关系缺失或不唯一");
+
+        var rel = relationships[0];
+        var target = (string?)rel.Attribute("Target");
+        if (string.IsNullOrEmpty(target)
+            || (string?)rel.Attribute("Type") != officeRelationships + "/worksheet"
+            || string.Equals((string?)rel.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(new Uri("http://xlsx.invalid/xl/workbook.xml"), target, out var uri)
+            || uri.Host != "xlsx.invalid" || uri.Scheme != "http"
+            || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 关系目标不受支持");
+
+        var path = uri.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
+        if (zip.Entries.Count(e => e.FullName == path) != 1)
+            throw new SurgicalWriteUnsupportedException($"sheet {sheetName} 部件缺失或不唯一: {path}");
+        return path;
     }
 
     internal static string ReadEntry(ZipArchive zip, string path)
