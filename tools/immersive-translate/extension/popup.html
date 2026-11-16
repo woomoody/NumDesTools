@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>双语翻译</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><h1>双语翻译</h1><span>原文下方显示中文</span></header>
+  <label for="provider">翻译账号</label>
+  <select id="provider">
+    <option value="chatgpt">ChatGPT 订阅（本人授权）</option>
+    <option value="deepseek" disabled>DeepSeek 订阅（尚未接通）</option>
+  </select>
+  <div id="provider-note">DeepSeek 订阅授权尚未验证，当前不可选。</div>
+  <p id="status" role="status">正在检查本地服务…</p>
+  <div class="row">
+    <button id="login" type="button">登录 ChatGPT</button>
+    <button id="logout" type="button" class="secondary">退出授权</button>
+  </div>
+  <label for="model">GPT 模型</label>
+  <select id="model" disabled><option>登录后加载</option></select>
+  <label for="scope">本页翻译范围</label>
+  <select id="scope"><option value="smart">智能：正文、侧栏、独立链接</option><option value="all">全区域：包含导航与短文本</option></select>
+  <small class="shortcut-note">Alt+W 在两种范围间切换；不会翻译输入框、代码和视频。</small>
+  <label class="check"><input id="image-auto" type="checkbox"> 自动翻译可见的大图（最多四张）</label>
+  <small class="shortcut-note">仅开启双语后读取图片；本地 OCR，识别文字发送至 GPT。部分图片需要右键单独翻译。</small>
+  <label class="check"><input id="ctrl-a" type="checkbox"> Ctrl+A 切换双语</label>
+  <small class="shortcut-note">在普通网页中会替代「全选」；输入框内仍保留全选。Alt+A 也可切换。</small>
+  <button id="translate" type="button" class="primary">翻译当前页</button>
+  <small>开启后记住此网站：同站新页会自动发送可见文字翻译，关闭后停止；其他网站默认关闭。不使用 API Key。</small>
+  <script src="popup.js"></script>
+</body>
+</html>

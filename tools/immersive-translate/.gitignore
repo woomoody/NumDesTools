@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.coverage
+*.log
+*.bak
+state/
+chrome-profiles/
+.DS_Store

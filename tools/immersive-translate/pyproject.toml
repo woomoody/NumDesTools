@@ -1,0 +1,12 @@
+[project]
+name = "immersive-translate-local"
+version = "0.1.0"
+description = "Private bilingual Chrome extension with personal subscription OAuth"
+requires-python = ">=3.11"
+dependencies = ["PyJWT[crypto]>=2.10,<3", "pywin32>=306"]
+
+[dependency-groups]
+dev = ["websockets>=14,<17"]
+
+[tool.uv]
+package = false

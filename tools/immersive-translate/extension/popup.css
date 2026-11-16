@@ -1,0 +1,19 @@
+body { width: 326px; margin: 0; padding: 14px 18px; box-sizing: border-box; color: #203248; background: #f7fafc; font: 14px/1.45 system-ui, sans-serif; }
+header { padding-bottom: 10px; border-bottom: 1px solid #dae2e8; }
+h1 { margin: 0 0 4px; font-size: 19px; }
+header span { color: #66788b; font-size: 12px; }
+label { display: block; margin: 10px 0 4px; font-weight: 600; }
+#provider-note { margin-top: 5px; color: #8a5b20; font-size: 12px; }
+select, button { box-sizing: border-box; width: 100%; border: 1px solid #b4c5d4; border-radius: 7px; background: white; padding: 8px 10px; color: #203248; font: inherit; }
+select:disabled, button:disabled { opacity: .52; cursor: not-allowed; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: #327fb1; }
+button.primary { margin-top: 13px; border-color: #236d89; background: #236d89; color: white; font-weight: bold; }
+button.secondary { color: #465c6f; }
+.row { display: flex; gap: 7px; }
+.row button { width: 50%; }
+#status { min-height: 42px; border-radius: 7px; background: #e9f1f5; padding: 9px; overflow-wrap: anywhere; }
+small { display: block; margin-top: 9px; color: #617287; }
+.check { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-weight: 500; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; }
+.shortcut-note { margin-top: 3px; font-size: 11px; }
