@@ -360,8 +360,8 @@ class LongPageChromeTests(unittest.TestCase):
                         await asyncio.sleep(.1)
                     self.assertGreaterEqual(len(provider.calls), 2, 'A second batch should start before the first completes')
                     await asyncio.sleep(.35)
-                    self.assertEqual(provider.max_active, 2, 'Concurrent translation requests must be bounded')
-                    self.assertEqual(len(provider.calls), 2, 'A third batch must wait for an open slot')
+                    self.assertEqual(provider.max_active, 4, 'Concurrent translation requests must be bounded')
+                    self.assertEqual(len(provider.calls), 4, 'A fifth batch must wait for an open slot')
                     self.assertFalse(set(provider.calls[0]) & set(provider.calls[1]), 'Duplicate texts must share in-flight work')
                     loading_state = await evaluate(page, """(() => [...document.querySelectorAll('.it-loading')].map(n=>({
                       text:n.previousElementSibling?.textContent?.trim(),spinner:!!n.querySelector('.it-loading-spinner'),

@@ -22,7 +22,8 @@
   const imageCache = new Map();
   const inFlightTexts = new Set();
   const MAX_BATCH_ITEMS = 2;
-  const MAX_CONCURRENT_BATCHES = 2;
+  const MAX_CONCURRENT_BATCHES = 4;
+  const PUMP_DELAY_MS = 30;
   let enabled = false;
   let ctrlAEnabled = true;
   let inFlight = 0;
@@ -534,7 +535,10 @@
         if (block) roots.add(block);
       } else {
         for (const node of mutation.addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE && !node.matches('#it-root, .it-translation, .it-loading')) roots.add(node);
+          if (node.nodeType === Node.ELEMENT_NODE && !node.matches('#it-root, .it-translation, .it-loading')) {
+            if (node.matches(SELECTOR)) register(node);
+            roots.add(node);
+          }
         }
         if (parent?.matches?.(SELECTOR)) roots.add(parent);
       }
@@ -561,7 +565,7 @@
       return;
     }
     clearTimeout(pumpTimer);
-    pumpTimer = setTimeout(pump, 90);
+    pumpTimer = setTimeout(pump, PUMP_DELAY_MS);
   }
 
   async function sendBatch(texts) {
