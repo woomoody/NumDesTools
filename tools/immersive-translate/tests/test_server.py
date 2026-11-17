@@ -37,6 +37,12 @@ class FakeProvider:
         self.calls.append(('translate', texts, model))
         return ['你好' for _ in texts]
 
+    def understand(self, page, model=None):
+        if not self.signed_in:
+            raise SignInRequired()
+        self.calls.append(('understand', page, model))
+        return {'summary': '摘要', 'key_points': [], 'terms': [], 'actions': [], 'caveats': []}
+
     def logout(self):
         self.signed_in = False
         return True
@@ -82,6 +88,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request('/models', payload={})[1]['models'], ['gpt-test'])
         status, body, _ = self.request('/translate', payload={'texts': ['Hello'], 'model': 'gpt-test'})
         self.assertEqual(body, {'translations': ['你好']})
+        status, body, _ = self.request('/understand', payload={
+            'page': {'title': '标题', 'url': 'https://example.test', 'content': '正文'},
+            'model': 'gpt-test',
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(body['summary'], '摘要')
+        self.assertEqual(self.provider.calls[-1][0], 'understand')
         status, body, _ = self.request('/logout', payload={})
         self.assertEqual(body, {'signed_in': False, 'remote_revoked': True})
 

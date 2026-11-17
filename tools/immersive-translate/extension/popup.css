@@ -9,6 +9,7 @@ select:disabled, button:disabled { opacity: .52; cursor: not-allowed; }
 button { cursor: pointer; }
 button:hover:not(:disabled) { border-color: #327fb1; }
 button.primary { margin-top: 13px; border-color: #236d89; background: #236d89; color: white; font-weight: bold; }
+button.assistant-button { margin-top: 8px; border-color: #6a8da2; color: #31576e; font-weight: 600; }
 button.secondary { color: #465c6f; }
 .row { display: flex; gap: 7px; }
 .row button { width: 50%; }

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>网页助手</h1>
+      <p>默认安静；只在你点击后读取当前网页。</p>
+    </div>
+    <button id="refresh" class="icon" type="button" title="刷新当前页面上下文">↻</button>
+  </header>
+  <section class="page-card">
+    <strong id="page-title">当前页面</strong>
+    <a id="page-url" href="#" target="_blank" rel="noopener noreferrer"></a>
+  </section>
+  <button id="understand" class="primary" type="button">了解此页</button>
+  <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
+  <main id="result" hidden>
+    <section class="answer-block">
+      <h2>一句话理解</h2>
+      <p id="summary"></p>
+    </section>
+    <section class="answer-block" id="points-block" hidden>
+      <h2>关键事实</h2>
+      <div id="points"></div>
+    </section>
+    <section class="answer-block" id="terms-block" hidden>
+      <h2>术语</h2>
+      <div id="terms"></div>
+    </section>
+    <section class="answer-block" id="actions-block" hidden>
+      <h2>下一步</h2>
+      <ul id="actions"></ul>
+    </section>
+    <section class="answer-block caution" id="caveats-block" hidden>
+      <h2>需要留意</h2>
+      <ul id="caveats"></ul>
+    </section>
+  </main>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

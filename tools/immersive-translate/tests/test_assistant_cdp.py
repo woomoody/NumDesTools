@@ -1,0 +1,144 @@
+"""Side-panel webpage understanding smoke test in isolated Chrome."""
+import asyncio
+import json
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import urlopen
+
+from local_translate.server import EXTENSION_ID, make_server
+from test_extension_cdp import CHROME, EXTENSION, SCRATCH, cdp, evaluate
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        body = ("<!doctype html><meta charset='utf-8'><title>Harbor Guide</title>"
+                "<main><article><h1>Harbor Guide</h1>"
+                "<p>The old bridge connects the harbor market to the eastern pier.</p>"
+                "<p>Visitors should check the tide table before taking the morning ferry.</p>"
+                "</article></main>").encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Provider:
+    def __init__(self):
+        self.pages = []
+
+    def status(self):
+        return {'signed_in': True, 'account': 'assistant@example.invalid'}
+
+    def models(self):
+        return ['gpt-test']
+
+    def understand(self, page, model=None):
+        self.pages.append(page)
+        return {
+            'summary': '这是一页港口渡船指南。',
+            'key_points': [{'text': '旧桥连接市场和东码头。', 'quote': 'The old bridge connects the harbor market to the eastern pier.'}],
+            'terms': [{'term': 'tide table', 'explanation': '潮汐表'}],
+            'actions': ['出发前查看潮汐表。'],
+            'caveats': ['这是测试提供方返回的结构化结果。'],
+        }
+
+    def translate(self, texts, model=None):
+        return ['译文' for _ in texts]
+
+
+@unittest.skipUnless(CHROME.is_file(), 'Chrome is not installed')
+class AssistantChromeTests(unittest.TestCase):
+    def test_sidepanel_reads_current_page_only_after_click(self):
+        provider = Provider()
+        companion = make_server(provider, port=0)
+        fixture = ThreadingHTTPServer(('127.0.0.1', 0), Page)
+        servers = [companion, fixture]
+        threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
+        for thread in threads:
+            thread.start()
+        try:
+            asyncio.run(self._run(fixture.server_port, companion.server_port, provider))
+        finally:
+            for server, thread in zip(servers, threads):
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3)
+
+    async def _run(self, fixture_port, companion_port, provider):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            root = Path(directory)
+            extension = root / 'extension'
+            shutil.copytree(EXTENSION, extension)
+            worker = extension / 'service_worker.js'
+            worker.write_text(worker.read_text(encoding='utf-8').replace(
+                'http://127.0.0.1:8765', f'http://127.0.0.1:{companion_port}'), encoding='utf-8')
+            profile = root / 'profile'
+            chrome = subprocess.Popen([
+                str(CHROME), '--headless=new', '--no-first-run', '--no-default-browser-check',
+                '--disable-background-networking', '--remote-debugging-port=0',
+                '--enable-unsafe-extension-debugging', '--window-size=1200,800',
+                '--user-data-dir=' + str(profile), f'http://127.0.0.1:{fixture_port}/page',
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                port_file = profile / 'DevToolsActivePort'
+                for _ in range(100):
+                    if port_file.exists():
+                        break
+                    await asyncio.sleep(.1)
+                self.assertTrue(port_file.exists())
+                port = int(port_file.read_text().splitlines()[0])
+                version = json.load(urlopen(f'http://127.0.0.1:{port}/json/version', timeout=5))
+                self.assertEqual((await cdp(version['webSocketDebuggerUrl'], 'Extensions.loadUnpacked',
+                                            {'path': str(extension)}))['id'], EXTENSION_ID)
+                page = None
+                for _ in range(80):
+                    targets = json.load(urlopen(f'http://127.0.0.1:{port}/json/list', timeout=5))
+                    page = next((target for target in targets if target['type'] == 'page' and target['url'].endswith('/page')), None)
+                    if page and await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('#it-root')"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertIsNotNone(page)
+                self.assertEqual(provider.pages, [], 'The passive page must not be read before assistant action')
+                created = await cdp(version['webSocketDebuggerUrl'], 'Target.createTarget',
+                                    {'url': f'chrome-extension://{EXTENSION_ID}/sidepanel.html'})
+                panel = None
+                for _ in range(50):
+                    targets = json.load(urlopen(f'http://127.0.0.1:{port}/json/list', timeout=5))
+                    panel = next((target for target in targets if target.get('id') == created['targetId']), None)
+                    if panel and await evaluate(panel['webSocketDebuggerUrl'], "!!document.querySelector('#understand')"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertIsNotNone(panel)
+                panel_ws = panel['webSocketDebuggerUrl']
+                await evaluate(panel_ws, "document.querySelector('#understand').click(); true")
+                for _ in range(80):
+                    if await evaluate(panel_ws, "document.querySelector('#summary')?.textContent === '这是一页港口渡船指南。'"):
+                        break
+                    await asyncio.sleep(.15)
+                else:
+                    self.fail(await evaluate(panel_ws, "document.querySelector('#status')?.textContent"))
+                self.assertEqual(len(provider.pages), 1)
+                self.assertIn('old bridge', provider.pages[0]['content'])
+                self.assertEqual(provider.pages[0]['title'], 'Harbor Guide')
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
+                                 'The old bridge connects the harbor market to the eastern pier.')
+            finally:
+                chrome.terminate()
+                try:
+                    chrome.wait(timeout=7)
+                except subprocess.TimeoutExpired:
+                    chrome.kill()
+                    chrome.wait(timeout=7)
+
+
+if __name__ == '__main__':
+    unittest.main()

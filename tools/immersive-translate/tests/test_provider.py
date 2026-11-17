@@ -41,6 +41,16 @@ class FakeTransport:
         self.responses.append((access_token, model, texts))
         return ['译文 ' + text for text in texts]
 
+    def understand(self, access_token, model, page):
+        self.responses.append((access_token, model, page))
+        return {
+            'summary': '页面摘要',
+            'key_points': [{'text': '关键事实', 'quote': '原文事实'}],
+            'terms': [{'term': 'term', 'explanation': '术语解释'}],
+            'actions': ['下一步'],
+            'caveats': ['需要核验'],
+        }
+
     def revoke(self, client_id, refresh_token):
         self.revoked.append((client_id, refresh_token))
         return True
@@ -125,6 +135,16 @@ class ProviderTests(unittest.TestCase):
         self.provider.translate(['Second paragraph'], model='gpt-6.1-sol')
         self.assertEqual([call[1] for call in self.transport.responses],
                          ['gpt-6.1-terra', 'gpt-6.1-sol'])
+
+    def test_understand_uses_account_model_and_returns_structured_page_help(self):
+        self.transport.list_models = lambda _access: [
+            {'slug': 'gpt-6.1-sol', 'visibility': 'list'},
+        ]
+        self.login()
+        page = {'title': '标题', 'url': 'https://example.test/article', 'content': '正文'}
+        result = self.provider.understand(page)
+        self.assertEqual(result['summary'], '页面摘要')
+        self.assertEqual(self.transport.responses[-1][2], page)
 
     def test_logout_removes_local_grant_and_requests_revocation(self):
         self.login()

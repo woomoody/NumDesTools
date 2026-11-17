@@ -92,3 +92,29 @@ def parse_translations(text, count):
             any(not isinstance(item, str) or not item.strip() for item in translations)):
         raise ValueError('model returned incomplete translations')
     return translations
+
+
+def parse_understanding(text):
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError('model returned invalid understanding JSON') from error
+    if not isinstance(result, dict):
+        raise ValueError('model returned invalid understanding object')
+    if not isinstance(result.get('summary'), str) or not result['summary'].strip():
+        raise ValueError('model returned incomplete understanding summary')
+    for key in ('key_points', 'terms', 'actions', 'caveats'):
+        if not isinstance(result.get(key), list) or len(result[key]) > 20:
+            raise ValueError('model returned invalid understanding list')
+    if any(not isinstance(item, dict) or not isinstance(item.get('text'), str) or
+           not item['text'].strip() or not isinstance(item.get('quote'), str)
+           for item in result['key_points']):
+        raise ValueError('model returned invalid key point')
+    if any(not isinstance(item, dict) or not isinstance(item.get('term'), str) or
+           not item['term'].strip() or not isinstance(item.get('explanation'), str)
+           for item in result['terms']):
+        raise ValueError('model returned invalid term')
+    if any(not isinstance(item, str) or not item.strip()
+           for key in ('actions', 'caveats') for item in result[key]):
+        raise ValueError('model returned invalid action or caveat')
+    return result

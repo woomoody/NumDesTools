@@ -99,6 +99,11 @@ function isPopup(sender) {
     sender.url === `chrome-extension://${chrome.runtime.id}/popup.html`;
 }
 
+function isSidePanel(sender) {
+  return sender.id === chrome.runtime.id &&
+    sender.url === `chrome-extension://${chrome.runtime.id}/sidepanel.html`;
+}
+
 async function dispatch(message, sender) {
   switch (message?.type) {
     case 'STATUS':
@@ -112,6 +117,46 @@ async function dispatch(message, sender) {
     case 'LOGOUT':
       if (!isPopup(sender)) return { error: 'forbidden' };
       return request('/logout', { body: {} });
+    case 'UNDERSTAND_PAGE': {
+      if (!isSidePanel(sender)) return { error: 'forbidden' };
+      let tabId = Number.isInteger(message.tabId) ? message.tabId : null;
+      if (!tabId) {
+        const activeTabs = await chrome.tabs.query({ active: true });
+        let tab = activeTabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+        if (!tab) {
+          const tabs = await chrome.tabs.query({ windowType: 'normal' });
+          tab = tabs.find(candidate => candidate.active && /^https?:\/\//.test(candidate.url || '')) ||
+            tabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+        }
+        tabId = tab?.id;
+      }
+      if (!tabId) return { error: 'no_active_tab' };
+      let page;
+      try {
+        page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+      } catch (_) {
+        try {
+          await ensureFloatingInTab(tabId);
+          page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+        } catch (_) {
+          return { error: 'page_context_unavailable' };
+        }
+      }
+      if (!page?.page || typeof page.page.content !== 'string' || !page.page.content.trim()) {
+        return { error: 'page_context_unavailable' };
+      }
+      const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
+      const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
+      try {
+        return await request('/understand', { body: { page: page.page, model: selected } });
+      } catch (error) {
+        if (error.status === 401) {
+          await openLogin();
+          return { error: 'login_opened' };
+        }
+        throw error;
+      }
+    }
     case 'TRANSLATE_VISIBLE_IMAGE': {
       if (!sender.tab || sender.frameId !== 0 || sender.id !== chrome.runtime.id) return { error: 'forbidden' };
       if (message.enabled !== true) return { error: 'forbidden' };

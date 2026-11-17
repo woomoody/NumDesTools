@@ -142,6 +142,8 @@ def make_server(provider, port=DEFAULT_PORT):
                     result = {'url': provider.begin(callback)}
                 elif self.path == '/translate':
                     result = {'translations': provider.translate(data.get('texts'), data.get('model'))}
+                elif self.path == '/understand':
+                    result = provider.understand(data.get('page'), data.get('model'))
                 elif self.path == '/translate-image':
                     encoded = data.get('image')
                     if not isinstance(encoded, str) or not encoded or len(encoded) > ((MAX_IMAGE_BYTES + 2) // 3) * 4:

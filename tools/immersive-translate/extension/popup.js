@@ -6,6 +6,7 @@ const translateNode = document.getElementById('translate');
 const ctrlNode = document.getElementById('ctrl-a');
 const scopeNode = document.getElementById('scope');
 const imageAutoNode = document.getElementById('image-auto');
+const assistantNode = document.getElementById('open-assistant');
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -124,6 +125,19 @@ translateNode.addEventListener('click', async () => {
   } catch (_) {
     statusNode.textContent = '当前网页不允许注入翻译脚本。';
     translateNode.disabled = false;
+  }
+});
+
+assistantNode.addEventListener('click', async () => {
+  assistantNode.disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.windowId) throw new Error('当前窗口不可用');
+    await chrome.sidePanel.open({ windowId: tab.windowId });
+    window.close();
+  } catch (_) {
+    statusNode.textContent = '无法打开网页助手，请确认 Chrome 支持 Side Panel。';
+    assistantNode.disabled = false;
   }
 });
 
