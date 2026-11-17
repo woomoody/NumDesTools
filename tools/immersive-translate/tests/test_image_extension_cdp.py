@@ -61,6 +61,9 @@ class ImageExtensionTests(unittest.TestCase):
     def test_text_is_requested_before_automatic_image_ocr(self):
         self.run_image_case(auto=True, text_first=True, block_first=True)
 
+    def test_image_translation_cache_survives_reload_for_a_short_time(self):
+        self.run_image_case(auto=True, cache_reload=True)
+
     @unittest.skipUnless(os.environ.get('IMMERSIVE_REAL_BANNER') == '1', 'Explicit live GPT test only')
     def test_real_banner_with_authorized_live_service(self):
         Fixture.image = urlopen('https://web.poecdn.com/public/news/2026-11-07/ExileCon/Packs/banner.jpg', timeout=20).read()
@@ -72,7 +75,7 @@ class ImageExtensionTests(unittest.TestCase):
         finally:
             web.shutdown(); web.server_close(); thread.join(timeout=3)
 
-    def run_image_case(self, auto, text_first=False, block_first=False):
+    def run_image_case(self, auto, text_first=False, block_first=False, cache_reload=False):
         Fixture.image = synthetic_png()
         web = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         provider = Provider(block_first=block_first)
@@ -82,13 +85,14 @@ class ImageExtensionTests(unittest.TestCase):
             thread.start()
         try:
             asyncio.run(self._run(web.server_port, companion.server_port, auto, provider, text_first=text_first,
-                                  block_first=block_first))
+                                  block_first=block_first, cache_reload=cache_reload))
         finally:
             provider.release.set()
             for server, thread in zip((web, companion), threads):
                 server.shutdown(); server.server_close(); thread.join(timeout=3)
 
-    async def _run(self, web_port, companion_port, auto, provider, text_first=False, block_first=False, real=False):
+    async def _run(self, web_port, companion_port, auto, provider, text_first=False, block_first=False,
+                   cache_reload=False, real=False):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             root = Path(tmp); ext = root / 'extension'; shutil.copytree(EXTENSION, ext)
             worker = ext / 'service_worker.js'
@@ -145,6 +149,22 @@ class ImageExtensionTests(unittest.TestCase):
                     self.assertNotEqual(panel['display'], 'none')
                     if not real:
                         self.assertTrue(any('HELLO WORLD' in ' '.join(batch).upper() for batch in provider.calls))
+                    if cache_reload:
+                        calls_before_reload = len(provider.calls)
+                        await cdp(pagews, 'Page.reload', {'ignoreCache': True})
+                        for _ in range(50):
+                            state = await evaluate(pagews, "({float:!!document.querySelector('#it-root'),pressed:document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed')})")
+                            if state.get('float') and state.get('pressed') == 'false': break
+                            await asyncio.sleep(.1)
+                        await evaluate(pagews, "document.querySelector('#it-root').shadowRoot.querySelector('#it-floating').click();true")
+                        for _ in range(50):
+                            if await evaluate(pagews, "[...document.querySelectorAll('[data-it-image-overlay]')].some(n=>n.shadowRoot?.querySelector('.panel')?.textContent.includes('你好世界'))"):
+                                break
+                            await asyncio.sleep(.1)
+                        else: self.fail('Cached image translation was not rendered after reload')
+                        self.assertEqual(len(provider.calls), calls_before_reload,
+                                         'A recent image translation should be served from persistent cache')
+                        return
                     screenshot = await cdp(pagews, 'Page.captureScreenshot', {'format': 'png'})
                     name = 'immersive-real-banner-overlay.png' if real else 'immersive-auto-image-evidence.png'
                     (SCRATCH / name).write_bytes(base64.b64decode(screenshot['data']))
@@ -183,6 +203,12 @@ class ImageExtensionTests(unittest.TestCase):
                 else: self.fail('OCR translated text not displayed: '+text)
                 self.assertIn('HELLO', text.upper())
                 self.assertEqual(await evaluate(pagews, "document.querySelector('#sample').getAttribute('src')"), '/image.png')
+                calls_before_cache_hit = len(provider.calls)
+                await evaluate(bgws,
+                    f"chrome.tabs.query({{url:'http://127.0.0.1:{web_port}/*'}}).then(t=>handleImageMenuClick({{menuItemId:'translate-selected-image',srcUrl:'http://127.0.0.1:{web_port}/image.png'}},t[0])).then(()=>true)")
+                await asyncio.sleep(.3)
+                self.assertEqual(len(provider.calls), calls_before_cache_hit,
+                                 'A recent explicit image translation should be served from cache')
                 screenshot = await cdp(pagews, 'Page.captureScreenshot', {'format': 'png'})
                 (SCRATCH / 'immersive-translate-image-evidence.png').write_bytes(base64.b64decode(screenshot['data']))
                 await evaluate(pagews, "document.querySelector('#it-root').shadowRoot.querySelector('#it-image-close').click();true")

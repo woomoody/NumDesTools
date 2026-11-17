@@ -3,7 +3,7 @@
   'use strict';
   if (globalThis.createVisibleImageOverlay) return;
 
-  globalThis.createVisibleImageOverlay = ({ translate, maxImages = 4 } = {}) => {
+  globalThis.createVisibleImageOverlay = ({ translate, maxImages = 4, getCached, setCached } = {}) => {
     if (typeof translate !== 'function') throw new TypeError('translate callback required');
     const limit = Math.max(1, Math.min(4, Number.isFinite(maxImages) ? Math.floor(maxImages) : 4));
     let enabled = false, generation = 0, requested = 0, busy = false, frame = 0, host, root, observer;
@@ -128,12 +128,14 @@
         if (entries.has(image) || !visible(image)) continue;
         const url = validUrl(image);
         if (cache.has(url)) { render(image, url, cache.get(url)); continue; }
+        const persisted = typeof getCached === 'function' ? getCached(url) : null;
+        if (persisted) { cache.set(url, persisted); render(image, url, persisted); continue; }
         if (requested >= limit || attempted.has(url)) continue;
         busy = true; requested++; attempted.add(url);
         const token = generation;
         Promise.resolve().then(() => translate(url)).then(result => {
           if (!enabled || token !== generation || !image.isConnected || validUrl(image) !== url || !validResult(result)) return;
-          cache.set(url, result); render(image, url, result);
+          cache.set(url, result); setCached?.(url, result); render(image, url, result);
         }).catch(() => {}).finally(() => {
           if (token !== generation) return;
           busy = false; scan();

@@ -15,8 +15,11 @@
   const visible = new Set();
   const cache = new Map();
   const CACHE_PREFIX = 'itTranslationCache:';
+  const IMAGE_CACHE_PREFIX = 'itImageTranslationCache:';
   const CACHE_TTL_MS = 10 * 60 * 1000;
   const CACHE_MAX_ENTRIES = 300;
+  const IMAGE_CACHE_MAX_ENTRIES = 100;
+  const imageCache = new Map();
   const inFlightTexts = new Set();
   const MAX_BATCH_ITEMS = 2;
   const MAX_CONCURRENT_BATCHES = 2;
@@ -98,7 +101,13 @@
         const result = await send({ type: 'TRANSLATE_VISIBLE_IMAGE', url, enabled: true });
         if (result.error) throw new Error(result.error);
         return result;
-      }, maxImages: 4,
+      },
+      getCached: url => imageCache.get(url),
+      setCached: (url, result) => {
+        imageCache.set(url, result);
+        persistImageTranslation(url, result);
+      },
+      maxImages: 4,
     }) : null;
   function syncImages() {
     if (enabled && autoImageEnabled) maybeStartImages();
@@ -125,6 +134,37 @@
     return `${CACHE_PREFIX}${cacheDigest(`${location.origin}\n${cacheModel}\n${pageScope}\n${source}`)}`;
   }
 
+  function imageCacheKey(url) {
+    return `${IMAGE_CACHE_PREFIX}${cacheDigest(`${location.origin}\n${cacheModel}\n${url}`)}`;
+  }
+
+  function validImageResult(result) {
+    return result && Number.isFinite(result.width) && result.width > 0 &&
+      Number.isFinite(result.height) && result.height > 0 && Array.isArray(result.lines) && result.lines.length <= 256;
+  }
+
+  async function hydrateImageTranslationCache() {
+    const all = await chrome.storage.local.get(null);
+    const now = Date.now();
+    const entries = [];
+    const remove = [];
+    imageCache.clear();
+    for (const [key, entry] of Object.entries(all)) {
+      if (!key.startsWith(IMAGE_CACHE_PREFIX)) continue;
+      if (!entry || typeof entry.origin !== 'string' || typeof entry.url !== 'string' ||
+          !validImageResult(entry.result) || typeof entry.savedAt !== 'number' ||
+          now - entry.savedAt > CACHE_TTL_MS) {
+        remove.push(key);
+        continue;
+      }
+      entries.push({ key, entry });
+      if (entry.origin === location.origin && entry.model === cacheModel) imageCache.set(entry.url, entry.result);
+    }
+    entries.sort((left, right) => right.entry.savedAt - left.entry.savedAt);
+    remove.push(...entries.slice(IMAGE_CACHE_MAX_ENTRIES).map(item => item.key));
+    if (remove.length) await chrome.storage.local.remove([...new Set(remove)]);
+  }
+
   async function hydrateTranslationCache() {
     const all = await chrome.storage.local.get(null);
     const now = Date.now();
@@ -145,6 +185,7 @@
     }
     entries.sort((left, right) => right.entry.savedAt - left.entry.savedAt);
     remove.push(...entries.slice(CACHE_MAX_ENTRIES).map(item => item.key));
+    await hydrateImageTranslationCache();
     if (remove.length) await chrome.storage.local.remove([...new Set(remove)]);
     cacheReady = true;
   }
@@ -167,6 +208,17 @@
     } }).catch(() => {});
   }
 
+  function persistImageTranslation(url, result) {
+    if (!url || !validImageResult(result)) return;
+    chrome.storage.local.set({ [imageCacheKey(url)]: {
+      origin: location.origin,
+      model: cacheModel,
+      url,
+      result,
+      savedAt: Date.now(),
+    } }).catch(() => {});
+  }
+
   function hasVisibleTextPending() {
     for (const element of visible) {
       const record = records.get(element);
@@ -176,6 +228,10 @@
   }
 
   function maybeStartImages() {
+    if (!cacheReady) {
+      cacheLoadPromise.then(() => { if (enabled) maybeStartImages(); });
+      return;
+    }
     if (!enabled || !autoImageEnabled || !visibleImages || (records.size > 0 && !textBatchCompleted) ||
         inFlight || hasVisibleTextPending()) return;
     visibleImages.enable();

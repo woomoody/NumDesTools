@@ -1,6 +1,54 @@
 // The extension never stores or receives OAuth access/refresh tokens.
 const BASE = 'http://127.0.0.1:8765';
+const IMAGE_CACHE_PREFIX = 'itImageTranslationCache:';
+const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+const IMAGE_CACHE_MAX_ENTRIES = 100;
 let loginOpening = null;
+
+function cacheDigest(value) {
+  let first = 2166136261;
+  let second = 2166136261;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ (code + index), 2246822519);
+  }
+  return `${first >>> 0}-${second >>> 0}-${value.length}`;
+}
+
+function imageCacheKey(origin, model, url) {
+  return `${IMAGE_CACHE_PREFIX}${cacheDigest(`${origin}\n${model}\n${url}`)}`;
+}
+
+function validImageResult(result) {
+  return result && Number.isFinite(result.width) && result.width > 0 &&
+    Number.isFinite(result.height) && result.height > 0 && Array.isArray(result.lines) && result.lines.length <= 256;
+}
+
+async function readImageCache(origin, model, url) {
+  const key = imageCacheKey(origin, model, url);
+  const stored = await chrome.storage.local.get(key);
+  const entry = stored[key];
+  if (!entry || entry.origin !== origin || entry.model !== model || entry.url !== url ||
+      !validImageResult(entry.result) || typeof entry.savedAt !== 'number' ||
+      Date.now() - entry.savedAt > IMAGE_CACHE_TTL_MS) {
+    if (entry) await chrome.storage.local.remove(key);
+    return null;
+  }
+  return entry.result;
+}
+
+async function writeImageCache(origin, model, url, result) {
+  if (!origin || !validImageResult(result)) return;
+  const key = imageCacheKey(origin, model, url);
+  await chrome.storage.local.set({ [key]: { origin, model, url, result, savedAt: Date.now() } });
+  const all = await chrome.storage.local.get(null);
+  const entries = Object.entries(all)
+    .filter(([name, entry]) => name.startsWith(IMAGE_CACHE_PREFIX) && entry && typeof entry.savedAt === 'number')
+    .sort((left, right) => right[1].savedAt - left[1].savedAt);
+  const remove = entries.slice(IMAGE_CACHE_MAX_ENTRIES).map(([name]) => name);
+  if (remove.length) await chrome.storage.local.remove(remove);
+}
 
 async function request(path, options = {}) {
   const controller = new AbortController();
@@ -77,7 +125,7 @@ async function dispatch(message, sender) {
           host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') ||
           !host.includes('.') || /^\d/.test(host) || host.includes(':') ||
           (image.origin !== page.origin && !approvedCdn)) return { error: 'forbidden' };
-      return fetchImageTranslation(image.href, true);
+      return fetchImageTranslation(image.href, true, page.origin);
     }
     case 'TRANSLATE': {
       if (!sender.tab || !/^https?:\/\//.test(sender.tab.url || '')) return { error: 'forbidden' };
@@ -137,13 +185,14 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   ensureFloatingInTab(tabId);
 });
 
-async function translateSelectedImage(src, tabId) {
+async function translateSelectedImage(src, tabId, pageUrl) {
   const notify = async message => {
     try { await chrome.tabs.sendMessage(tabId, message); } catch (_) { /* tab closed */ }
   };
   await notify({ type: 'IMAGE_PANEL', status: 'loading' });
   try {
-    const data = await fetchImageTranslation(src, false);
+    const pageOrigin = new URL(pageUrl).origin;
+    const data = await fetchImageTranslation(src, false, pageOrigin);
     await notify({ type: 'IMAGE_PANEL', status: 'done', lines: data.lines || [] });
   } catch (error) {
     if (error.status === 401) {
@@ -153,9 +202,16 @@ async function translateSelectedImage(src, tabId) {
   }
 }
 
-async function fetchImageTranslation(src, automatic) {
+async function fetchImageTranslation(src, automatic, pageOrigin = null) {
     const url = new URL(src);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('unsupported_image');
+    const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
+    const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
+    const modelTag = selected || 'auto';
+    if (pageOrigin) {
+      const cached = await readImageCache(pageOrigin, modelTag, url.href);
+      if (cached) return cached;
+    }
     const response = await fetch(url.href, { credentials: 'omit', referrerPolicy: 'no-referrer',
       redirect: automatic ? 'error' : 'follow', cache: 'no-store', signal: AbortSignal.timeout(30000) });
     if (!response.ok || !/^image\/(png|jpeg|webp|bmp|gif)(;|$)/i.test(response.headers.get('content-type') || '')) {
@@ -175,14 +231,14 @@ async function fetchImageTranslation(src, automatic) {
     for (const chunk of chunks) {
       for (let start = 0; start < chunk.length; start += 8192) binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
     }
-    const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
-    const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
-    return request('/translate-image', { body: { image: btoa(binary), model: selected } });
+    const result = await request('/translate-image', { body: { image: btoa(binary), model: selected } });
+    if (pageOrigin) await writeImageCache(pageOrigin, modelTag, url.href, result);
+    return result;
 }
 
 function handleImageMenuClick(info, tab) {
   if (info.menuItemId === 'translate-selected-image' && info.srcUrl && tab?.id) {
-    return translateSelectedImage(info.srcUrl, tab.id);
+    return translateSelectedImage(info.srcUrl, tab.id, tab.url);
   }
 }
 
