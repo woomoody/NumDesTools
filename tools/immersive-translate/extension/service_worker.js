@@ -66,6 +66,7 @@ async function dispatch(message, sender) {
       return request('/logout', { body: {} });
     case 'TRANSLATE_VISIBLE_IMAGE': {
       if (!sender.tab || sender.frameId !== 0 || sender.id !== chrome.runtime.id) return { error: 'forbidden' };
+      if (message.enabled !== true) return { error: 'forbidden' };
       let page, image;
       try { page = new URL(sender.tab.url); image = new URL(message.url); } catch (_) { return { error: 'forbidden' }; }
       const host = image.hostname.toLowerCase();
@@ -76,8 +77,6 @@ async function dispatch(message, sender) {
           host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') ||
           !host.includes('.') || /^\d/.test(host) || host.includes(':') ||
           (image.origin !== page.origin && !approvedCdn)) return { error: 'forbidden' };
-      const saved = await chrome.storage.local.get([`siteEnabled:${page.origin}`, 'imageAutoEnabled']);
-      if (saved[`siteEnabled:${page.origin}`] !== true || saved.imageAutoEnabled === false) return { error: 'forbidden' };
       return fetchImageTranslation(image.href, true);
     }
     case 'TRANSLATE': {

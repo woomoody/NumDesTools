@@ -14,6 +14,9 @@
   const records = new Map();
   const visible = new Set();
   const cache = new Map();
+  const CACHE_PREFIX = 'itTranslationCache:';
+  const CACHE_TTL_MS = 10 * 60 * 1000;
+  const CACHE_MAX_ENTRIES = 300;
   const inFlightTexts = new Set();
   const MAX_BATCH_ITEMS = 2;
   const MAX_CONCURRENT_BATCHES = 2;
@@ -25,10 +28,11 @@
   let lastToggle = 0;
   let generation = 0;
   let pageScope = 'smart';
-  const siteEnabledKey = `siteEnabled:${location.origin}`;
   const siteScopeKey = `siteScope:${location.origin}`;
-  let userChangedState = false;
   let userChangedScope = false;
+  let cacheModel = 'auto';
+  let cacheReady = false;
+  let cacheLoadPromise = Promise.resolve();
   let textBatchCompleted = false;
   const spinnerStyle = document.createElement('style');
   spinnerStyle.id = 'it-loading-spinner-style';
@@ -91,7 +95,7 @@
   const visibleImages = typeof globalThis.createVisibleImageOverlay === 'function'
     ? globalThis.createVisibleImageOverlay({
       translate: async url => {
-        const result = await send({ type: 'TRANSLATE_VISIBLE_IMAGE', url });
+        const result = await send({ type: 'TRANSLATE_VISIBLE_IMAGE', url, enabled: true });
         if (result.error) throw new Error(result.error);
         return result;
       }, maxImages: 4,
@@ -99,6 +103,68 @@
   function syncImages() {
     if (enabled && autoImageEnabled) maybeStartImages();
     else visibleImages?.disable();
+  }
+
+  function selectedModel(settings) {
+    return settings.model === 'gpt-6.1-sol' && settings.modelExplicit !== true
+      ? 'auto' : (settings.model || 'auto');
+  }
+
+  function cacheDigest(value) {
+    let first = 2166136261;
+    let second = 2166136261;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second ^ (code + index), 2246822519);
+    }
+    return `${first >>> 0}-${second >>> 0}-${value.length}`;
+  }
+
+  function cacheKey(source) {
+    return `${CACHE_PREFIX}${cacheDigest(`${location.origin}\n${cacheModel}\n${pageScope}\n${source}`)}`;
+  }
+
+  async function hydrateTranslationCache() {
+    const all = await chrome.storage.local.get(null);
+    const now = Date.now();
+    const entries = [];
+    const remove = [];
+    cache.clear();
+    for (const [key, entry] of Object.entries(all)) {
+      if (!key.startsWith(CACHE_PREFIX)) continue;
+      if (!entry || typeof entry.source !== 'string' || typeof entry.translation !== 'string' ||
+          typeof entry.savedAt !== 'number' || now - entry.savedAt > CACHE_TTL_MS) {
+        remove.push(key);
+        continue;
+      }
+      entries.push({ key, entry });
+      if (entry.origin === location.origin && entry.model === cacheModel && entry.scope === pageScope) {
+        cache.set(entry.source, entry.translation);
+      }
+    }
+    entries.sort((left, right) => right.entry.savedAt - left.entry.savedAt);
+    remove.push(...entries.slice(CACHE_MAX_ENTRIES).map(item => item.key));
+    if (remove.length) await chrome.storage.local.remove([...new Set(remove)]);
+    cacheReady = true;
+  }
+
+  function refreshTranslationCache() {
+    cacheReady = false;
+    cacheLoadPromise = hydrateTranslationCache().catch(() => { cacheReady = true; });
+    return cacheLoadPromise;
+  }
+
+  function persistTranslation(source, translation) {
+    if (!source || !translation) return;
+    chrome.storage.local.set({ [cacheKey(source)]: {
+      origin: location.origin,
+      model: cacheModel,
+      scope: pageScope,
+      source,
+      translation,
+      savedAt: Date.now(),
+    } }).catch(() => {});
   }
 
   function hasVisibleTextPending() {
@@ -434,6 +500,10 @@
 
   function schedulePump() {
     if (!enabled || inFlight >= MAX_CONCURRENT_BATCHES) return;
+    if (!cacheReady) {
+      cacheLoadPromise.then(() => { if (enabled) schedulePump(); });
+      return;
+    }
     clearTimeout(pumpTimer);
     pumpTimer = setTimeout(pump, 90);
   }
@@ -534,6 +604,7 @@
         const translation = translated.get(record.text);
         if (cache.size > 500) cache.delete(cache.keys().next().value);
         cache.set(record.text, translation);
+        persistTranslation(record.text, translation);
         if (records.get(record.element) === record) display(record, translation);
       });
       tip.hidden = true;
@@ -589,8 +660,7 @@
     if (Date.now() - lastToggle < 250) return;
     lastToggle = Date.now();
     setEnabled(!enabled);
-    userChangedState = true;
-    chrome.storage.local.set({ [siteEnabledKey]: enabled }).then(syncImages);
+    syncImages();
   }
 
   function setScope(next, persist = false) {
@@ -600,6 +670,8 @@
     }
     if (!['smart', 'all'].includes(next) || next === pageScope) return;
     pageScope = next;
+    cache.clear();
+    refreshTranslationCache();
     generation++;
     observer.disconnect();
     visible.clear();
@@ -628,8 +700,7 @@
       setScope(pageScope === 'all' ? 'smart' : 'all', true);
       if (!enabled) {
         setEnabled(true);
-        userChangedState = true;
-        chrome.storage.local.set({ [siteEnabledKey]: true }).then(syncImages);
+        syncImages();
       }
     } else toggle();
   }, true);
@@ -664,20 +735,21 @@
       reply({ shown: true });
     }
   });
-  chrome.storage.local.get(['ctrlAEnabled', siteEnabledKey, siteScopeKey, 'imageAutoEnabled']).then(settings => {
+  cacheLoadPromise = chrome.storage.local.get([
+    'ctrlAEnabled', siteScopeKey, 'imageAutoEnabled', 'model', 'modelExplicit',
+  ]).then(async settings => {
     ctrlAEnabled = settings.ctrlAEnabled !== false;
     autoImageEnabled = settings.imageAutoEnabled !== false;
-    if (!userChangedScope && ['smart', 'all'].includes(settings[siteScopeKey])) setScope(settings[siteScopeKey]);
-    if (!userChangedState && settings[siteEnabledKey] === true) setEnabled(true);
+    if (!userChangedScope && ['smart', 'all'].includes(settings[siteScopeKey])) pageScope = settings[siteScopeKey];
+    cacheModel = selectedModel(settings);
+    await hydrateTranslationCache();
     syncImages();
+  }).catch(() => {
+    cacheReady = true;
   });
   chrome.storage.onChanged.addListener((updates, area) => {
     if (area !== 'local') return;
     if (updates.ctrlAEnabled) ctrlAEnabled = updates.ctrlAEnabled.newValue !== false;
-    if (updates[siteEnabledKey]) {
-      setEnabled(updates[siteEnabledKey].newValue === true);
-      syncImages();
-    }
     if (updates[siteScopeKey]) setScope(updates[siteScopeKey].newValue);
     if (updates.imageAutoEnabled) {
       autoImageEnabled = updates.imageAutoEnabled.newValue !== false;
@@ -687,6 +759,11 @@
         || (updates.modelExplicit && updates.modelExplicit.oldValue !== updates.modelExplicit.newValue)) {
       generation++;
       cache.clear();
+      cacheReady = false;
+      cacheLoadPromise = chrome.storage.local.get(['model', 'modelExplicit']).then(async settings => {
+        cacheModel = selectedModel(settings);
+        await hydrateTranslationCache();
+      }).catch(() => { cacheReady = true; });
       visibleImages?.disable();
       syncImages();
       for (const record of records.values()) {

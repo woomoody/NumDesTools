@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "沉浸式双语翻译（自用）",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "保留网页原文，在下方显示中文；使用本人授权的 ChatGPT 订阅。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA51qa38rxif+l6IfNb18VgyudNzxKpSN2ipDuBH1z5oEOYl0qSex1HJJRUoNChwbFWuz3UXqJXpqqoX4PfXPZwDtpHxZXvZd/ljAts1vQ7ARXthl/efIj5So/M3D5um0xjo2u93O1+0ltH4kU+Jy+DMXL9r21XTsbqSbYZFAbV/oF4Hx47hNN1u97fCr45xtpQIHJOTREbo62msYONOoBXZMkDqplxiFYc/+dtVS7PlfhVQVgyfZhnj3n7fH3SX0IcryIJ9L+VhQ9tqkrEqGy30/Joa1A1QTolleh+HhKq/nrLouh3KbBvvt438K+njU6FaM8aDPWLwwy7VDeMonKMwIDAQAB",
   "permissions": ["activeTab", "scripting", "storage", "contextMenus"],

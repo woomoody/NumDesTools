@@ -37,6 +37,18 @@ class LongPage(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+class CachePage(LongPage):
+    def do_GET(self):
+        data = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<main><h1>Cached article</h1><p>The same paragraph should be instant on reload.</p></main>'
+                '</html>').encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 class NewsPage(LongPage):
     def do_GET(self):
         data = ('<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -229,18 +241,21 @@ class LongPageChromeTests(unittest.TestCase):
     def test_nested_forum_box_content_translates_text_runs_and_links(self):
         self.run_case(delay_first=False, forum_content=True)
 
-    def test_same_origin_new_pages_resume_until_user_disables_it(self):
+    def test_same_origin_new_pages_start_disabled_until_user_enables_it(self):
         self.run_case(delay_first=False, navigation=True)
+
+    def test_translation_cache_survives_reload_for_a_short_time(self):
+        self.run_case(delay_first=False, cache_reload=True)
 
     def run_case(self, delay_first, change_original=False, change_model=False,
                  check_shortcuts=False, existing_tab=False, remove_float=False,
                  fast_default=False, news_excerpt=False, coverage=False, navigation=False, drop_markers=False,
                  positioned_cards=False, priority=False, concurrent=False, concurrent_model=False, main_first=False,
-                 forum_content=False):
+                 forum_content=False, cache_reload=False):
         provider = QuickProvider(delay_first, ['gpt-6.1-sol', 'gpt-6.1-terra'] if fast_default else None, drop_markers,
                                  block_all=concurrent, label_model=concurrent_model)
         companion = make_server(provider, port=0)
-        page_type = ForumPage if forum_content else MainFirstPage if main_first else RepeatedPage if concurrent else CoveragePage if coverage else NewsPage if news_excerpt else LongPage
+        page_type = CachePage if cache_reload else ForumPage if forum_content else MainFirstPage if main_first else RepeatedPage if concurrent else CoveragePage if coverage else NewsPage if news_excerpt else LongPage
         fixture = ThreadingHTTPServer(('127.0.0.1', 0), page_type)
         servers = (companion, fixture)
         threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
@@ -249,7 +264,7 @@ class LongPageChromeTests(unittest.TestCase):
         try:
             asyncio.run(self._verify(companion.server_port, fixture.server_port, provider,
                                      delay_first, change_original, change_model, check_shortcuts,
-                                     existing_tab, remove_float, fast_default, news_excerpt, coverage, navigation, positioned_cards, priority, concurrent, concurrent_model, main_first, forum_content))
+                                     existing_tab, remove_float, fast_default, news_excerpt, coverage, navigation, positioned_cards, priority, concurrent, concurrent_model, main_first, forum_content, cache_reload))
         finally:
             provider.release.set()
             for server, thread in zip(servers, threads):
@@ -259,7 +274,7 @@ class LongPageChromeTests(unittest.TestCase):
 
     async def _verify(self, companion_port, fixture_port, provider, delay_first, change_original,
                       change_model, check_shortcuts, existing_tab, remove_float, fast_default,
-                      news_excerpt, coverage, navigation, positioned_cards, priority, concurrent, concurrent_model, main_first, forum_content):
+                      news_excerpt, coverage, navigation, positioned_cards, priority, concurrent, concurrent_model, main_first, forum_content, cache_reload):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
             root = Path(directory)
             ext = root / 'extension'
@@ -401,6 +416,19 @@ class LongPageChromeTests(unittest.TestCase):
                     self.assertEqual(state['href'], '/covens')
                     self.assertGreaterEqual(state['calls'], 2)
                     return
+                if cache_reload:
+                    await self._until(page, "!!document.querySelector('.it-translation:not([hidden])')")
+                    initial_calls = len(provider.calls)
+                    await asyncio.sleep(.5)
+                    await cdp(page, 'Page.reload', {'ignoreCache': True})
+                    await self._until(page, "document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed') === 'false' && !document.querySelector('.it-translation')")
+                    started = asyncio.get_running_loop().time()
+                    await evaluate(page, "document.querySelector('#it-root').shadowRoot.querySelector('#it-floating').click()")
+                    await self._until(page, "!!document.querySelector('.it-translation:not([hidden])')")
+                    elapsed = asyncio.get_running_loop().time() - started
+                    self.assertEqual(len(provider.calls), initial_calls, 'A recent translation should be served from persistent cache')
+                    self.assertLess(elapsed, 1.0, f'Cached translation was not immediate: {elapsed:.3f}s')
+                    return
                 if priority:
                     for _ in range(50):
                         if provider.calls: break
@@ -418,11 +446,11 @@ class LongPageChromeTests(unittest.TestCase):
                     await cdp(page, 'Page.navigate', {'url': f'http://127.0.0.1:{fixture_port}/next'})
                     for _ in range(50):
                         state = await evaluate(page, "({path:location.pathname,pressed:document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed'), translated:!!document.querySelector('.it-translation')})")
-                        if state.get('path') == '/next' and state.get('pressed') == 'true' and state.get('translated'):
+                        if state.get('path') == '/next' and state.get('pressed') == 'false' and not state.get('translated'):
                             break
                         await asyncio.sleep(.2)
                     else:
-                        self.fail(f'New page did not resume bilingual translation: {state}')
+                        self.fail(f'New page was not reset to the passive floating control: {state}')
                     scope = await evaluate(worker['webSocketDebuggerUrl'],
                         "chrome.tabs.query({active:true,currentWindow:true}).then(t=>chrome.tabs.sendMessage(t[0].id,{type:'PAGE_STATE'})).then(s=>s.scope)")
                     self.assertEqual(scope, 'all', 'Site translation scope should persist on navigation')
@@ -431,11 +459,11 @@ class LongPageChromeTests(unittest.TestCase):
                         targets = json.load(urlopen(f'http://127.0.0.1:{devtools_port}/json/list', timeout=5))
                         sibling = next((t for t in targets if t['id'] == new_tab['targetId']), None)
                         if sibling and await evaluate(sibling['webSocketDebuggerUrl'],
-                            "document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('.it-translation')"):
+                            "document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed') === 'false' && !document.querySelector('.it-translation')"):
                             break
                         await asyncio.sleep(.2)
                     else:
-                        self.fail('A newly opened same-origin tab did not resume translation')
+                        self.fail('A newly opened same-origin tab did not start in the passive state')
                     other = await cdp(version['webSocketDebuggerUrl'], 'Target.createTarget', {'url': f'http://localhost:{fixture_port}/other'})
                     for _ in range(40):
                         targets = json.load(urlopen(f'http://127.0.0.1:{devtools_port}/json/list', timeout=5))
@@ -446,23 +474,6 @@ class LongPageChromeTests(unittest.TestCase):
                     else:
                         self.fail('Unrelated origin did not attach')
                     self.assertEqual(await evaluate(other_page['webSocketDebuggerUrl'], "document.querySelector('#it-root').shadowRoot.querySelector('#it-floating').getAttribute('aria-pressed')"), 'false')
-                    await cdp(version['webSocketDebuggerUrl'], 'Target.activateTarget', {'targetId': target['id']})
-                    await asyncio.sleep(.3)
-                    await evaluate(page, "document.querySelector('#it-root').shadowRoot.querySelector('#it-floating').click()")
-                    await asyncio.sleep(.3)
-                    self.assertEqual(await evaluate(sibling['webSocketDebuggerUrl'],
-                        "document.querySelector('#it-root').shadowRoot.querySelector('#it-floating').getAttribute('aria-pressed')"), 'false',
-                        'Disabling the site should update already-open tabs too')
-                    await cdp(page, 'Page.navigate', {'url': f'http://127.0.0.1:{fixture_port}/after-off'})
-                    for _ in range(40):
-                        state = await evaluate(page, "({path:location.pathname,pressed:document.querySelector('#it-root')?.shadowRoot?.querySelector('#it-floating')?.getAttribute('aria-pressed')})")
-                        if state.get('path') == '/after-off' and state.get('pressed') == 'false':
-                            break
-                        await asyncio.sleep(.2)
-                    else:
-                        self.fail(f'New page resumed after translation was disabled: {state}')
-                    await asyncio.sleep(.5)
-                    self.assertEqual(await evaluate(page, "document.querySelectorAll('.it-translation').length"), 0)
                     return
                 if coverage:
                     if positioned_cards:
