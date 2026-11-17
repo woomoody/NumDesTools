@@ -118,3 +118,28 @@ def parse_understanding(text):
            for key in ('actions', 'caveats') for item in result[key]):
         raise ValueError('model returned invalid action or caveat')
     return result
+
+
+def parse_research_plan(text):
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError('model returned invalid research plan JSON') from error
+    if not isinstance(result, dict):
+        raise ValueError('model returned invalid research plan object')
+    if not isinstance(result.get('intent'), str) or not result['intent'].strip():
+        raise ValueError('model returned incomplete research intent')
+    queries = result.get('queries')
+    checks = result.get('checks')
+    if not isinstance(queries, list) or not 1 <= len(queries) <= 8:
+        raise ValueError('model returned invalid research queries')
+    if not isinstance(checks, list) or len(checks) > 12:
+        raise ValueError('model returned invalid research checks')
+    if any(not isinstance(item, dict) or not isinstance(item.get('query'), str) or
+           not item['query'].strip() or len(item['query']) > 300 or
+           not isinstance(item.get('purpose'), str) or not item['purpose'].strip()
+           for item in queries):
+        raise ValueError('model returned invalid research query')
+    if any(not isinstance(item, str) or not item.strip() for item in checks):
+        raise ValueError('model returned invalid research check')
+    return result

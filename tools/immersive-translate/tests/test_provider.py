@@ -51,6 +51,14 @@ class FakeTransport:
             'caveats': ['需要核验'],
         }
 
+    def research_plan(self, access_token, model, page):
+        self.responses.append((access_token, model, page))
+        return {
+            'intent': '核对页面主题',
+            'queries': [{'query': '页面主题 官方 文档', 'purpose': '寻找一手资料'}],
+            'checks': ['核对发布日期和原始出处'],
+        }
+
     def revoke(self, client_id, refresh_token):
         self.revoked.append((client_id, refresh_token))
         return True
@@ -144,6 +152,13 @@ class ProviderTests(unittest.TestCase):
         page = {'title': '标题', 'url': 'https://example.test/article', 'content': '正文'}
         result = self.provider.understand(page)
         self.assertEqual(result['summary'], '页面摘要')
+        self.assertEqual(self.transport.responses[-1][2], page)
+
+    def test_research_plan_uses_account_model_and_returns_search_directions(self):
+        self.login()
+        page = {'title': '标题', 'url': 'https://example.test/article', 'content': '正文'}
+        result = self.provider.research_plan(page)
+        self.assertEqual(result['queries'][0]['purpose'], '寻找一手资料')
         self.assertEqual(self.transport.responses[-1][2], page)
 
     def test_logout_removes_local_grant_and_requests_revocation(self):

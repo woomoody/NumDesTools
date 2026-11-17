@@ -34,6 +34,7 @@ class Page(BaseHTTPRequestHandler):
 class Provider:
     def __init__(self):
         self.pages = []
+        self.research_pages = []
 
     def status(self):
         return {'signed_in': True, 'account': 'assistant@example.invalid'}
@@ -53,6 +54,14 @@ class Provider:
 
     def translate(self, texts, model=None):
         return ['译文' for _ in texts]
+
+    def research_plan(self, page, model=None):
+        self.research_pages.append(page)
+        return {
+            'intent': '核对港口渡船信息',
+            'queries': [{'query': 'harbor ferry tide table official', 'purpose': '寻找官方潮汐和渡船信息'}],
+            'checks': ['核对发布日期和官方出处'],
+        }
 
 
 @unittest.skipUnless(CHROME.is_file(), 'Chrome is not installed')
@@ -131,6 +140,29 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(provider.pages[0]['title'], 'Harbor Guide')
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
                                  'The old bridge connects the harbor market to the eastern pier.')
+                self.assertFalse(await evaluate(panel_ws, "document.querySelector('#research').disabled"))
+                await evaluate(panel_ws, "document.querySelector('#research').click(); true")
+                for _ in range(80):
+                    if await evaluate(panel_ws, "!document.querySelector('#research-block').hidden"):
+                        break
+                    await asyncio.sleep(.15)
+                else:
+                    self.fail(await evaluate(panel_ws, "document.querySelector('#status')?.textContent"))
+                self.assertEqual(len(provider.research_pages), 1)
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('.query-text')?.textContent"),
+                                 'harbor ferry tide table official')
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('#checks li')?.textContent"),
+                                 '核对发布日期和官方出处')
+                await evaluate(panel_ws, "document.querySelector('.search-link').click(); true")
+                search_target = None
+                for _ in range(30):
+                    targets = json.load(urlopen(f'http://127.0.0.1:{port}/json/list', timeout=5))
+                    search_target = next((target for target in targets
+                                          if target.get('url', '').startswith('https://www.google.com/search?q=')), None)
+                    if search_target:
+                        break
+                    await asyncio.sleep(.15)
+                self.assertIsNotNone(search_target)
             finally:
                 chrome.terminate()
                 try:

@@ -104,6 +104,41 @@ function isSidePanel(sender) {
     sender.url === `chrome-extension://${chrome.runtime.id}/sidepanel.html`;
 }
 
+async function readPageContext(requestedTabId) {
+  let tabId = Number.isInteger(requestedTabId) ? requestedTabId : null;
+  if (!tabId) {
+    const activeTabs = await chrome.tabs.query({ active: true });
+    let tab = activeTabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+    if (!tab) {
+      const tabs = await chrome.tabs.query({ windowType: 'normal' });
+      tab = tabs.find(candidate => candidate.active && /^https?:\/\//.test(candidate.url || '')) ||
+        tabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+    }
+    tabId = tab?.id;
+  }
+  if (!tabId) throw new Error('no_active_tab');
+  let page;
+  try {
+    page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+  } catch (_) {
+    try {
+      await ensureFloatingInTab(tabId);
+      page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+    } catch (_) {
+      throw new Error('page_context_unavailable');
+    }
+  }
+  if (!page?.page || typeof page.page.content !== 'string' || !page.page.content.trim()) {
+    throw new Error('page_context_unavailable');
+  }
+  return page.page;
+}
+
+async function selectedModel() {
+  const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
+  return model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
+}
+
 async function dispatch(message, sender) {
   switch (message?.type) {
     case 'STATUS':
@@ -117,39 +152,17 @@ async function dispatch(message, sender) {
     case 'LOGOUT':
       if (!isPopup(sender)) return { error: 'forbidden' };
       return request('/logout', { body: {} });
-    case 'UNDERSTAND_PAGE': {
+    case 'UNDERSTAND_PAGE':
+    case 'RESEARCH_PAGE': {
       if (!isSidePanel(sender)) return { error: 'forbidden' };
-      let tabId = Number.isInteger(message.tabId) ? message.tabId : null;
-      if (!tabId) {
-        const activeTabs = await chrome.tabs.query({ active: true });
-        let tab = activeTabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
-        if (!tab) {
-          const tabs = await chrome.tabs.query({ windowType: 'normal' });
-          tab = tabs.find(candidate => candidate.active && /^https?:\/\//.test(candidate.url || '')) ||
-            tabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
-        }
-        tabId = tab?.id;
-      }
-      if (!tabId) return { error: 'no_active_tab' };
-      let page;
       try {
-        page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
-      } catch (_) {
-        try {
-          await ensureFloatingInTab(tabId);
-          page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
-        } catch (_) {
-          return { error: 'page_context_unavailable' };
-        }
-      }
-      if (!page?.page || typeof page.page.content !== 'string' || !page.page.content.trim()) {
-        return { error: 'page_context_unavailable' };
-      }
-      const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
-      const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
-      try {
-        return await request('/understand', { body: { page: page.page, model: selected } });
+        const page = await readPageContext(message.tabId);
+        const path = message.type === 'RESEARCH_PAGE' ? '/research-plan' : '/understand';
+        return await request(path, { body: { page, model: await selectedModel() } });
       } catch (error) {
+        if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
+          return { error: error.message };
+        }
         if (error.status === 401) {
           await openLogin();
           return { error: 'login_opened' };

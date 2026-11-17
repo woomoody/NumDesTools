@@ -12,6 +12,7 @@ from local_translate.oauth import (
     SCOPES,
     build_authorization_url,
     extract_completed_text,
+    parse_research_plan,
     parse_translations,
     validate_callback,
     verify_id_token,
@@ -86,6 +87,16 @@ class OAuthContractTests(unittest.TestCase):
             parse_translations('["你好"]', 2)
         with self.assertRaises(ValueError):
             parse_translations('["<b>你好</b>",null]', 2)
+
+    def test_research_plan_requires_bounded_search_directions(self):
+        result = parse_research_plan(json.dumps({
+            'intent': '核对来源',
+            'queries': [{'query': '官方文档', 'purpose': '寻找一手资料'}],
+            'checks': ['核对发布日期'],
+        }, ensure_ascii=False))
+        self.assertEqual(result['queries'][0]['query'], '官方文档')
+        with self.assertRaises(ValueError):
+            parse_research_plan('{"intent":"核对来源","queries":[],"checks":[]}')
 
 
 if __name__ == '__main__':

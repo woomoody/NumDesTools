@@ -1,4 +1,5 @@
 const understandNode = document.getElementById('understand');
+const researchNode = document.getElementById('research');
 const refreshNode = document.getElementById('refresh');
 const statusNode = document.getElementById('status');
 const resultNode = document.getElementById('result');
@@ -66,11 +67,42 @@ function render(result) {
   document.getElementById('terms-block').hidden = !(result.terms?.length);
   document.getElementById('actions-block').hidden = !fillList('actions', result.actions);
   document.getElementById('caveats-block').hidden = !fillList('caveats', result.caveats);
+  document.getElementById('research-block').hidden = true;
+  document.getElementById('queries').replaceChildren();
+  researchNode.disabled = false;
   resultNode.hidden = false;
+}
+
+function renderResearch(plan) {
+  document.getElementById('research-intent').textContent = plan.intent || '';
+  const queries = document.getElementById('queries');
+  queries.replaceChildren();
+  for (const item of plan.queries || []) {
+    const card = document.createElement('div');
+    card.className = 'query';
+    const query = document.createElement('p');
+    query.className = 'query-text';
+    query.textContent = item.query;
+    const purpose = document.createElement('p');
+    purpose.className = 'query-purpose';
+    purpose.textContent = item.purpose;
+    const open = document.createElement('button');
+    open.className = 'search-link';
+    open.type = 'button';
+    open.textContent = '在新标签搜索';
+    open.addEventListener('click', () => {
+      chrome.tabs.create({ url: `https://www.google.com/search?q=${encodeURIComponent(item.query)}` });
+    });
+    card.append(query, purpose, open);
+    queries.append(card);
+  }
+  document.getElementById('checks-block').hidden = !fillList('checks', plan.checks);
+  document.getElementById('research-block').hidden = false;
 }
 
 async function understand() {
   understandNode.disabled = true;
+  researchNode.disabled = true;
   refreshNode.disabled = true;
   resultNode.hidden = true;
   statusNode.textContent = '正在读取当前页面并整理…';
@@ -100,10 +132,40 @@ async function understand() {
   }
 }
 
+async function research() {
+  researchNode.disabled = true;
+  understandNode.disabled = true;
+  refreshNode.disabled = true;
+  statusNode.textContent = '正在根据当前页面整理检索方向…';
+  try {
+    const tab = await activeTab();
+    setPage(tab);
+    const response = await send({
+      type: 'RESEARCH_PAGE',
+      tabId: /^https?:\/\//.test(tab?.url || '') ? tab.id : undefined,
+    });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“找更好的来源”。'
+        : `无法生成研究方向：${response.error}`;
+      return;
+    }
+    renderResearch(response);
+    statusNode.textContent = '已生成检索方向；搜索结果会在新标签页打开。';
+  } catch (error) {
+    statusNode.textContent = `研究失败：${error.message || '未知错误'}`;
+  } finally {
+    understandNode.disabled = false;
+    researchNode.disabled = false;
+    refreshNode.disabled = false;
+  }
+}
+
 async function refresh() {
   setPage(await activeTab());
 }
 
 understandNode.addEventListener('click', understand);
+researchNode.addEventListener('click', research);
 refreshNode.addEventListener('click', refresh);
 refresh();

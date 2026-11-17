@@ -43,6 +43,12 @@ class FakeProvider:
         self.calls.append(('understand', page, model))
         return {'summary': '摘要', 'key_points': [], 'terms': [], 'actions': [], 'caveats': []}
 
+    def research_plan(self, page, model=None):
+        if not self.signed_in:
+            raise SignInRequired()
+        self.calls.append(('research_plan', page, model))
+        return {'intent': '核对主题', 'queries': [{'query': '官方资料', 'purpose': '找一手资料'}], 'checks': []}
+
     def logout(self):
         self.signed_in = False
         return True
@@ -95,11 +101,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body['summary'], '摘要')
         self.assertEqual(self.provider.calls[-1][0], 'understand')
+        status, body, _ = self.request('/research-plan', payload={
+            'page': {'title': '标题', 'url': 'https://example.test', 'content': '正文'},
+            'model': 'gpt-test',
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(body['queries'][0]['query'], '官方资料')
+        self.assertEqual(self.provider.calls[-1][0], 'research_plan')
         status, body, _ = self.request('/logout', payload={})
         self.assertEqual(body, {'signed_in': False, 'remote_revoked': True})
 
     def test_web_origins_cannot_start_login_or_send_translation(self):
-        for path, payload in [('/auth/start', {}), ('/translate', {'texts': ['Hi']}), ('/logout', {})]:
+        for path, payload in [('/auth/start', {}), ('/translate', {'texts': ['Hi']}),
+                              ('/understand', {'page': {}}), ('/research-plan', {'page': {}}), ('/logout', {})]:
             with self.subTest(path=path), self.assertRaises(HTTPError) as error:
                 self.request(path, origin='https://evil.example', payload=payload)
             self.assertEqual(error.exception.code, 403)

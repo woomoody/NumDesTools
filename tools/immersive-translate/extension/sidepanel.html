@@ -19,6 +19,7 @@
     <a id="page-url" href="#" target="_blank" rel="noopener noreferrer"></a>
   </section>
   <button id="understand" class="primary" type="button">了解此页</button>
+  <button id="research" class="secondary" type="button" disabled>找更好的来源</button>
   <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
   <main id="result" hidden>
     <section class="answer-block">
@@ -40,6 +41,15 @@
     <section class="answer-block caution" id="caveats-block" hidden>
       <h2>需要留意</h2>
       <ul id="caveats"></ul>
+    </section>
+    <section class="answer-block" id="research-block" hidden>
+      <h2>研究方向</h2>
+      <p id="research-intent" class="muted"></p>
+      <div id="queries"></div>
+      <div id="checks-block" hidden>
+        <h3>打开结果后检查</h3>
+        <ul id="checks"></ul>
+      </div>
     </section>
   </main>
   <script src="sidepanel.js"></script>
