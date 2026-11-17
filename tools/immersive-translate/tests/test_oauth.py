@@ -13,6 +13,7 @@ from local_translate.oauth import (
     build_authorization_url,
     extract_completed_text,
     parse_research_plan,
+    parse_source_review,
     parse_translations,
     validate_callback,
     verify_id_token,
@@ -97,6 +98,19 @@ class OAuthContractTests(unittest.TestCase):
         self.assertEqual(result['queries'][0]['query'], '官方文档')
         with self.assertRaises(ValueError):
             parse_research_plan('{"intent":"核对来源","queries":[],"checks":[]}')
+
+    def test_source_review_can_only_reference_existing_link_indexes(self):
+        result = parse_source_review(json.dumps({
+            'overall': '有一个候选来源值得核验',
+            'sources': [{'link_index': 0, 'reason': '主题一致', 'fit': '核对事实',
+                         'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
+        }, ensure_ascii=False), 1)
+        self.assertEqual(result['sources'][0]['link_index'], 0)
+        with self.assertRaises(ValueError):
+            parse_source_review(json.dumps({
+                'overall': '候选',
+                'sources': [{'link_index': 1, 'reason': 'x', 'fit': 'x', 'evidence': 'x', 'caveat': ''}],
+            }), 1)
 
 
 if __name__ == '__main__':

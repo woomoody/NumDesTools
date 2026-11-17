@@ -143,3 +143,26 @@ def parse_research_plan(text):
     if any(not isinstance(item, str) or not item.strip() for item in checks):
         raise ValueError('model returned invalid research check')
     return result
+
+
+def parse_source_review(text, link_count):
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError('model returned invalid source review JSON') from error
+    if not isinstance(result, dict):
+        raise ValueError('model returned invalid source review object')
+    if not isinstance(result.get('overall'), str) or not result['overall'].strip():
+        raise ValueError('model returned incomplete source review')
+    sources = result.get('sources')
+    if not isinstance(sources, list) or not 1 <= len(sources) <= 8:
+        raise ValueError('model returned invalid source review list')
+    for item in sources:
+        if (not isinstance(item, dict) or not isinstance(item.get('link_index'), int) or
+                not 0 <= item['link_index'] < link_count or
+                not isinstance(item.get('reason'), str) or not item['reason'].strip() or
+                not isinstance(item.get('fit'), str) or not item['fit'].strip() or
+                not isinstance(item.get('evidence'), str) or not item['evidence'].strip() or
+                not isinstance(item.get('caveat'), str)):
+            raise ValueError('model returned invalid source review item')
+    return result

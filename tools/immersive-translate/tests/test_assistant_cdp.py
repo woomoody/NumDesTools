@@ -19,11 +19,18 @@ class Page(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = ("<!doctype html><meta charset='utf-8'><title>Harbor Guide</title>"
-                "<main><article><h1>Harbor Guide</h1>"
-                "<p>The old bridge connects the harbor market to the eastern pier.</p>"
-                "<p>Visitors should check the tide table before taking the morning ferry.</p>"
-                "</article></main>").encode()
+        if self.path.startswith('/search'):
+            body = ("<!doctype html><meta charset='utf-8'><title>Search results</title>"
+                    "<main><h1>Search results</h1>"
+                    "<a href='https://example.test/official'>Official ferry authority</a>"
+                    "<p>Official tide tables and ferry notices.</p>"
+                    "</main>").encode()
+        else:
+            body = ("<!doctype html><meta charset='utf-8'><title>Harbor Guide</title>"
+                    "<main><article><h1>Harbor Guide</h1>"
+                    "<p>The old bridge connects the harbor market to the eastern pier.</p>"
+                    "<p>Visitors should check the tide table before taking the morning ferry.</p>"
+                    "</article></main>").encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -35,6 +42,7 @@ class Provider:
     def __init__(self):
         self.pages = []
         self.research_pages = []
+        self.review_pages = []
 
     def status(self):
         return {'signed_in': True, 'account': 'assistant@example.invalid'}
@@ -61,6 +69,15 @@ class Provider:
             'intent': '核对港口渡船信息',
             'queries': [{'query': 'harbor ferry tide table official', 'purpose': '寻找官方潮汐和渡船信息'}],
             'checks': ['核对发布日期和官方出处'],
+        }
+
+    def review_sources(self, page, model=None):
+        self.review_pages.append(page)
+        return {
+            'overall': '搜索页包含一个值得核验的官方候选。',
+            'sources': [{'link_index': 0, 'reason': '结果标题和摘要都与渡船信息匹配。',
+                         'fit': '核对潮汐表和渡船公告。', 'evidence': '标题包含 Official ferry authority。',
+                         'caveat': '仍需打开来源核对原文和更新时间。'}],
         }
 
 
@@ -163,6 +180,28 @@ class AssistantChromeTests(unittest.TestCase):
                         break
                     await asyncio.sleep(.15)
                 self.assertIsNotNone(search_target)
+                await cdp(version['webSocketDebuggerUrl'], 'Target.activateTarget', {'targetId': page['id']})
+                await cdp(page['webSocketDebuggerUrl'], 'Page.navigate',
+                          {'url': f'http://127.0.0.1:{fixture_port}/search?q=harbor+ferry'})
+                for _ in range(80):
+                    if await evaluate(page['webSocketDebuggerUrl'], "document.querySelector('h1')?.textContent === 'Search results'"):
+                        break
+                    await asyncio.sleep(.15)
+                await evaluate(panel_ws, "document.querySelector('#refresh').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "!document.querySelector('#review').disabled"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertTrue(await evaluate(panel_ws, "!document.querySelector('#review').disabled"))
+                await evaluate(panel_ws, "document.querySelector('#review').click(); true")
+                for _ in range(80):
+                    if await evaluate(panel_ws, "!document.querySelector('#review-block').hidden"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(len(provider.review_pages), 1)
+                self.assertEqual(provider.review_pages[0]['links'][0]['href'], 'https://example.test/official')
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('#sources a')?.textContent"),
+                                 'Official ferry authority')
             finally:
                 chrome.terminate()
                 try:

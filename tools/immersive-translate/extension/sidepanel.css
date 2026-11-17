@@ -30,3 +30,8 @@ li + li { margin-top: 5px; }
 .query-purpose { margin: 0; color: #607487; font-size: 12px; }
 .search-link { justify-self: start; padding: 5px 9px; border: 1px solid #8eabb9; border-radius: 6px; background: white; color: #31576e; cursor: pointer; font: inherit; font-size: 12px; }
 h3 { margin: 12px 0 6px; color: #345c73; font-size: 12px; }
+.source-card { display: grid; gap: 5px; padding: 9px 0; border-top: 1px solid #e2e9ee; }
+.source-card:first-child { border-top: 0; padding-top: 0; }
+.source-card a { color: #236d89; font-weight: 700; overflow-wrap: anywhere; }
+.source-card p { margin: 0; font-size: 12px; }
+.source-label { color: #607487; font-weight: 700; }

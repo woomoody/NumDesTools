@@ -153,12 +153,15 @@ async function dispatch(message, sender) {
       if (!isPopup(sender)) return { error: 'forbidden' };
       return request('/logout', { body: {} });
     case 'UNDERSTAND_PAGE':
-    case 'RESEARCH_PAGE': {
+    case 'RESEARCH_PAGE':
+    case 'REVIEW_SEARCH_RESULTS': {
       if (!isSidePanel(sender)) return { error: 'forbidden' };
       try {
         const page = await readPageContext(message.tabId);
-        const path = message.type === 'RESEARCH_PAGE' ? '/research-plan' : '/understand';
-        return await request(path, { body: { page, model: await selectedModel() } });
+        const path = message.type === 'RESEARCH_PAGE' ? '/research-plan' :
+          message.type === 'REVIEW_SEARCH_RESULTS' ? '/review-sources' : '/understand';
+        const result = await request(path, { body: { page, model: await selectedModel() } });
+        return message.type === 'REVIEW_SEARCH_RESULTS' ? { ...result, links: page.links } : result;
       } catch (error) {
         if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
           return { error: error.message };

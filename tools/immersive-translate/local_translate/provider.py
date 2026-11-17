@@ -219,6 +219,32 @@ class ChatGptProvider:
                 raise SignInRequired('ChatGPT authorization expired') from error
             raise
 
+    def review_sources(self, page, model=None):
+        if (not isinstance(page, dict) or
+                not isinstance(page.get('title'), str) or len(page['title']) > 500 or
+                not isinstance(page.get('url'), str) or len(page['url']) > 2048 or
+                not isinstance(page.get('content'), str) or not page['content'].strip() or
+                len(page['content']) > 20000 or not isinstance(page.get('links'), list) or
+                not page['links'] or len(page['links']) > 40 or
+                any(not isinstance(link, dict) or not isinstance(link.get('text'), str) or
+                    not isinstance(link.get('href'), str) for link in page['links'])):
+            raise ValueError('Invalid search results context')
+        choices = self.models()
+        if not choices:
+            raise ValueError('No GPT model is offered to this account')
+        selected = model or next((preferred for preferred in ('gpt-6.1-terra', 'gpt-6.1-sol')
+                                  if preferred in choices), choices[0])
+        if selected not in choices:
+            raise ValueError('Selected model not offered to this account')
+        access = self._access()
+        try:
+            return self.transport.review_sources(access, selected, page)
+        except HTTPError as error:
+            if error.code == 401:
+                self._invalidate_if_current(access)
+                raise SignInRequired('ChatGPT authorization expired') from error
+            raise
+
     def logout(self):
         with self.lock:
             record = self.store.load()

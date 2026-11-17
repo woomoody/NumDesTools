@@ -20,6 +20,7 @@
   </section>
   <button id="understand" class="primary" type="button">了解此页</button>
   <button id="research" class="secondary" type="button" disabled>找更好的来源</button>
+  <button id="review" class="secondary" type="button" disabled>分析当前搜索结果</button>
   <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
   <main id="result" hidden>
     <section class="answer-block">
@@ -50,6 +51,11 @@
         <h3>打开结果后检查</h3>
         <ul id="checks"></ul>
       </div>
+    </section>
+    <section class="answer-block" id="review-block" hidden>
+      <h2>候选来源</h2>
+      <p id="review-overall" class="muted"></p>
+      <div id="sources"></div>
     </section>
   </main>
   <script src="sidepanel.js"></script>

@@ -146,6 +146,8 @@ def make_server(provider, port=DEFAULT_PORT):
                     result = provider.understand(data.get('page'), data.get('model'))
                 elif self.path == '/research-plan':
                     result = provider.research_plan(data.get('page'), data.get('model'))
+                elif self.path == '/review-sources':
+                    result = provider.review_sources(data.get('page'), data.get('model'))
                 elif self.path == '/translate-image':
                     encoded = data.get('image')
                     if not isinstance(encoded, str) or not encoded or len(encoded) > ((MAX_IMAGE_BYTES + 2) // 3) * 4:

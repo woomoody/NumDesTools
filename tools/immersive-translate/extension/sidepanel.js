@@ -1,5 +1,6 @@
 const understandNode = document.getElementById('understand');
 const researchNode = document.getElementById('research');
+const reviewNode = document.getElementById('review');
 const refreshNode = document.getElementById('refresh');
 const statusNode = document.getElementById('status');
 const resultNode = document.getElementById('result');
@@ -17,10 +18,25 @@ async function activeTab() {
   return tab;
 }
 
+function isSearchPage(url) {
+  try {
+    const page = new URL(url);
+    const host = page.hostname.toLowerCase();
+    const knownEngine = host === 'google.com' || host.endsWith('.google.com') ||
+      host === 'bing.com' || host.endsWith('.bing.com') ||
+      host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com');
+    const fixtureSearch = host === '127.0.0.1' && page.pathname === '/search';
+    return (knownEngine || fixtureSearch) && page.searchParams.has('q');
+  } catch (_) {
+    return false;
+  }
+}
+
 function setPage(tab) {
   titleNode.textContent = tab?.title || '当前页面';
   urlNode.textContent = tab?.url || '';
   urlNode.href = /^https?:\/\//.test(tab?.url || '') ? tab.url : '#';
+  reviewNode.disabled = !isSearchPage(tab?.url || '');
 }
 
 function fillList(id, values) {
@@ -69,6 +85,8 @@ function render(result) {
   document.getElementById('caveats-block').hidden = !fillList('caveats', result.caveats);
   document.getElementById('research-block').hidden = true;
   document.getElementById('queries').replaceChildren();
+  document.getElementById('review-block').hidden = true;
+  document.getElementById('sources').replaceChildren();
   researchNode.disabled = false;
   resultNode.hidden = false;
 }
@@ -98,6 +116,39 @@ function renderResearch(plan) {
   }
   document.getElementById('checks-block').hidden = !fillList('checks', plan.checks);
   document.getElementById('research-block').hidden = false;
+}
+
+function renderReview(review) {
+  document.getElementById('review-overall').textContent = review.overall || '';
+  const links = Array.isArray(review.links) ? review.links : [];
+  const sources = document.getElementById('sources');
+  sources.replaceChildren();
+  for (const item of review.sources || []) {
+    const link = links[item.link_index];
+    if (!link || !/^https?:\/\//.test(link.href || '')) continue;
+    const card = document.createElement('div');
+    card.className = 'source-card';
+    const title = document.createElement('a');
+    title.href = link.href;
+    title.target = '_blank';
+    title.rel = 'noopener noreferrer';
+    title.textContent = link.text || link.href;
+    const reason = document.createElement('p');
+    reason.innerHTML = '<span class="source-label">为什么：</span>';
+    reason.append(document.createTextNode(item.reason));
+    const fit = document.createElement('p');
+    fit.innerHTML = '<span class="source-label">适合解决：</span>';
+    fit.append(document.createTextNode(item.fit));
+    const evidence = document.createElement('p');
+    evidence.innerHTML = '<span class="source-label">页面证据：</span>';
+    evidence.append(document.createTextNode(item.evidence));
+    const caveat = document.createElement('p');
+    caveat.innerHTML = '<span class="source-label">限制：</span>';
+    caveat.append(document.createTextNode(item.caveat || '未提供'));
+    card.append(title, reason, fit, evidence, caveat);
+    sources.append(card);
+  }
+  document.getElementById('review-block').hidden = !sources.children.length;
 }
 
 async function understand() {
@@ -161,11 +212,51 @@ async function research() {
   }
 }
 
+async function review() {
+  reviewNode.disabled = true;
+  understandNode.disabled = true;
+  researchNode.disabled = true;
+  refreshNode.disabled = true;
+  statusNode.textContent = '正在从当前搜索页筛选候选来源…';
+  try {
+    const tab = await activeTab();
+    setPage(tab);
+    if (!isSearchPage(tab?.url || '')) {
+      statusNode.textContent = '请先打开搜索结果页，再分析候选来源。';
+      return;
+    }
+    const response = await send({
+      type: 'REVIEW_SEARCH_RESULTS',
+      tabId: tab.id,
+    });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“分析当前搜索结果”。'
+        : `无法分析搜索结果：${response.error}`;
+      return;
+    }
+    renderReview(response);
+    statusNode.textContent = '已完成；候选链接来自搜索页，URL 未由模型生成。';
+  } catch (error) {
+    statusNode.textContent = `分析失败：${error.message || '未知错误'}`;
+  } finally {
+    understandNode.disabled = false;
+    researchNode.disabled = false;
+    refreshNode.disabled = false;
+    setPage(await activeTab());
+  }
+}
+
 async function refresh() {
   setPage(await activeTab());
 }
 
 understandNode.addEventListener('click', understand);
 researchNode.addEventListener('click', research);
+reviewNode.addEventListener('click', review);
 refreshNode.addEventListener('click', refresh);
+chrome.tabs.onActivated.addListener(refresh);
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+  if (changeInfo.status === 'complete') refresh();
+});
 refresh();

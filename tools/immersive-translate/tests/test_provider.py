@@ -59,6 +59,14 @@ class FakeTransport:
             'checks': ['核对发布日期和原始出处'],
         }
 
+    def review_sources(self, access_token, model, page):
+        self.responses.append((access_token, model, page))
+        return {
+            'overall': '有一个候选来源值得核验',
+            'sources': [{'link_index': 0, 'reason': '主题一致', 'fit': '核对事实',
+                         'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
+        }
+
     def revoke(self, client_id, refresh_token):
         self.revoked.append((client_id, refresh_token))
         return True
@@ -159,6 +167,14 @@ class ProviderTests(unittest.TestCase):
         page = {'title': '标题', 'url': 'https://example.test/article', 'content': '正文'}
         result = self.provider.research_plan(page)
         self.assertEqual(result['queries'][0]['purpose'], '寻找一手资料')
+        self.assertEqual(self.transport.responses[-1][2], page)
+
+    def test_review_sources_uses_existing_page_links(self):
+        self.login()
+        page = {'title': '搜索', 'url': 'https://www.google.com/search?q=topic', 'content': '结果',
+                'links': [{'text': '官方来源', 'href': 'https://example.test/source'}]}
+        result = self.provider.review_sources(page)
+        self.assertEqual(result['sources'][0]['link_index'], 0)
         self.assertEqual(self.transport.responses[-1][2], page)
 
     def test_logout_removes_local_grant_and_requests_revocation(self):
