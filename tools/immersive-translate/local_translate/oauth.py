@@ -166,3 +166,31 @@ def parse_source_review(text, link_count):
                 not isinstance(item.get('caveat'), str)):
             raise ValueError('model returned invalid source review item')
     return result
+
+
+def parse_source_comparison(text, source_count):
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError('model returned invalid source comparison JSON') from error
+    if not isinstance(result, dict):
+        raise ValueError('model returned invalid source comparison object')
+    for key in ('summary', 'agreements', 'differences', 'gaps', 'source_notes'):
+        if key not in result:
+            raise ValueError('model returned incomplete source comparison')
+    if not isinstance(result['summary'], str) or not result['summary'].strip():
+        raise ValueError('model returned incomplete comparison summary')
+    for key in ('agreements', 'differences', 'gaps'):
+        if not isinstance(result[key], list) or len(result[key]) > 12 or any(
+                not isinstance(item, str) or not item.strip() for item in result[key]):
+            raise ValueError('model returned invalid comparison list')
+    notes = result['source_notes']
+    if not isinstance(notes, list) or len(notes) > source_count:
+        raise ValueError('model returned invalid source comparison notes')
+    for item in notes:
+        if (not isinstance(item, dict) or not isinstance(item.get('source_index'), int) or
+                not 0 <= item['source_index'] < source_count or
+                not isinstance(item.get('note'), str) or not item['note'].strip() or
+                not isinstance(item.get('caveat'), str)):
+            raise ValueError('model returned invalid source comparison note')
+    return result

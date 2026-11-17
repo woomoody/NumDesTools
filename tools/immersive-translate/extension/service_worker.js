@@ -139,6 +139,61 @@ async function selectedModel() {
   return model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
 }
 
+function isSafeSourceUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+      !['localhost', '127.0.0.1', '[::1]'].includes(host) &&
+      !host.endsWith('.local') && !host.endsWith('.internal');
+  } catch (_) {
+    return false;
+  }
+}
+
+function delay(milliseconds) {
+  return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+async function waitForTabReady(tabId) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status === 'complete') return tab;
+    } catch (_) {
+      throw new Error('source_tab_closed');
+    }
+    await delay(100);
+  }
+  throw new Error('source_load_timeout');
+}
+
+async function readSourceContexts(sources) {
+  if (!Array.isArray(sources) || sources.length < 2 || sources.length > 3 ||
+      sources.some(source => !source || !isSafeSourceUrl(source.href))) {
+    throw new Error('invalid_source_selection');
+  }
+  const tabIds = [];
+  const contexts = [];
+  try {
+    for (const source of sources) {
+      const tab = await chrome.tabs.create({ url: source.href, active: false });
+      tabIds.push(tab.id);
+      await waitForTabReady(tab.id);
+      await ensureFloatingInTab(tab.id);
+      const page = await readPageContext(tab.id);
+      contexts.push({
+        title: page.title || source.text || source.href,
+        url: page.url || source.href,
+        content: page.content.slice(0, 8000),
+      });
+    }
+    return contexts;
+  } finally {
+    await Promise.all(tabIds.map(tabId => chrome.tabs.remove(tabId).catch(() => {})));
+  }
+}
+
 async function dispatch(message, sender) {
   switch (message?.type) {
     case 'STATUS':
@@ -166,6 +221,22 @@ async function dispatch(message, sender) {
         if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
           return { error: error.message };
         }
+        if (error.status === 401) {
+          await openLogin();
+          return { error: 'login_opened' };
+        }
+        throw error;
+      }
+    }
+    case 'COMPARE_SOURCES': {
+      if (!isSidePanel(sender)) return { error: 'forbidden' };
+      try {
+        const sources = await readSourceContexts(message.sources);
+        const result = await request('/compare-sources', {
+          body: { sources, model: await selectedModel() },
+        });
+        return { ...result, sources: sources.map(source => ({ title: source.title, url: source.url })) };
+      } catch (error) {
         if (error.status === 401) {
           await openLogin();
           return { error: 'login_opened' };

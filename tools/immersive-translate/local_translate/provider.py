@@ -245,6 +245,31 @@ class ChatGptProvider:
                 raise SignInRequired('ChatGPT authorization expired') from error
             raise
 
+    def compare_sources(self, sources, model=None):
+        if (not isinstance(sources, list) or not 1 < len(sources) <= 3 or
+                any(not isinstance(source, dict) or
+                    not isinstance(source.get('title'), str) or len(source['title']) > 500 or
+                    not isinstance(source.get('url'), str) or len(source['url']) > 2048 or
+                    not isinstance(source.get('content'), str) or not source['content'].strip() or
+                    len(source['content']) > 8000 for source in sources) or
+                sum(len(source['content']) for source in sources) > 24000):
+            raise ValueError('Invalid source comparison context')
+        choices = self.models()
+        if not choices:
+            raise ValueError('No GPT model is offered to this account')
+        selected = model or next((preferred for preferred in ('gpt-6.1-terra', 'gpt-6.1-sol')
+                                  if preferred in choices), choices[0])
+        if selected not in choices:
+            raise ValueError('Selected model not offered to this account')
+        access = self._access()
+        try:
+            return self.transport.compare_sources(access, selected, sources)
+        except HTTPError as error:
+            if error.code == 401:
+                self._invalidate_if_current(access)
+                raise SignInRequired('ChatGPT authorization expired') from error
+            raise
+
     def logout(self):
         with self.lock:
             record = self.store.load()

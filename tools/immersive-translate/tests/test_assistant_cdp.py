@@ -22,8 +22,9 @@ class Page(BaseHTTPRequestHandler):
         if self.path.startswith('/search'):
             body = ("<!doctype html><meta charset='utf-8'><title>Search results</title>"
                     "<main><h1>Search results</h1>"
-                    "<a href='https://example.test/official'>Official ferry authority</a>"
-                    "<p>Official tide tables and ferry notices.</p>"
+                    "<a href='https://example.com/'>Example source one</a>"
+                    "<a href='https://example.org/'>Example source two</a>"
+                    "<p>Two candidate sources for comparison.</p>"
                     "</main>").encode()
         else:
             body = ("<!doctype html><meta charset='utf-8'><title>Harbor Guide</title>"
@@ -43,6 +44,7 @@ class Provider:
         self.pages = []
         self.research_pages = []
         self.review_pages = []
+        self.comparison_sources = []
 
     def status(self):
         return {'signed_in': True, 'account': 'assistant@example.invalid'}
@@ -77,8 +79,17 @@ class Provider:
             'overall': '搜索页包含一个值得核验的官方候选。',
             'sources': [{'link_index': 0, 'reason': '结果标题和摘要都与渡船信息匹配。',
                          'fit': '核对潮汐表和渡船公告。', 'evidence': '标题包含 Official ferry authority。',
-                         'caveat': '仍需打开来源核对原文和更新时间。'}],
+                         'caveat': '仍需打开来源核对原文和更新时间。'},
+                        {'link_index': 1, 'reason': '结果可作为独立对照。', 'fit': '核对共同事实。',
+                         'evidence': '搜索页列出第二个候选链接。', 'caveat': '仍需核对页面更新时间。'}],
         }
+
+    def compare_sources(self, sources, model=None):
+        self.comparison_sources.append(sources)
+        return {'summary': '两个候选来源可以互相核对。', 'agreements': ['两页均提供可读正文'],
+                'differences': [], 'gaps': ['需要进一步核对发布日期'],
+                'source_notes': [{'source_index': 0, 'note': '来源一作为主阅读材料。', 'caveat': ''},
+                                 {'source_index': 1, 'note': '来源二作为独立对照。', 'caveat': ''}]}
 
 
 @unittest.skipUnless(CHROME.is_file(), 'Chrome is not installed')
@@ -199,9 +210,20 @@ class AssistantChromeTests(unittest.TestCase):
                         break
                     await asyncio.sleep(.15)
                 self.assertEqual(len(provider.review_pages), 1)
-                self.assertEqual(provider.review_pages[0]['links'][0]['href'], 'https://example.test/official')
+                self.assertEqual(provider.review_pages[0]['links'][0]['href'], 'https://example.com/')
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#sources a')?.textContent"),
-                                 'Official ferry authority')
+                                 'Example source one')
+                await evaluate(panel_ws, "document.querySelectorAll('.source-check').forEach(node => { node.checked = true; node.dispatchEvent(new Event('change')); }); true")
+                self.assertFalse(await evaluate(panel_ws, "document.querySelector('#compare').disabled"))
+                await evaluate(panel_ws, "document.querySelector('#compare').click(); true")
+                for _ in range(160):
+                    if await evaluate(panel_ws, "!document.querySelector('#comparison-block').hidden"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(len(provider.comparison_sources), 1)
+                self.assertEqual(len(provider.comparison_sources[0]), 2)
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('#comparison-summary')?.textContent"),
+                                 '两个候选来源可以互相核对。')
             finally:
                 chrome.terminate()
                 try:

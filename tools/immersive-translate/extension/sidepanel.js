@@ -1,11 +1,13 @@
 const understandNode = document.getElementById('understand');
 const researchNode = document.getElementById('research');
 const reviewNode = document.getElementById('review');
+const compareNode = document.getElementById('compare');
 const refreshNode = document.getElementById('refresh');
 const statusNode = document.getElementById('status');
 const resultNode = document.getElementById('result');
 const titleNode = document.getElementById('page-title');
 const urlNode = document.getElementById('page-url');
+let currentReview = null;
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -87,6 +89,9 @@ function render(result) {
   document.getElementById('queries').replaceChildren();
   document.getElementById('review-block').hidden = true;
   document.getElementById('sources').replaceChildren();
+  document.getElementById('comparison-block').hidden = true;
+  document.getElementById('comparison-notes').replaceChildren();
+  document.getElementById('compare').disabled = true;
   researchNode.disabled = false;
   resultNode.hidden = false;
 }
@@ -119,6 +124,7 @@ function renderResearch(plan) {
 }
 
 function renderReview(review) {
+  currentReview = review;
   document.getElementById('review-overall').textContent = review.overall || '';
   const links = Array.isArray(review.links) ? review.links : [];
   const sources = document.getElementById('sources');
@@ -133,6 +139,14 @@ function renderReview(review) {
     title.target = '_blank';
     title.rel = 'noopener noreferrer';
     title.textContent = link.text || link.href;
+    const select = document.createElement('input');
+    select.type = 'checkbox';
+    select.className = 'source-check';
+    select.dataset.index = String(item.link_index);
+    select.addEventListener('change', updateCompareButton);
+    const selectWrap = document.createElement('div');
+    selectWrap.className = 'source-select';
+    selectWrap.append(select, title);
     const reason = document.createElement('p');
     reason.innerHTML = '<span class="source-label">为什么：</span>';
     reason.append(document.createTextNode(item.reason));
@@ -145,10 +159,45 @@ function renderReview(review) {
     const caveat = document.createElement('p');
     caveat.innerHTML = '<span class="source-label">限制：</span>';
     caveat.append(document.createTextNode(item.caveat || '未提供'));
-    card.append(title, reason, fit, evidence, caveat);
+    card.append(selectWrap, reason, fit, evidence, caveat);
     sources.append(card);
   }
+  updateCompareButton();
   document.getElementById('review-block').hidden = !sources.children.length;
+}
+
+function updateCompareButton() {
+  const count = document.querySelectorAll('.source-check:checked').length;
+  document.getElementById('compare').disabled = count < 2 || count > 3;
+}
+
+function renderComparison(comparison) {
+  document.getElementById('comparison-summary').textContent = comparison.summary || '';
+  document.getElementById('comparison-agreements-block').hidden =
+    !fillList('comparison-agreements', comparison.agreements);
+  document.getElementById('comparison-differences-block').hidden =
+    !fillList('comparison-differences', comparison.differences);
+  document.getElementById('comparison-gaps-block').hidden =
+    !fillList('comparison-gaps', comparison.gaps);
+  const notes = document.getElementById('comparison-notes');
+  notes.replaceChildren();
+  const sources = comparison.sources || [];
+  for (const item of comparison.source_notes || []) {
+    const source = sources[item.source_index];
+    if (!source) continue;
+    const note = document.createElement('div');
+    note.className = 'comparison-note';
+    const link = document.createElement('a');
+    link.href = source.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = source.title || source.url;
+    const text = document.createElement('p');
+    text.textContent = `${item.note}${item.caveat ? `（限制：${item.caveat}）` : ''}`;
+    note.append(link, text);
+    notes.append(note);
+  }
+  document.getElementById('comparison-block').hidden = false;
 }
 
 async function understand() {
@@ -247,6 +296,41 @@ async function review() {
   }
 }
 
+async function compareSources() {
+  const selected = [...document.querySelectorAll('.source-check:checked')]
+    .map(node => currentReview?.links?.[Number(node.dataset.index)])
+    .filter(link => link && /^https?:\/\//.test(link.href || ''));
+  if (selected.length < 2 || selected.length > 3) return;
+  compareNode.disabled = true;
+  understandNode.disabled = true;
+  researchNode.disabled = true;
+  reviewNode.disabled = true;
+  refreshNode.disabled = true;
+  statusNode.textContent = '正在打开候选来源并读取正文（完成后会关闭临时标签）…';
+  try {
+    const response = await send({
+      type: 'COMPARE_SOURCES',
+      sources: selected.map(link => ({ text: link.text, href: link.href })),
+    });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“对比选中来源”。'
+        : `无法对比来源：${response.error}`;
+      return;
+    }
+    renderComparison(response);
+    statusNode.textContent = '已完成；临时来源标签已关闭，结果仅基于本次读取内容。';
+  } catch (error) {
+    statusNode.textContent = `对比失败：${error.message || '未知错误'}`;
+  } finally {
+    understandNode.disabled = false;
+    researchNode.disabled = false;
+    reviewNode.disabled = false;
+    refreshNode.disabled = false;
+    updateCompareButton();
+  }
+}
+
 async function refresh() {
   setPage(await activeTab());
 }
@@ -254,6 +338,7 @@ async function refresh() {
 understandNode.addEventListener('click', understand);
 researchNode.addEventListener('click', research);
 reviewNode.addEventListener('click', review);
+compareNode.addEventListener('click', compareSources);
 refreshNode.addEventListener('click', refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {

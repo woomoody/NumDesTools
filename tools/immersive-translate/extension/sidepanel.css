@@ -35,3 +35,8 @@ h3 { margin: 12px 0 6px; color: #345c73; font-size: 12px; }
 .source-card a { color: #236d89; font-weight: 700; overflow-wrap: anywhere; }
 .source-card p { margin: 0; font-size: 12px; }
 .source-label { color: #607487; font-weight: 700; }
+.source-select { display: flex; align-items: flex-start; gap: 7px; }
+.source-select input { margin-top: 3px; }
+.source-select a { flex: 1; }
+.comparison-note { padding: 8px 0; border-top: 1px solid #e2e9ee; font-size: 12px; }
+.comparison-note:first-child { border-top: 0; }

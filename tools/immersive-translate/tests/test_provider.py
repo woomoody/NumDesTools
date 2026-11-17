@@ -67,6 +67,12 @@ class FakeTransport:
                          'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
         }
 
+    def compare_sources(self, access_token, model, sources):
+        self.responses.append((access_token, model, sources))
+        return {'summary': '两个来源都支持同一事实', 'agreements': ['事实一致'],
+                'differences': [], 'gaps': ['缺少更新时间'],
+                'source_notes': [{'source_index': 0, 'note': '来源一提供正文', 'caveat': ''}]}
+
     def revoke(self, client_id, refresh_token):
         self.revoked.append((client_id, refresh_token))
         return True
@@ -176,6 +182,16 @@ class ProviderTests(unittest.TestCase):
         result = self.provider.review_sources(page)
         self.assertEqual(result['sources'][0]['link_index'], 0)
         self.assertEqual(self.transport.responses[-1][2], page)
+
+    def test_compare_sources_limits_context_and_returns_source_notes(self):
+        self.login()
+        sources = [
+            {'title': '来源一', 'url': 'https://example.test/one', 'content': '事实一'},
+            {'title': '来源二', 'url': 'https://example.test/two', 'content': '事实二'},
+        ]
+        result = self.provider.compare_sources(sources)
+        self.assertEqual(result['agreements'], ['事实一致'])
+        self.assertEqual(self.transport.responses[-1][2], sources)
 
     def test_logout_removes_local_grant_and_requests_revocation(self):
         self.login()

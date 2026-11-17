@@ -56,6 +56,24 @@
       <h2>候选来源</h2>
       <p id="review-overall" class="muted"></p>
       <div id="sources"></div>
+      <button id="compare" class="secondary" type="button" disabled>对比选中来源（最多 3 个）</button>
+    </section>
+    <section class="answer-block" id="comparison-block" hidden>
+      <h2>来源对比</h2>
+      <p id="comparison-summary"></p>
+      <div id="comparison-agreements-block" hidden>
+        <h3>共同支持</h3>
+        <ul id="comparison-agreements"></ul>
+      </div>
+      <div id="comparison-differences-block" hidden>
+        <h3>分歧</h3>
+        <ul id="comparison-differences"></ul>
+      </div>
+      <div id="comparison-gaps-block" hidden>
+        <h3>信息缺口</h3>
+        <ul id="comparison-gaps"></ul>
+      </div>
+      <div id="comparison-notes"></div>
     </section>
   </main>
   <script src="sidepanel.js"></script>

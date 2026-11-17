@@ -13,6 +13,7 @@ from local_translate.oauth import (
     build_authorization_url,
     extract_completed_text,
     parse_research_plan,
+    parse_source_comparison,
     parse_source_review,
     parse_translations,
     validate_callback,
@@ -111,6 +112,19 @@ class OAuthContractTests(unittest.TestCase):
                 'overall': '候选',
                 'sources': [{'link_index': 1, 'reason': 'x', 'fit': 'x', 'evidence': 'x', 'caveat': ''}],
             }), 1)
+
+    def test_source_comparison_requires_bounded_source_indexes(self):
+        result = parse_source_comparison(json.dumps({
+            'summary': '两个来源都提到同一事实', 'agreements': ['事实一致'],
+            'differences': [], 'gaps': ['缺少更新时间'],
+            'source_notes': [{'source_index': 0, 'note': '来源一提供正文', 'caveat': ''}],
+        }, ensure_ascii=False), 2)
+        self.assertEqual(result['summary'], '两个来源都提到同一事实')
+        with self.assertRaises(ValueError):
+            parse_source_comparison(json.dumps({
+                'summary': 'x', 'agreements': [], 'differences': [], 'gaps': [],
+                'source_notes': [{'source_index': 2, 'note': 'x', 'caveat': ''}],
+            }), 2)
 
 
 if __name__ == '__main__':
