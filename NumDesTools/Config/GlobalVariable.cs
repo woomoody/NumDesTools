@@ -137,6 +137,24 @@ namespace NumDesTools.Config
 
         public void ReadOrCreate()
         {
+            try
+            {
+                ReadOrCreateCore();
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                ConfigDiagnostics.LogFailure(FilePath, "read-or-create", ex);
+                throw;
+            }
+            catch (IOException ex)
+            {
+                ConfigDiagnostics.LogFailure(FilePath, "read-or-create", ex);
+                throw;
+            }
+        }
+
+        private void ReadOrCreateCore()
+        {
             if (File.Exists(FilePath))
             {
                 try
@@ -160,6 +178,7 @@ namespace NumDesTools.Config
                 }
                 catch (JsonException ex)
                 {
+                    ConfigDiagnostics.LogFailure(FilePath, "json-parse", ex);
                     // 仅格式损坏可以恢复默认值；IO/权限/保存错误必须原样上抛。
                     PluginLog.Write(
                         $"[Config] 读取失败，文件={FilePath}，将回退为默认配置：{ex.GetType().Name}: {ex.Message}"

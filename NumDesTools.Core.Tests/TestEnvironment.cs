@@ -14,6 +14,7 @@ internal static class TestEnvironment
     public static string Root => (string)AppContext.GetData(StateKey)!;
     public static string ConfigPath => Path.Combine(Root, "config.json");
     public static string LogPath => Path.Combine(Root, "plugin.log");
+    public static string ConfigDiagnosticsPath => Path.Combine(Root, "config-diagnostics.log");
 
     [ModuleInitializer]
     internal static void Initialize()
@@ -34,6 +35,7 @@ internal static class TestEnvironment
             Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", null);
             Environment.SetEnvironmentVariable("NUMDESTOOLS_CONFIG_PATH", Path.Combine(root, "config.json"));
             Environment.SetEnvironmentVariable("NUMDESTOOLS_LOG_PATH", Path.Combine(root, "plugin.log"));
+            Environment.SetEnvironmentVariable("NUMDESTOOLS_CONFIG_DIAGNOSTICS_PATH", Path.Combine(root, "config-diagnostics.log"));
             // Default consumers must not send reports or workbook lookups back to user folders.
             File.WriteAllText(Path.Combine(root, "config.json"), System.Text.Json.JsonSerializer.Serialize(
                 new Dictionary<string, string>

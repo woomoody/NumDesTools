@@ -55,6 +55,11 @@ public class GlobalVariableTests
 
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.corrupt.*"));
+        var diagnostic = File.ReadAllText(TestEnvironment.ConfigDiagnosticsPath);
+        Assert.Contains(path, diagnostic);
+        Assert.Contains("read-or-create", diagnostic);
+        Assert.Contains(TestEnvironment.ConfigDiagnosticsPath, diagnostic);
+        Assert.Contains("CENT\\cent", diagnostic, StringComparison.OrdinalIgnoreCase);
     }
 
     public static IEnumerable<object[]> PlainStringCases()
