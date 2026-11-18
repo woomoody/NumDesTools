@@ -208,6 +208,14 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
                                  'The old bridge connects the harbor market to the eastern pier.')
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#interaction').hidden"))
+                await evaluate(panel_ws, "document.querySelector('#copy-summary').click(); true")
+                self.assertEqual(await evaluate(panel_ws, "document.querySelector('#status')?.textContent"), '已复制到剪贴板。')
+                await evaluate(panel_ws, "document.querySelector('#find-keyword').value = 'morning ferry'; document.querySelector('#find-keyword-button').click(); true")
+                for _ in range(40):
+                    if await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertTrue(await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"))
                 await evaluate(page['webSocketDebuggerUrl'], "const p = document.querySelector('p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); true")
                 await evaluate(panel_ws, "document.querySelector('#save-page').click(); true")
                 for _ in range(40):
@@ -306,6 +314,12 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(provider.review_pages[0]['links'][0]['href'], 'https://example.com/')
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#sources a')?.textContent"),
                                  'Example source one')
+                await evaluate(panel_ws, "document.querySelector('#sources .search-link').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "chrome.storage.local.get('itAssistantMemory').then(x => (x.itAssistantMemory || []).some(item => item.kind === 'research'))"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertTrue(await evaluate(panel_ws, "chrome.storage.local.get('itAssistantMemory').then(x => (x.itAssistantMemory || []).some(item => item.kind === 'research'))"))
                 await evaluate(panel_ws, "document.querySelectorAll('.source-check').forEach(node => { node.checked = true; node.dispatchEvent(new Event('change')); }); true")
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#compare').disabled"))
                 await evaluate(panel_ws, "document.querySelector('#compare').click(); true")

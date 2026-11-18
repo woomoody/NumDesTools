@@ -16,6 +16,7 @@ button.small { width: auto; margin-top: 0; padding: 7px 9px; font-size: 12px; }
 main { display: grid; gap: 10px; }
 .answer-block { padding: 12px; border: 1px solid #d9e3e9; border-radius: 8px; background: white; }
 h2 { margin: 0 0 7px; color: #345c73; font-size: 14px; }
+.copy-button { margin-left: 5px; padding: 3px 6px; border: 1px solid #8eabb9; border-radius: 5px; background: white; color: #31576e; cursor: pointer; font: 11px system-ui,sans-serif; vertical-align: 1px; }
 .answer-block p { margin: 0; white-space: pre-wrap; }
 .item { margin: 0 0 10px; }
 .item:last-child { margin-bottom: 0; }
@@ -74,3 +75,6 @@ textarea { width: 100%; min-height: 68px; resize: vertical; padding: 8px; border
 .claim-text { display: block; }
 .quote-button { display: block; width: 100%; margin-top: 5px; padding: 4px 6px; border: 0; border-left: 2px solid #e1aa38; background: #fffaf0; color: #6b7c88; cursor: pointer; text-align: left; font: 12px/1.4 system-ui,sans-serif; }
 .followups { margin: 7px 0 0; color: #607487; font-size: 12px; }
+.find-actions { display: flex; gap: 6px; margin-top: 8px; }
+.find-actions input { flex: 1; min-width: 0; }
+.find-actions button { flex: none; }

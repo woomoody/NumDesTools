@@ -14,6 +14,9 @@ const memoryListNode = document.getElementById('memory-list');
 const clearMemoryNode = document.getElementById('clear-memory');
 const savePageNode = document.getElementById('save-page');
 const saveSelectionNode = document.getElementById('save-selection');
+const copySummaryNode = document.getElementById('copy-summary');
+const findKeywordNode = document.getElementById('find-keyword');
+const findKeywordButton = document.getElementById('find-keyword-button');
 const interactionNode = document.getElementById('interaction');
 const questionNode = document.getElementById('question');
 const askNode = document.getElementById('ask');
@@ -94,6 +97,8 @@ function setInteractionEnabled(enabled) {
   simplifySelectionNode.disabled = !enabled;
   savePageNode.disabled = !enabled;
   saveSelectionNode.disabled = !enabled;
+  findKeywordNode.disabled = !enabled;
+  findKeywordButton.disabled = !enabled;
 }
 
 function fillList(id, values) {
@@ -105,6 +110,21 @@ function fillList(id, values) {
     node.append(item);
   }
   return Boolean(values?.length);
+}
+
+async function copyText(value) {
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch (_) {
+    const input = document.createElement('textarea');
+    input.value = value;
+    document.body.append(input);
+    input.select();
+    document.execCommand('copy');
+    input.remove();
+  }
+  statusNode.textContent = '已复制到剪贴板。';
 }
 
 function updateSelectedTabsButton() {
@@ -272,6 +292,12 @@ function render(result) {
       const quote = document.createElement('blockquote');
       quote.textContent = point.quote;
       item.append(quote);
+      const copy = document.createElement('button');
+      copy.className = 'copy-button';
+      copy.type = 'button';
+      copy.textContent = '复制引用';
+      copy.addEventListener('click', () => copyText(`${point.text}\n原文：${point.quote}`));
+      item.append(copy);
     }
     points.append(item);
   }
@@ -375,7 +401,20 @@ function renderReview(review) {
     const caveat = document.createElement('p');
     caveat.innerHTML = '<span class="source-label">限制：</span>';
     caveat.append(document.createTextNode(item.caveat || '未提供'));
-    card.append(selectWrap, meta, quality, reason, fit, evidence, caveat);
+    const saveResearch = document.createElement('button');
+    saveResearch.className = 'search-link';
+    saveResearch.type = 'button';
+    saveResearch.textContent = '加入研究清单';
+    saveResearch.addEventListener('click', async () => {
+      await saveMemoryRecord({
+        id: newMemoryId(), kind: 'research', title: link.text || link.href, url: link.href,
+        savedAt: Date.now(), summary: item.reason, excerpt: item.evidence,
+        tags: ['研究', item.kind || 'unknown'],
+      });
+      saveResearch.textContent = '已加入研究清单';
+      saveResearch.disabled = true;
+    });
+    card.append(selectWrap, meta, quality, reason, fit, evidence, caveat, saveResearch);
     sources.append(card);
   }
   updateCompareButton();
@@ -388,6 +427,17 @@ async function highlightQuote(quote) {
   statusNode.textContent = response.highlighted
     ? '已回到原文并高亮引用。'
     : '当前页面找不到这段原文，可能页面已更新。';
+}
+
+async function findKeyword() {
+  const keyword = findKeywordNode.value.trim();
+  if (!keyword) {
+    statusNode.textContent = '请输入要查找的关键词。';
+    findKeywordNode.focus();
+    return;
+  }
+  await highlightQuote(keyword);
+  if (currentTabId) statusNode.textContent = '已在当前网页定位并高亮关键词。';
 }
 
 function renderConversation() {
@@ -405,6 +455,12 @@ function renderConversation() {
     assistantLabel.className = 'message-label';
     assistantLabel.textContent = '网页助手';
     assistant.append(assistantLabel, document.createTextNode(entry.result.answer));
+    const copyAnswer = document.createElement('button');
+    copyAnswer.className = 'copy-button';
+    copyAnswer.type = 'button';
+    copyAnswer.textContent = '复制回答';
+    copyAnswer.addEventListener('click', () => copyText(entry.result.answer));
+    assistant.append(copyAnswer);
     for (const claim of entry.result.claims || []) {
       const claimNode = document.createElement('div');
       claimNode.className = 'claim';
@@ -742,6 +798,11 @@ explainSelectionNode.addEventListener('click', () => askPage('explain'));
 simplifySelectionNode.addEventListener('click', () => askPage('simplify'));
 savePageNode.addEventListener('click', savePage);
 saveSelectionNode.addEventListener('click', saveSelection);
+copySummaryNode.addEventListener('click', () => copyText(currentUnderstanding?.summary || ''));
+findKeywordButton.addEventListener('click', findKeyword);
+findKeywordNode.addEventListener('keydown', event => {
+  if (event.key === 'Enter') findKeyword();
+});
 refreshNode.addEventListener('click', refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {

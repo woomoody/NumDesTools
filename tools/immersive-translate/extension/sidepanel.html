@@ -41,7 +41,7 @@
   <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
   <main id="result" hidden>
     <section class="answer-block">
-      <h2>一句话理解</h2>
+      <h2>一句话理解 <button id="copy-summary" class="copy-button" type="button">复制</button></h2>
       <p id="summary"></p>
     </section>
     <section class="answer-block" id="points-block" hidden>
@@ -108,6 +108,10 @@
       <button id="save-selection" class="secondary small" type="button">保存选中段落</button>
     </div>
     <p id="selection-status" class="muted">先点击“了解此页”；选中网页文字后可解释或改写。</p>
+    <div class="find-actions">
+      <input id="find-keyword" type="search" placeholder="在网页中查找关键词">
+      <button id="find-keyword-button" class="secondary small" type="button">查找原文</button>
+    </div>
     <div id="conversation" class="conversation"></div>
   </section>
   <script src="sidepanel.js"></script>
