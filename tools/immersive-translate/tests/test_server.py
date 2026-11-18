@@ -53,7 +53,8 @@ class FakeProvider:
         if not self.signed_in:
             raise SignInRequired()
         self.calls.append(('review_sources', page, model))
-        return {'overall': '有一个候选来源', 'sources': [{'link_index': 0, 'reason': '主题一致',
+        return {'overall': '有一个候选来源', 'sources': [{'link_index': 0, 'score': 88, 'kind': 'official',
+                'date': '2026-11-18', 'quality_reason': '官方域名', 'reason': '主题一致',
                 'fit': '核对事实', 'evidence': '标题匹配', 'caveat': '需打开原文'}]}
 
     def compare_sources(self, sources, model=None):
@@ -61,7 +62,7 @@ class FakeProvider:
             raise SignInRequired()
         self.calls.append(('compare_sources', sources, model))
         return {'summary': '两个来源都支持同一事实', 'agreements': ['事实一致'],
-                'differences': [], 'gaps': [], 'source_notes': []}
+                'differences': [], 'gaps': [], 'timeline': [], 'source_notes': []}
 
     def answer(self, page, question, selection='', history=None, model=None, mode='answer'):
         if not self.signed_in:

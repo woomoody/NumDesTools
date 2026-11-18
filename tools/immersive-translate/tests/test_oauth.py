@@ -114,26 +114,30 @@ class OAuthContractTests(unittest.TestCase):
     def test_source_review_can_only_reference_existing_link_indexes(self):
         result = parse_source_review(json.dumps({
             'overall': '有一个候选来源值得核验',
-            'sources': [{'link_index': 0, 'reason': '主题一致', 'fit': '核对事实',
-                         'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
+            'sources': [{'link_index': 0, 'score': 88, 'kind': 'official', 'date': '2026-11-18',
+                         'quality_reason': '官方域名且结果包含正文', 'reason': '主题一致',
+                         'fit': '核对事实', 'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
         }, ensure_ascii=False), 1)
         self.assertEqual(result['sources'][0]['link_index'], 0)
         with self.assertRaises(ValueError):
             parse_source_review(json.dumps({
                 'overall': '候选',
-                'sources': [{'link_index': 1, 'reason': 'x', 'fit': 'x', 'evidence': 'x', 'caveat': ''}],
+                'sources': [{'link_index': 1, 'score': 50, 'kind': 'unknown', 'date': 'unknown',
+                             'quality_reason': 'x', 'reason': 'x', 'fit': 'x', 'evidence': 'x', 'caveat': ''}],
             }), 1)
 
     def test_source_comparison_requires_bounded_source_indexes(self):
         result = parse_source_comparison(json.dumps({
             'summary': '两个来源都提到同一事实', 'agreements': ['事实一致'],
             'differences': [], 'gaps': ['缺少更新时间'],
+            'timeline': [{'date': '2026-11-18', 'event': '页面发布', 'source_indices': [0, 1]}],
             'source_notes': [{'source_index': 0, 'note': '来源一提供正文', 'caveat': ''}],
         }, ensure_ascii=False), 2)
         self.assertEqual(result['summary'], '两个来源都提到同一事实')
         with self.assertRaises(ValueError):
             parse_source_comparison(json.dumps({
                 'summary': 'x', 'agreements': [], 'differences': [], 'gaps': [],
+                'timeline': [],
                 'source_notes': [{'source_index': 2, 'note': 'x', 'caveat': ''}],
             }), 2)
 

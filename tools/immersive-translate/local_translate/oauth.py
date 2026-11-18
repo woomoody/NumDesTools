@@ -185,6 +185,11 @@ def parse_source_review(text, link_count):
     for item in sources:
         if (not isinstance(item, dict) or not isinstance(item.get('link_index'), int) or
                 not 0 <= item['link_index'] < link_count or
+                not isinstance(item.get('score'), int) or not 0 <= item['score'] <= 100 or
+                item.get('kind') not in ('official', 'primary', 'independent', 'news',
+                                         'community', 'secondary', 'unknown') or
+                not isinstance(item.get('date'), str) or len(item['date']) > 100 or
+                not isinstance(item.get('quality_reason'), str) or not item['quality_reason'].strip() or
                 not isinstance(item.get('reason'), str) or not item['reason'].strip() or
                 not isinstance(item.get('fit'), str) or not item['fit'].strip() or
                 not isinstance(item.get('evidence'), str) or not item['evidence'].strip() or
@@ -200,7 +205,7 @@ def parse_source_comparison(text, source_count):
         raise ValueError('model returned invalid source comparison JSON') from error
     if not isinstance(result, dict):
         raise ValueError('model returned invalid source comparison object')
-    for key in ('summary', 'agreements', 'differences', 'gaps', 'source_notes'):
+    for key in ('summary', 'agreements', 'differences', 'gaps', 'timeline', 'source_notes'):
         if key not in result:
             raise ValueError('model returned incomplete source comparison')
     if not isinstance(result['summary'], str) or not result['summary'].strip():
@@ -209,6 +214,17 @@ def parse_source_comparison(text, source_count):
         if not isinstance(result[key], list) or len(result[key]) > 12 or any(
                 not isinstance(item, str) or not item.strip() for item in result[key]):
             raise ValueError('model returned invalid comparison list')
+    timeline = result['timeline']
+    if not isinstance(timeline, list) or len(timeline) > 20:
+        raise ValueError('model returned invalid comparison timeline')
+    for item in timeline:
+        if (not isinstance(item, dict) or not isinstance(item.get('date'), str) or
+                not item['date'].strip() or not isinstance(item.get('event'), str) or
+                not item['event'].strip() or not isinstance(item.get('source_indices'), list) or
+                not item['source_indices'] or len(item['source_indices']) > source_count or
+                any(not isinstance(index, int) or not 0 <= index < source_count
+                    for index in item['source_indices'])):
+            raise ValueError('model returned invalid comparison timeline item')
     notes = result['source_notes']
     if not isinstance(notes, list) or len(notes) > source_count:
         raise ValueError('model returned invalid source comparison notes')

@@ -780,6 +780,8 @@
     const links = [...root.querySelectorAll('a[href]')].map(node => ({
       text: node.textContent.replace(/\s+/g, ' ').trim().slice(0, 160),
       href: node.href,
+      context: (node.closest('li, article, [data-sokoban-container], [data-hveid]')?.textContent ||
+        node.parentElement?.textContent || node.textContent).replace(/\s+/g, ' ').trim().slice(0, 500),
     })).filter(link => link.text && /^https?:/.test(link.href)).slice(0, 40);
     return {
       title: document.title.slice(0, 500),

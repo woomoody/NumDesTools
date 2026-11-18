@@ -63,7 +63,8 @@ class FakeTransport:
         self.responses.append((access_token, model, page))
         return {
             'overall': '有一个候选来源值得核验',
-            'sources': [{'link_index': 0, 'reason': '主题一致', 'fit': '核对事实',
+            'sources': [{'link_index': 0, 'score': 88, 'kind': 'official', 'date': '2026-11-18',
+                         'quality_reason': '官方域名且结果包含正文', 'reason': '主题一致', 'fit': '核对事实',
                          'evidence': '标题包含主题词', 'caveat': '仍需打开原文'}],
         }
 
@@ -71,6 +72,7 @@ class FakeTransport:
         self.responses.append((access_token, model, sources))
         return {'summary': '两个来源都支持同一事实', 'agreements': ['事实一致'],
                 'differences': [], 'gaps': ['缺少更新时间'],
+                'timeline': [{'date': '2026-11-18', 'event': '页面发布', 'source_indices': [0, 1]}],
                 'source_notes': [{'source_index': 0, 'note': '来源一提供正文', 'caveat': ''}]}
 
     def answer(self, access_token, model, page, question, selection='', history=None, mode='answer'):

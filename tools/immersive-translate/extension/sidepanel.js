@@ -128,6 +128,8 @@ function render(result) {
   document.getElementById('sources').replaceChildren();
   document.getElementById('comparison-block').hidden = true;
   document.getElementById('comparison-notes').replaceChildren();
+  document.getElementById('comparison-timeline').replaceChildren();
+  document.getElementById('comparison-timeline-block').hidden = true;
   document.getElementById('compare').disabled = true;
   researchNode.disabled = false;
   resultNode.hidden = false;
@@ -184,6 +186,12 @@ function renderReview(review) {
     const selectWrap = document.createElement('div');
     selectWrap.className = 'source-select';
     selectWrap.append(select, title);
+    const meta = document.createElement('p');
+    meta.className = 'source-meta';
+    meta.textContent = `质量参考：${Number.isInteger(item.score) ? item.score : '—'}/100 · ${item.kind || 'unknown'} · ${item.date || 'unknown'}`;
+    const quality = document.createElement('p');
+    quality.className = 'source-meta';
+    quality.textContent = `评分依据：${item.quality_reason || '未提供'}`;
     const reason = document.createElement('p');
     reason.innerHTML = '<span class="source-label">为什么：</span>';
     reason.append(document.createTextNode(item.reason));
@@ -196,7 +204,7 @@ function renderReview(review) {
     const caveat = document.createElement('p');
     caveat.innerHTML = '<span class="source-label">限制：</span>';
     caveat.append(document.createTextNode(item.caveat || '未提供'));
-    card.append(selectWrap, reason, fit, evidence, caveat);
+    card.append(selectWrap, meta, quality, reason, fit, evidence, caveat);
     sources.append(card);
   }
   updateCompareButton();
@@ -336,6 +344,19 @@ function renderComparison(comparison) {
     !fillList('comparison-differences', comparison.differences);
   document.getElementById('comparison-gaps-block').hidden =
     !fillList('comparison-gaps', comparison.gaps);
+  const timeline = document.getElementById('comparison-timeline');
+  timeline.replaceChildren();
+  for (const item of comparison.timeline || []) {
+    const entry = document.createElement('div');
+    entry.className = 'timeline-item';
+    const date = document.createElement('span');
+    date.className = 'timeline-date';
+    date.textContent = `${item.date}：`;
+    const sources = (item.source_indices || []).map(index => comparison.sources?.[index]?.title).filter(Boolean);
+    entry.append(date, document.createTextNode(`${item.event}${sources.length ? `（来源：${sources.join('、')}）` : ''}`));
+    timeline.append(entry);
+  }
+  document.getElementById('comparison-timeline-block').hidden = !timeline.children.length;
   const notes = document.getElementById('comparison-notes');
   notes.replaceChildren();
   const sources = comparison.sources || [];

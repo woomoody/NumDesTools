@@ -78,10 +78,12 @@ class Provider:
         self.review_pages.append(page)
         return {
             'overall': '搜索页包含一个值得核验的官方候选。',
-            'sources': [{'link_index': 0, 'reason': '结果标题和摘要都与渡船信息匹配。',
+            'sources': [{'link_index': 0, 'score': 90, 'kind': 'official', 'date': 'unknown',
+                         'quality_reason': '结果标题明确指向官方机构。', 'reason': '结果标题和摘要都与渡船信息匹配。',
                          'fit': '核对潮汐表和渡船公告。', 'evidence': '标题包含 Official ferry authority。',
                          'caveat': '仍需打开来源核对原文和更新时间。'},
-                        {'link_index': 1, 'reason': '结果可作为独立对照。', 'fit': '核对共同事实。',
+                        {'link_index': 1, 'score': 65, 'kind': 'unknown', 'date': 'unknown',
+                         'quality_reason': '搜索页未提供足够来源信息。', 'reason': '结果可作为独立对照。', 'fit': '核对共同事实。',
                          'evidence': '搜索页列出第二个候选链接。', 'caveat': '仍需核对页面更新时间。'}],
         }
 
@@ -89,6 +91,7 @@ class Provider:
         self.comparison_sources.append(sources)
         return {'summary': '两个候选来源可以互相核对。', 'agreements': ['两页均提供可读正文'],
                 'differences': [], 'gaps': ['需要进一步核对发布日期'],
+                'timeline': [{'date': 'unknown', 'event': '两页均可读取', 'source_indices': [0, 1]}],
                 'source_notes': [{'source_index': 0, 'note': '来源一作为主阅读材料。', 'caveat': ''},
                                  {'source_index': 1, 'note': '来源二作为独立对照。', 'caveat': ''}]}
 
