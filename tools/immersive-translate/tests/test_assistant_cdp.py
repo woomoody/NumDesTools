@@ -208,6 +208,35 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
                                  'The old bridge connects the harbor market to the eastern pier.')
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#interaction').hidden"))
+                await evaluate(page['webSocketDebuggerUrl'], "const p = document.querySelector('p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); true")
+                await evaluate(panel_ws, "document.querySelector('#save-page').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "chrome.storage.local.get('itAssistantMemory').then(x => (x.itAssistantMemory || []).length === 1)"):
+                        break
+                    await asyncio.sleep(.15)
+                await evaluate(panel_ws, "document.querySelector('#save-selection').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "chrome.storage.local.get('itAssistantMemory').then(x => (x.itAssistantMemory || []).length === 2)"):
+                        break
+                    await asyncio.sleep(.15)
+                await evaluate(panel_ws, "document.querySelector('#memory').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "document.querySelectorAll('.memory-entry').length === 2"):
+                        break
+                    await asyncio.sleep(.15)
+                await evaluate(panel_ws, "document.querySelector('#memory-search').value = 'morning ferry'; document.querySelector('#memory-search').dispatchEvent(new Event('input')); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "document.querySelectorAll('.memory-entry').length === 1"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(await evaluate(panel_ws, "document.querySelectorAll('.memory-entry').length"), 1)
+                await evaluate(panel_ws, "window.confirm = () => true; document.querySelector('#clear-memory').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "chrome.storage.local.get('itAssistantMemory').then(x => (x.itAssistantMemory || []).length === 0)"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(await evaluate(panel_ws, "document.querySelectorAll('.memory-entry').length"), 0)
+                await evaluate(panel_ws, "document.querySelector('#memory').click(); true")
                 await evaluate(panel_ws, "document.querySelector('#question').value = '这页最重要的事实是什么？'; document.querySelector('#ask').click(); true")
                 for _ in range(80):
                     if await evaluate(panel_ws, "document.querySelector('.message.assistant')?.textContent.includes('这是基于页面快照的回答。')"):
@@ -223,7 +252,6 @@ class AssistantChromeTests(unittest.TestCase):
                     await asyncio.sleep(.15)
                 highlighted = await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')")
                 self.assertTrue(await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"))
-                await evaluate(page['webSocketDebuggerUrl'], "const p = document.querySelector('p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); true")
                 await evaluate(panel_ws, "document.querySelector('#explain-selection').click(); true")
                 for _ in range(80):
                     if len(provider.answers) >= 2:

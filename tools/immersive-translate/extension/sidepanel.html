@@ -28,6 +28,16 @@
     <div id="tab-list"></div>
     <button id="compare-selected-tabs" class="primary small" type="button" disabled>读取并对比</button>
   </section>
+  <button id="memory" class="secondary" type="button">我的资料</button>
+  <section id="memory-panel" class="answer-block" hidden>
+    <div class="memory-heading">
+      <h2>我的资料</h2>
+      <button id="clear-memory" class="icon small" type="button">清空</button>
+    </div>
+    <input id="memory-search" type="search" placeholder="搜索标题、摘要或摘录">
+    <p id="memory-status" class="muted">只保存你明确点击保存的页面或选段。</p>
+    <div id="memory-list"></div>
+  </section>
   <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
   <main id="result" hidden>
     <section class="answer-block">
@@ -94,6 +104,8 @@
       <button id="ask" class="primary small" type="button">问此页</button>
       <button id="explain-selection" class="secondary small" type="button">解释选中内容</button>
       <button id="simplify-selection" class="secondary small" type="button">改写成小白能懂</button>
+      <button id="save-page" class="secondary small" type="button">保存此页</button>
+      <button id="save-selection" class="secondary small" type="button">保存选中段落</button>
     </div>
     <p id="selection-status" class="muted">先点击“了解此页”；选中网页文字后可解释或改写。</p>
     <div id="conversation" class="conversation"></div>

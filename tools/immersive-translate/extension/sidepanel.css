@@ -51,6 +51,17 @@ h3 { margin: 12px 0 6px; color: #345c73; font-size: 12px; }
 .tab-option label { min-width: 0; overflow-wrap: anywhere; }
 .tab-title { display: block; font-weight: 700; }
 .tab-url { display: block; color: #607487; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+input[type="search"] { width: 100%; padding: 8px; border: 1px solid #b8c8d5; border-radius: 7px; background: #fff; color: #203248; font: inherit; }
+.memory-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.memory-heading h2 { margin-bottom: 0; }
+.memory-heading .icon { width: auto; height: auto; padding: 4px 7px; font-size: 11px; }
+.memory-entry { padding: 9px 0; border-top: 1px solid #e2e9ee; }
+.memory-entry:first-child { border-top: 0; }
+.memory-entry-title { display: block; overflow-wrap: anywhere; font-weight: 700; }
+.memory-entry-meta { margin: 3px 0; color: #607487; font-size: 11px; }
+.memory-entry-excerpt { margin: 5px 0; color: #415769; font-size: 12px; white-space: pre-wrap; }
+.memory-entry-actions { display: flex; gap: 6px; }
+.memory-entry-actions button { padding: 4px 7px; border: 1px solid #8eabb9; border-radius: 5px; background: #fff; color: #31576e; cursor: pointer; font: 11px system-ui,sans-serif; }
 textarea { width: 100%; min-height: 68px; resize: vertical; padding: 8px; border: 1px solid #b8c8d5; border-radius: 7px; background: #fff; color: #203248; font: inherit; }
 .interaction-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .interaction-actions button.secondary { margin-top: 0; }

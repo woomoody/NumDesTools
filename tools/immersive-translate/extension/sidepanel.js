@@ -6,6 +6,14 @@ const compareTabsNode = document.getElementById('compare-tabs');
 const tabPickerNode = document.getElementById('tab-picker');
 const tabListNode = document.getElementById('tab-list');
 const compareSelectedTabsNode = document.getElementById('compare-selected-tabs');
+const memoryNode = document.getElementById('memory');
+const memoryPanelNode = document.getElementById('memory-panel');
+const memorySearchNode = document.getElementById('memory-search');
+const memoryStatusNode = document.getElementById('memory-status');
+const memoryListNode = document.getElementById('memory-list');
+const clearMemoryNode = document.getElementById('clear-memory');
+const savePageNode = document.getElementById('save-page');
+const saveSelectionNode = document.getElementById('save-selection');
 const interactionNode = document.getElementById('interaction');
 const questionNode = document.getElementById('question');
 const askNode = document.getElementById('ask');
@@ -23,6 +31,8 @@ let currentPage = null;
 let currentTabId = null;
 let conversation = [];
 let availableTabs = [];
+let currentUnderstanding = null;
+const MEMORY_KEY = 'itAssistantMemory';
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -66,6 +76,7 @@ function setPage(tab) {
 
 function resetPageSession() {
   currentPage = null;
+  currentUnderstanding = null;
   currentReview = null;
   conversation = [];
   conversationNode.replaceChildren();
@@ -81,6 +92,8 @@ function setInteractionEnabled(enabled) {
   askNode.disabled = !enabled;
   explainSelectionNode.disabled = !enabled;
   simplifySelectionNode.disabled = !enabled;
+  savePageNode.disabled = !enabled;
+  saveSelectionNode.disabled = !enabled;
 }
 
 function fillList(id, values) {
@@ -137,7 +150,112 @@ async function openTabPicker() {
     : '当前窗口至少需要两个普通 HTTP(S) 标签页。';
 }
 
+async function readMemory() {
+  const stored = await chrome.storage.local.get(MEMORY_KEY);
+  return Array.isArray(stored[MEMORY_KEY]) ? stored[MEMORY_KEY] : [];
+}
+
+function memoryDate(timestamp) {
+  try { return new Date(timestamp).toLocaleString(); } catch (_) { return ''; }
+}
+
+function renderMemory(records) {
+  const query = memorySearchNode.value.trim().toLowerCase();
+  const filtered = records.filter(record => {
+    const haystack = [record.title, record.url, record.summary, record.excerpt,
+      ...(record.tags || [])].join('\n').toLowerCase();
+    return !query || haystack.includes(query);
+  });
+  memoryListNode.replaceChildren();
+  for (const record of filtered) {
+    const entry = document.createElement('div');
+    entry.className = 'memory-entry';
+    const title = document.createElement('a');
+    title.className = 'memory-entry-title';
+    title.textContent = record.title || record.url;
+    title.href = /^https?:\/\//.test(record.url || '') ? record.url : '#';
+    title.target = '_blank';
+    title.rel = 'noopener noreferrer';
+    const meta = document.createElement('p');
+    meta.className = 'memory-entry-meta';
+    meta.textContent = `${record.kind === 'selection' ? '选段' : '页面'} · ${memoryDate(record.savedAt)}${record.tags?.length ? ` · ${record.tags.join('、')}` : ''}`;
+    const excerpt = document.createElement('p');
+    excerpt.className = 'memory-entry-excerpt';
+    excerpt.textContent = record.summary || record.excerpt || '';
+    const actions = document.createElement('div');
+    actions.className = 'memory-entry-actions';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = '打开原页';
+    open.addEventListener('click', () => {
+      if (/^https?:\/\//.test(record.url || '')) chrome.tabs.create({ url: record.url });
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '删除';
+    remove.addEventListener('click', async () => {
+      const next = (await readMemory()).filter(item => item.id !== record.id);
+      await chrome.storage.local.set({ [MEMORY_KEY]: next });
+      await refreshMemory();
+    });
+    actions.append(open, remove);
+    entry.append(title, meta, excerpt, actions);
+    memoryListNode.append(entry);
+  }
+  memoryStatusNode.textContent = filtered.length
+    ? `显示 ${filtered.length} 条；数据只保存在此扩展的本地存储。`
+    : (query ? '没有匹配的资料。' : '还没有保存资料。');
+}
+
+async function refreshMemory() {
+  renderMemory(await readMemory());
+}
+
+async function saveMemoryRecord(record) {
+  const records = await readMemory();
+  const next = [record, ...records.filter(item => item.id !== record.id)].slice(0, 100);
+  await chrome.storage.local.set({ [MEMORY_KEY]: next });
+  memoryStatusNode.textContent = '已保存到本地资料库，不会上传。';
+  if (!memoryPanelNode.hidden) renderMemory(next);
+}
+
+function newMemoryId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function savePage() {
+  if (!currentPage) return;
+  const terms = (currentUnderstanding?.terms || []).map(item => item.term).filter(Boolean).slice(0, 8);
+  await saveMemoryRecord({
+    id: newMemoryId(), kind: 'page', title: currentPage.title || '未命名页面', url: currentPage.url,
+    savedAt: Date.now(), summary: currentUnderstanding?.summary || '',
+    excerpt: currentPage.content.slice(0, 4000), tags: terms,
+  });
+  statusNode.textContent = '已保存当前页面；可在“我的资料”中搜索。';
+}
+
+async function saveSelection() {
+  if (!currentPage) return;
+  const response = await send({ type: 'GET_SELECTION', tabId: currentTabId });
+  const selection = response.selection || '';
+  if (!selection) {
+    selectionStatusNode.textContent = '当前没有选中的网页文字，无法保存选段。';
+    return;
+  }
+  await saveMemoryRecord({
+    id: newMemoryId(), kind: 'selection', title: `${currentPage.title || '当前页面'} · 选段`, url: currentPage.url,
+    savedAt: Date.now(), summary: '', excerpt: selection, tags: [],
+  });
+  selectionStatusNode.textContent = `已保存选段（${selection.length} 字）到本地资料库。`;
+}
+
+async function toggleMemory() {
+  memoryPanelNode.hidden = !memoryPanelNode.hidden;
+  if (!memoryPanelNode.hidden) await refreshMemory();
+}
+
 function render(result) {
+  currentUnderstanding = result;
   currentPage = result.page || currentPage;
   setInteractionEnabled(Boolean(currentPage));
   selectionStatusNode.textContent = '选中网页文字后可解释或改写；继续提问会复用本次页面快照。';
@@ -612,9 +730,18 @@ reviewNode.addEventListener('click', review);
 compareNode.addEventListener('click', compareSources);
 compareTabsNode.addEventListener('click', openTabPicker);
 compareSelectedTabsNode.addEventListener('click', compareSelectedTabs);
+memoryNode.addEventListener('click', toggleMemory);
+memorySearchNode.addEventListener('input', refreshMemory);
+clearMemoryNode.addEventListener('click', async () => {
+  if (!window.confirm('确定清空本扩展保存的全部资料吗？')) return;
+  await chrome.storage.local.set({ [MEMORY_KEY]: [] });
+  await refreshMemory();
+});
 askNode.addEventListener('click', () => askPage('answer'));
 explainSelectionNode.addEventListener('click', () => askPage('explain'));
 simplifySelectionNode.addEventListener('click', () => askPage('simplify'));
+savePageNode.addEventListener('click', savePage);
+saveSelectionNode.addEventListener('click', saveSelection);
 refreshNode.addEventListener('click', refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
