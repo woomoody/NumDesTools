@@ -144,6 +144,11 @@ def make_server(provider, port=DEFAULT_PORT):
                     result = {'translations': provider.translate(data.get('texts'), data.get('model'))}
                 elif self.path == '/understand':
                     result = provider.understand(data.get('page'), data.get('model'))
+                elif self.path == '/answer':
+                    result = provider.answer(
+                        data.get('page'), data.get('question'), data.get('selection', ''),
+                        data.get('history', []), data.get('model'), data.get('mode', 'answer'),
+                    )
                 elif self.path == '/research-plan':
                     result = provider.research_plan(data.get('page'), data.get('model'))
                 elif self.path == '/review-sources':

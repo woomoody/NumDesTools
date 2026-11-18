@@ -42,6 +42,11 @@
   spinnerStyle.id = 'it-loading-spinner-style';
   spinnerStyle.textContent = '@keyframes it-translation-spin{to{transform:rotate(360deg)}}';
   (document.head || document.documentElement).append(spinnerStyle);
+  const assistantStyle = document.createElement('style');
+  assistantStyle.id = 'it-assistant-highlight-style';
+  assistantStyle.textContent = '.it-assistant-highlight{outline:3px solid #f59e0b!important;outline-offset:4px!important;background:#fff3b0!important;transition:outline-color .15s,background .15s!important}';
+  (document.head || document.documentElement).append(assistantStyle);
+  let assistantHighlightTimer = 0;
 
   const host = document.createElement('div');
   host.id = 'it-root';
@@ -788,6 +793,33 @@
     };
   }
 
+  function normalizedAssistantText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function highlightAssistantQuote(quote) {
+    const wanted = normalizedAssistantText(quote);
+    if (!wanted) return false;
+    document.querySelectorAll('.it-assistant-highlight').forEach(node => node.classList.remove('it-assistant-highlight'));
+    const candidates = [...document.querySelectorAll('article, main, [role="main"], #main, #content, p, h1, h2, h3, li, blockquote, td, dd, dt')]
+      .filter(node => !node.closest('#it-root') && !node.closest('[aria-hidden="true"]'))
+      .map(node => ({ node, text: normalizedAssistantText(node.textContent) }))
+      .filter(item => item.text.includes(wanted))
+      .sort((left, right) => left.text.length - right.text.length);
+    const target = candidates[0]?.node;
+    if (!target) return false;
+    target.classList.add('it-assistant-highlight');
+    const highlighted = target.classList.contains('it-assistant-highlight');
+    try {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    } catch (_) {
+      target.scrollIntoView();
+    }
+    clearTimeout(assistantHighlightTimer);
+    assistantHighlightTimer = setTimeout(() => target.classList.remove('it-assistant-highlight'), 8000);
+    return highlighted;
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type === 'PAGE_TOGGLE') {
       toggle();
@@ -799,6 +831,10 @@
       reply({ enabled, scope: pageScope });
     } else if (message?.type === 'PAGE_CONTEXT') {
       reply({ page: pageContext() });
+    } else if (message?.type === 'GET_SELECTION') {
+      reply({ text: window.getSelection()?.toString().trim().slice(0, 5000) || '' });
+    } else if (message?.type === 'HIGHLIGHT_QUOTE') {
+      reply({ highlighted: highlightAssistantQuote(message.quote) });
     } else if (message?.type === 'IMAGE_PANEL') {
       imagePanel.hidden = false;
       imageBody.replaceChildren();

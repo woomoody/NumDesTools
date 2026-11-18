@@ -196,6 +196,35 @@ class ChatGptProvider:
                 raise SignInRequired('ChatGPT authorization expired') from error
             raise
 
+    def answer(self, page, question, selection='', history=None, model=None, mode='answer'):
+        history = [] if history is None else history
+        if (not isinstance(page, dict) or
+                not isinstance(page.get('title'), str) or len(page['title']) > 500 or
+                not isinstance(page.get('url'), str) or len(page['url']) > 2048 or
+                not isinstance(page.get('content'), str) or not page['content'].strip() or
+                len(page['content']) > 20000 or not isinstance(question, str) or
+                not question.strip() or len(question) > 2000 or not isinstance(selection, str) or
+                len(selection) > 5000 or not isinstance(history, list) or len(history) > 8 or
+                any(not isinstance(item, dict) or not isinstance(item.get('question'), str) or
+                    not isinstance(item.get('answer'), str) for item in history) or
+                mode not in ('answer', 'explain', 'simplify')):
+            raise ValueError('Invalid webpage answer context')
+        choices = self.models()
+        if not choices:
+            raise ValueError('No GPT model is offered to this account')
+        selected = model or next((preferred for preferred in ('gpt-6.1-terra', 'gpt-6.1-sol')
+                                  if preferred in choices), choices[0])
+        if selected not in choices:
+            raise ValueError('Selected model not offered to this account')
+        access = self._access()
+        try:
+            return self.transport.answer(access, selected, page, question, selection, history, mode)
+        except HTTPError as error:
+            if error.code == 401:
+                self._invalidate_if_current(access)
+                raise SignInRequired('ChatGPT authorization expired') from error
+            raise
+
     def research_plan(self, page, model=None):
         if (not isinstance(page, dict) or
                 not isinstance(page.get('title'), str) or len(page['title']) > 500 or

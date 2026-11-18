@@ -63,6 +63,13 @@ class FakeProvider:
         return {'summary': '两个来源都支持同一事实', 'agreements': ['事实一致'],
                 'differences': [], 'gaps': [], 'source_notes': []}
 
+    def answer(self, page, question, selection='', history=None, model=None, mode='answer'):
+        if not self.signed_in:
+            raise SignInRequired()
+        self.calls.append(('answer', page, question, selection, history, model, mode))
+        return {'answer': '回答', 'claims': [{'text': '事实', 'quote': '原文', 'confidence': 'high'}],
+                'followups': []}
+
     def logout(self):
         self.signed_in = False
         return True
@@ -140,6 +147,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body['summary'], '两个来源都支持同一事实')
         self.assertEqual(self.provider.calls[-1][0], 'compare_sources')
+        status, body, _ = self.request('/answer', payload={
+            'page': {'title': '标题', 'url': 'https://example.test', 'content': '正文'},
+            'question': '页面讲什么？', 'selection': '选中段落', 'mode': 'explain',
+            'history': [], 'model': 'gpt-test',
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(body['answer'], '回答')
+        self.assertEqual(self.provider.calls[-1][0], 'answer')
         status, body, _ = self.request('/logout', payload={})
         self.assertEqual(body, {'signed_in': False, 'remote_revoked': True})
 
@@ -147,7 +162,7 @@ class ServerTests(unittest.TestCase):
         for path, payload in [('/auth/start', {}), ('/translate', {'texts': ['Hi']}),
                               ('/understand', {'page': {}}), ('/research-plan', {'page': {}}),
                               ('/review-sources', {'page': {}}), ('/compare-sources', {'sources': []}),
-                              ('/logout', {})]:
+                              ('/answer', {'page': {}, 'question': 'x'}), ('/logout', {})]:
             with self.subTest(path=path), self.assertRaises(HTTPError) as error:
                 self.request(path, origin='https://evil.example', payload=payload)
             self.assertEqual(error.exception.code, 403)

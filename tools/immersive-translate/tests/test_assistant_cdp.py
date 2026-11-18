@@ -45,6 +45,7 @@ class Provider:
         self.research_pages = []
         self.review_pages = []
         self.comparison_sources = []
+        self.answers = []
 
     def status(self):
         return {'signed_in': True, 'account': 'assistant@example.invalid'}
@@ -90,6 +91,15 @@ class Provider:
                 'differences': [], 'gaps': ['需要进一步核对发布日期'],
                 'source_notes': [{'source_index': 0, 'note': '来源一作为主阅读材料。', 'caveat': ''},
                                  {'source_index': 1, 'note': '来源二作为独立对照。', 'caveat': ''}]}
+
+    def answer(self, page, question, selection='', history=None, model=None, mode='answer'):
+        self.answers.append({'page': page, 'question': question, 'selection': selection,
+                             'history': history or [], 'mode': mode})
+        return {'answer': '这是基于页面快照的回答。',
+                'claims': [{'text': '旧桥连接市场和东码头。',
+                            'quote': 'The old bridge connects the harbor market to the eastern pier.',
+                            'confidence': 'high'}],
+                'followups': ['还可以核对潮汐表。']}
 
 
 @unittest.skipUnless(CHROME.is_file(), 'Chrome is not installed')
@@ -168,6 +178,32 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(provider.pages[0]['title'], 'Harbor Guide')
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
                                  'The old bridge connects the harbor market to the eastern pier.')
+                self.assertFalse(await evaluate(panel_ws, "document.querySelector('#interaction').hidden"))
+                await evaluate(panel_ws, "document.querySelector('#question').value = '这页最重要的事实是什么？'; document.querySelector('#ask').click(); true")
+                for _ in range(80):
+                    if await evaluate(panel_ws, "document.querySelector('.message.assistant')?.textContent.includes('这是基于页面快照的回答。')"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(len(provider.answers), 1)
+                self.assertEqual(provider.answers[0]['page']['content'], provider.pages[0]['content'])
+                self.assertEqual(provider.answers[0]['question'], '这页最重要的事实是什么？')
+                await evaluate(panel_ws, "document.querySelector('.quote-button').click(); true")
+                for _ in range(40):
+                    if await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"):
+                        break
+                    await asyncio.sleep(.15)
+                highlighted = await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')")
+                self.assertTrue(await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"))
+                await evaluate(page['webSocketDebuggerUrl'], "const p = document.querySelector('p'); const r = document.createRange(); r.selectNodeContents(p); const s = getSelection(); s.removeAllRanges(); s.addRange(r); true")
+                await evaluate(panel_ws, "document.querySelector('#explain-selection').click(); true")
+                for _ in range(80):
+                    if len(provider.answers) >= 2:
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(len(provider.answers), 2)
+                self.assertEqual(provider.answers[1]['mode'], 'explain')
+                self.assertIn('old bridge', provider.answers[1]['page']['content'])
+                self.assertEqual(provider.answers[1]['page']['content'], provider.answers[1]['selection'])
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#research').disabled"))
                 await evaluate(panel_ws, "document.querySelector('#research').click(); true")
                 for _ in range(80):

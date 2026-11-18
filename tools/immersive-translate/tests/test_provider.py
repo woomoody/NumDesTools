@@ -73,6 +73,12 @@ class FakeTransport:
                 'differences': [], 'gaps': ['缺少更新时间'],
                 'source_notes': [{'source_index': 0, 'note': '来源一提供正文', 'caveat': ''}]}
 
+    def answer(self, access_token, model, page, question, selection='', history=None, mode='answer'):
+        self.responses.append((access_token, model, page, question, selection, history, mode))
+        return {'answer': '基于当前快照的回答',
+                'claims': [{'text': '页面事实', 'quote': '页面原文', 'confidence': 'medium'}],
+                'followups': ['继续核对来源']}
+
     def revoke(self, client_id, refresh_token):
         self.revoked.append((client_id, refresh_token))
         return True
@@ -192,6 +198,13 @@ class ProviderTests(unittest.TestCase):
         result = self.provider.compare_sources(sources)
         self.assertEqual(result['agreements'], ['事实一致'])
         self.assertEqual(self.transport.responses[-1][2], sources)
+
+    def test_answer_reuses_snapshot_and_selection_without_rescanning(self):
+        self.login()
+        page = {'title': '标题', 'url': 'https://example.test/article', 'content': '正文'}
+        result = self.provider.answer(page, '页面讲什么？', selection='选中段落', mode='explain')
+        self.assertEqual(result['answer'], '基于当前快照的回答')
+        self.assertEqual(self.transport.responses[-1][2], page)
 
     def test_logout_removes_local_grant_and_requests_revocation(self):
         self.login()

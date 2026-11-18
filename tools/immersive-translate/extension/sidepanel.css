@@ -11,6 +11,7 @@ header p { margin: 4px 0 0; color: #6a7c8d; font-size: 12px; }
 button.primary { width: 100%; padding: 10px 12px; border: 1px solid #236d89; border-radius: 7px; background: #236d89; color: white; font: inherit; font-weight: 700; cursor: pointer; }
 button.secondary { width: 100%; margin-top: 7px; padding: 9px 12px; border: 1px solid #8eabb9; border-radius: 7px; background: white; color: #31576e; font: inherit; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .55; cursor: not-allowed; }
+button.small { width: auto; margin-top: 0; padding: 7px 9px; font-size: 12px; }
 #status { min-height: 24px; margin: 10px 0; color: #607487; font-size: 12px; }
 main { display: grid; gap: 10px; }
 .answer-block { padding: 12px; border: 1px solid #d9e3e9; border-radius: 8px; background: white; }
@@ -40,3 +41,15 @@ h3 { margin: 12px 0 6px; color: #345c73; font-size: 12px; }
 .source-select a { flex: 1; }
 .comparison-note { padding: 8px 0; border-top: 1px solid #e2e9ee; font-size: 12px; }
 .comparison-note:first-child { border-top: 0; }
+textarea { width: 100%; min-height: 68px; resize: vertical; padding: 8px; border: 1px solid #b8c8d5; border-radius: 7px; background: #fff; color: #203248; font: inherit; }
+.interaction-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.interaction-actions button.secondary { margin-top: 0; }
+.conversation { display: grid; gap: 8px; margin-top: 10px; }
+.message { padding: 9px; border-radius: 7px; white-space: pre-wrap; }
+.message.user { background: #e8f1f5; }
+.message.assistant { background: #fff; border: 1px solid #d9e3e9; }
+.message-label { display: block; margin-bottom: 4px; color: #607487; font-size: 11px; font-weight: 700; }
+.claim { margin-top: 8px; padding: 7px; border-left: 3px solid #a9c4d2; background: #f7fafc; }
+.claim-text { display: block; }
+.quote-button { display: block; width: 100%; margin-top: 5px; padding: 4px 6px; border: 0; border-left: 2px solid #e1aa38; background: #fffaf0; color: #6b7c88; cursor: pointer; text-align: left; font: 12px/1.4 system-ui,sans-serif; }
+.followups { margin: 7px 0 0; color: #607487; font-size: 12px; }

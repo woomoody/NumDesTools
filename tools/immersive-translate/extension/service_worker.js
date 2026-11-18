@@ -104,7 +104,7 @@ function isSidePanel(sender) {
     sender.url === `chrome-extension://${chrome.runtime.id}/sidepanel.html`;
 }
 
-async function readPageContext(requestedTabId) {
+async function findHttpTabId(requestedTabId) {
   let tabId = Number.isInteger(requestedTabId) ? requestedTabId : null;
   if (!tabId) {
     const activeTabs = await chrome.tabs.query({ active: true });
@@ -117,17 +117,27 @@ async function readPageContext(requestedTabId) {
     tabId = tab?.id;
   }
   if (!tabId) throw new Error('no_active_tab');
+  return tabId;
+}
+
+async function sendPageMessage(tabId, message) {
   let page;
   try {
-    page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+    page = await chrome.tabs.sendMessage(tabId, message);
   } catch (_) {
     try {
       await ensureFloatingInTab(tabId);
-      page = await chrome.tabs.sendMessage(tabId, { type: 'PAGE_CONTEXT' });
+      page = await chrome.tabs.sendMessage(tabId, message);
     } catch (_) {
       throw new Error('page_context_unavailable');
     }
   }
+  return page;
+}
+
+async function readPageContext(requestedTabId) {
+  const tabId = await findHttpTabId(requestedTabId);
+  const page = await sendPageMessage(tabId, { type: 'PAGE_CONTEXT' });
   if (!page?.page || typeof page.page.content !== 'string' || !page.page.content.trim()) {
     throw new Error('page_context_unavailable');
   }
@@ -216,7 +226,9 @@ async function dispatch(message, sender) {
         const path = message.type === 'RESEARCH_PAGE' ? '/research-plan' :
           message.type === 'REVIEW_SEARCH_RESULTS' ? '/review-sources' : '/understand';
         const result = await request(path, { body: { page, model: await selectedModel() } });
-        return message.type === 'REVIEW_SEARCH_RESULTS' ? { ...result, links: page.links } : result;
+        if (message.type === 'REVIEW_SEARCH_RESULTS') return { ...result, links: page.links };
+        if (message.type === 'UNDERSTAND_PAGE') return { ...result, page };
+        return result;
       } catch (error) {
         if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
           return { error: error.message };
@@ -224,6 +236,52 @@ async function dispatch(message, sender) {
         if (error.status === 401) {
           await openLogin();
           return { error: 'login_opened' };
+        }
+        throw error;
+      }
+    }
+    case 'ANSWER_PAGE': {
+      if (!isSidePanel(sender)) return { error: 'forbidden' };
+      try {
+        const page = message.page && typeof message.page === 'object'
+          ? message.page : await readPageContext(message.tabId);
+        return await request('/answer', { body: {
+          page,
+          question: message.question,
+          selection: message.selection || '',
+          history: Array.isArray(message.history) ? message.history : [],
+          mode: message.mode || 'answer',
+          model: await selectedModel(),
+        } });
+      } catch (error) {
+        if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
+          return { error: error.message };
+        }
+        if (error.status === 401) {
+          await openLogin();
+          return { error: 'login_opened' };
+        }
+        throw error;
+      }
+    }
+    case 'GET_SELECTION':
+    case 'HIGHLIGHT_QUOTE': {
+      if (!isSidePanel(sender)) return { error: 'forbidden' };
+      if (message.type === 'HIGHLIGHT_QUOTE' &&
+          (typeof message.quote !== 'string' || !message.quote.trim() || message.quote.length > 2000)) {
+        return { error: 'invalid_quote' };
+      }
+      try {
+        const tabId = await findHttpTabId(message.tabId);
+        const response = await sendPageMessage(tabId, message.type === 'GET_SELECTION'
+          ? { type: 'GET_SELECTION' }
+          : { type: 'HIGHLIGHT_QUOTE', quote: message.quote });
+        return message.type === 'GET_SELECTION'
+          ? { selection: response?.text || '' }
+          : { highlighted: response?.highlighted === true };
+      } catch (error) {
+        if (error.message === 'no_active_tab' || error.message === 'page_context_unavailable') {
+          return { error: error.message };
         }
         throw error;
       }

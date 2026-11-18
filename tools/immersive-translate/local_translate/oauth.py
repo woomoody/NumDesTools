@@ -120,6 +120,31 @@ def parse_understanding(text):
     return result
 
 
+def parse_answer(text):
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError('model returned invalid answer JSON') from error
+    if not isinstance(result, dict):
+        raise ValueError('model returned invalid answer object')
+    if not isinstance(result.get('answer'), str) or not result['answer'].strip():
+        raise ValueError('model returned incomplete answer')
+    claims = result.get('claims')
+    followups = result.get('followups')
+    if not isinstance(claims, list) or len(claims) > 20:
+        raise ValueError('model returned invalid answer claims')
+    if not isinstance(followups, list) or len(followups) > 8:
+        raise ValueError('model returned invalid answer followups')
+    for item in claims:
+        if (not isinstance(item, dict) or not isinstance(item.get('text'), str) or
+                not item['text'].strip() or not isinstance(item.get('quote'), str) or
+                not item['quote'].strip() or item.get('confidence') not in ('high', 'medium', 'low')):
+            raise ValueError('model returned invalid answer claim')
+    if any(not isinstance(item, str) or not item.strip() for item in followups):
+        raise ValueError('model returned invalid answer followup')
+    return result
+
+
 def parse_research_plan(text):
     try:
         result = json.loads(text)

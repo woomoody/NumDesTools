@@ -76,6 +76,17 @@
       <div id="comparison-notes"></div>
     </section>
   </main>
+  <section id="interaction" class="answer-block" hidden>
+    <h2>继续问这页</h2>
+    <textarea id="question" rows="3" placeholder="例如：这页最重要的结论是什么？"></textarea>
+    <div class="interaction-actions">
+      <button id="ask" class="primary small" type="button">问此页</button>
+      <button id="explain-selection" class="secondary small" type="button">解释选中内容</button>
+      <button id="simplify-selection" class="secondary small" type="button">改写成小白能懂</button>
+    </div>
+    <p id="selection-status" class="muted">先点击“了解此页”；选中网页文字后可解释或改写。</p>
+    <div id="conversation" class="conversation"></div>
+  </section>
   <script src="sidepanel.js"></script>
 </body>
 </html>

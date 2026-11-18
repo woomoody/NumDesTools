@@ -12,6 +12,7 @@ from local_translate.oauth import (
     SCOPES,
     build_authorization_url,
     extract_completed_text,
+    parse_answer,
     parse_research_plan,
     parse_source_comparison,
     parse_source_review,
@@ -89,6 +90,16 @@ class OAuthContractTests(unittest.TestCase):
             parse_translations('["你好"]', 2)
         with self.assertRaises(ValueError):
             parse_translations('["<b>你好</b>",null]', 2)
+
+    def test_answer_requires_bounded_grounded_claims(self):
+        result = parse_answer(json.dumps({
+            'answer': '答案',
+            'claims': [{'text': '事实', 'quote': '原文', 'confidence': 'high'}],
+            'followups': ['还可以查什么'],
+        }, ensure_ascii=False))
+        self.assertEqual(result['claims'][0]['quote'], '原文')
+        with self.assertRaises(ValueError):
+            parse_answer('{"answer":"答案","claims":[{"text":"事实","quote":"","confidence":"high"}],"followups":[]}')
 
     def test_research_plan_requires_bounded_search_directions(self):
         result = parse_research_plan(json.dumps({

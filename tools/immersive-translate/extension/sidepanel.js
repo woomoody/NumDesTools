@@ -2,12 +2,22 @@ const understandNode = document.getElementById('understand');
 const researchNode = document.getElementById('research');
 const reviewNode = document.getElementById('review');
 const compareNode = document.getElementById('compare');
+const interactionNode = document.getElementById('interaction');
+const questionNode = document.getElementById('question');
+const askNode = document.getElementById('ask');
+const explainSelectionNode = document.getElementById('explain-selection');
+const simplifySelectionNode = document.getElementById('simplify-selection');
+const selectionStatusNode = document.getElementById('selection-status');
+const conversationNode = document.getElementById('conversation');
 const refreshNode = document.getElementById('refresh');
 const statusNode = document.getElementById('status');
 const resultNode = document.getElementById('result');
 const titleNode = document.getElementById('page-title');
 const urlNode = document.getElementById('page-url');
 let currentReview = null;
+let currentPage = null;
+let currentTabId = null;
+let conversation = [];
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -16,7 +26,13 @@ const send = message => new Promise(resolve => {
 });
 
 async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  let tab = activeTabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+  if (!tab) {
+    const tabs = await chrome.tabs.query({ windowType: 'normal' });
+    tab = tabs.find(candidate => candidate.active && /^https?:\/\//.test(candidate.url || '')) ||
+      tabs.find(candidate => /^https?:\/\//.test(candidate.url || ''));
+  }
   return tab;
 }
 
@@ -35,10 +51,28 @@ function isSearchPage(url) {
 }
 
 function setPage(tab) {
+  if (currentTabId !== null && currentTabId !== (tab?.id ?? null)) resetPageSession();
+  currentTabId = tab?.id ?? null;
   titleNode.textContent = tab?.title || '当前页面';
   urlNode.textContent = tab?.url || '';
   urlNode.href = /^https?:\/\//.test(tab?.url || '') ? tab.url : '#';
   reviewNode.disabled = !isSearchPage(tab?.url || '');
+}
+
+function resetPageSession() {
+  currentPage = null;
+  currentReview = null;
+  conversation = [];
+  conversationNode.replaceChildren();
+  interactionNode.hidden = true;
+  setInteractionEnabled(false);
+}
+
+function setInteractionEnabled(enabled) {
+  interactionNode.hidden = !enabled;
+  askNode.disabled = !enabled;
+  explainSelectionNode.disabled = !enabled;
+  simplifySelectionNode.disabled = !enabled;
 }
 
 function fillList(id, values) {
@@ -53,6 +87,9 @@ function fillList(id, values) {
 }
 
 function render(result) {
+  currentPage = result.page || currentPage;
+  setInteractionEnabled(Boolean(currentPage));
+  selectionStatusNode.textContent = '选中网页文字后可解释或改写；继续提问会复用本次页面快照。';
   document.getElementById('summary').textContent = result.summary || '';
   const points = document.getElementById('points');
   points.replaceChildren();
@@ -166,6 +203,126 @@ function renderReview(review) {
   document.getElementById('review-block').hidden = !sources.children.length;
 }
 
+async function highlightQuote(quote) {
+  if (!currentTabId || !quote) return;
+  const response = await send({ type: 'HIGHLIGHT_QUOTE', tabId: currentTabId, quote });
+  statusNode.textContent = response.highlighted
+    ? '已回到原文并高亮引用。'
+    : '当前页面找不到这段原文，可能页面已更新。';
+}
+
+function renderConversation() {
+  conversationNode.replaceChildren();
+  for (const entry of conversation) {
+    const user = document.createElement('div');
+    user.className = 'message user';
+    const userLabel = document.createElement('span');
+    userLabel.className = 'message-label';
+    userLabel.textContent = '你的问题';
+    user.append(userLabel, document.createTextNode(entry.question));
+    const assistant = document.createElement('div');
+    assistant.className = 'message assistant';
+    const assistantLabel = document.createElement('span');
+    assistantLabel.className = 'message-label';
+    assistantLabel.textContent = '网页助手';
+    assistant.append(assistantLabel, document.createTextNode(entry.result.answer));
+    for (const claim of entry.result.claims || []) {
+      const claimNode = document.createElement('div');
+      claimNode.className = 'claim';
+      const claimText = document.createElement('span');
+      claimText.className = 'claim-text';
+      claimText.textContent = claim.text;
+      const quote = document.createElement('button');
+      quote.className = 'quote-button';
+      quote.type = 'button';
+      quote.textContent = `原文：${claim.quote}（${claim.confidence}）`;
+      quote.addEventListener('click', () => highlightQuote(claim.quote));
+      claimNode.append(claimText, quote);
+      assistant.append(claimNode);
+    }
+    if (entry.result.followups?.length) {
+      const followups = document.createElement('p');
+      followups.className = 'followups';
+      followups.textContent = `可继续：${entry.result.followups.join('；')}`;
+      assistant.append(followups);
+    }
+    conversationNode.append(user, assistant);
+  }
+}
+
+function appendAnswer(question, result) {
+  conversation.push({ question, result });
+  conversation = conversation.slice(-8);
+  renderConversation();
+}
+
+function setAnswerBusy(busy) {
+  askNode.disabled = busy || !currentPage;
+  explainSelectionNode.disabled = busy || !currentPage;
+  simplifySelectionNode.disabled = busy || !currentPage;
+}
+
+async function askPage(mode = 'answer', questionOverride = '') {
+  if (!currentPage) {
+    statusNode.textContent = '请先点击“了解此页”。';
+    return;
+  }
+  let question = questionOverride || questionNode.value.trim();
+  let selection = '';
+  if (mode !== 'answer') {
+    const selected = await send({ type: 'GET_SELECTION', tabId: currentTabId });
+    selection = selected.selection || '';
+    if (!selection) {
+      selectionStatusNode.textContent = '当前没有选中的网页文字。请先在网页中选中一段文字，再点击此按钮。';
+      return;
+    }
+    question = mode === 'simplify'
+      ? '请把我选中的内容改写成小白能懂的中文，并说明它实际意味着什么。'
+      : '请解释我选中的内容，包括关键概念、前提和它在当前页面中的作用。';
+    selectionStatusNode.textContent = `已带入选中文本（${selection.length} 字）；没有重新扫描整页。`;
+  }
+  if (!question) {
+    statusNode.textContent = '请先输入问题。';
+    questionNode.focus();
+    return;
+  }
+  setAnswerBusy(true);
+  statusNode.textContent = mode === 'answer' ? '正在基于页面快照回答…' : '正在解释选中文本…';
+  const answerPage = mode === 'answer' ? currentPage : {
+    title: currentPage.title,
+    url: currentPage.url,
+    content: selection,
+    selection,
+  };
+  try {
+    const response = await send({
+      type: 'ANSWER_PAGE',
+      tabId: currentTabId,
+      page: answerPage,
+      question,
+      selection,
+      history: conversation.slice(-6).map(entry => ({
+        question: entry.question,
+        answer: entry.result.answer,
+      })),
+      mode,
+    });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“问此页”。'
+        : `无法回答：${response.error}`;
+      return;
+    }
+    appendAnswer(question, response);
+    questionNode.value = mode === 'answer' ? '' : questionNode.value;
+    statusNode.textContent = '已完成；引用按钮可以回到网页原文。';
+  } catch (error) {
+    statusNode.textContent = `回答失败：${error.message || '未知错误'}`;
+  } finally {
+    setAnswerBusy(false);
+  }
+}
+
 function updateCompareButton() {
   const count = document.querySelectorAll('.source-check:checked').length;
   document.getElementById('compare').disabled = count < 2 || count > 3;
@@ -205,6 +362,10 @@ async function understand() {
   researchNode.disabled = true;
   refreshNode.disabled = true;
   resultNode.hidden = true;
+  currentPage = null;
+  conversation = [];
+  conversationNode.replaceChildren();
+  setInteractionEnabled(false);
   statusNode.textContent = '正在读取当前页面并整理…';
   try {
     const tab = await activeTab();
@@ -229,6 +390,7 @@ async function understand() {
   } finally {
     understandNode.disabled = false;
     refreshNode.disabled = false;
+    setInteractionEnabled(Boolean(currentPage));
   }
 }
 
@@ -339,6 +501,9 @@ understandNode.addEventListener('click', understand);
 researchNode.addEventListener('click', research);
 reviewNode.addEventListener('click', review);
 compareNode.addEventListener('click', compareSources);
+askNode.addEventListener('click', () => askPage('answer'));
+explainSelectionNode.addEventListener('click', () => askPage('explain'));
+simplifySelectionNode.addEventListener('click', () => askPage('simplify'));
 refreshNode.addEventListener('click', refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
