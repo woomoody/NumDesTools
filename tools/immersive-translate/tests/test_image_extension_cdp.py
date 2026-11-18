@@ -192,6 +192,15 @@ class ImageExtensionTests(unittest.TestCase):
                     "new Promise(resolve => chrome.contextMenus.update('translate-selected-image',"
                     "{title:'翻译这张图片'},()=>resolve(!chrome.runtime.lastError)))")
                 self.assertTrue(registered, 'Image context menu is not registered')
+                await evaluate(bgws,
+                    f"chrome.tabs.query({{url:'http://127.0.0.1:{web_port}/*'}}).then(t=>handleImageMenuClick({{menuItemId:'understand-selected-image',srcUrl:'http://127.0.0.1:{web_port}/image.png'}},t[0])).then(()=>true)")
+                for _ in range(100):
+                    if await evaluate(bgws, "(chrome.storage.session||chrome.storage.local).get('itAssistantImageContext').then(x => !!x.itAssistantImageContext?.lines?.length)"):
+                        break
+                    await asyncio.sleep(.1)
+                image_context = await evaluate(bgws, "(chrome.storage.session||chrome.storage.local).get('itAssistantImageContext').then(x => x.itAssistantImageContext)")
+                self.assertTrue(image_context and image_context['lines'])
+                self.assertIn('HELLO', image_context['lines'][0]['text'].upper())
                 await evaluate(pagews, "document.querySelector('#sample').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));true")
                 result = await evaluate(bgws,
                     f"chrome.tabs.query({{url:'http://127.0.0.1:{web_port}/*'}}).then(t=>handleImageMenuClick({{menuItemId:'translate-selected-image',srcUrl:'http://127.0.0.1:{web_port}/image.png'}},t[0])).then(()=>true)")

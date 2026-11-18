@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .auth import DpapiStore
 from .provider import ChatGptProvider, SignInRequired
-from .image_translate import MAX_IMAGE_BYTES, translate_image
+from .image_translate import MAX_IMAGE_BYTES, ocr_image, translate_image
 from .windows_ocr import OcrUnavailable
 
 EXTENSION_ID = 'bbnoeledoadnbnlcofdpejngildpmang'
@@ -155,7 +155,7 @@ def make_server(provider, port=DEFAULT_PORT):
                     result = provider.review_sources(data.get('page'), data.get('model'))
                 elif self.path == '/compare-sources':
                     result = provider.compare_sources(data.get('sources'), data.get('model'))
-                elif self.path == '/translate-image':
+                elif self.path in ('/translate-image', '/ocr-image'):
                     encoded = data.get('image')
                     if not isinstance(encoded, str) or not encoded or len(encoded) > ((MAX_IMAGE_BYTES + 2) // 3) * 4:
                         raise ValueError('Invalid image size')
@@ -165,7 +165,8 @@ def make_server(provider, port=DEFAULT_PORT):
                         raise ValueError('Invalid image encoding') from error
                     if not image or len(image) > MAX_IMAGE_BYTES:
                         raise ValueError('Invalid image size')
-                    result = translate_image(image, provider, data.get('model'))
+                    result = (translate_image(image, provider, data.get('model'))
+                              if self.path == '/translate-image' else ocr_image(image))
                 elif self.path == '/logout':
                     revoked = provider.logout()
                     result = {'signed_in': False, 'remote_revoked': revoked}

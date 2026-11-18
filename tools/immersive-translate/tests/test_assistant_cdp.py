@@ -208,6 +208,19 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#points blockquote')?.textContent"),
                                  'The old bridge connects the harbor market to the eastern pier.')
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#interaction').hidden"))
+                await evaluate(panel_ws, f"(async()=>{{const s=chrome.storage.session||chrome.storage.local; await s.set({{itAssistantImageContext:{{pageUrl:'http://127.0.0.1:{fixture_port}/page',lines:[{{text:'Chart: ferry departures rise after sunrise.'}}],createdAt:Date.now()}}}}); return true}})()")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "!document.querySelector('#image-understanding').hidden"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertTrue(await evaluate(panel_ws, "!document.querySelector('#image-understanding').hidden"))
+                await evaluate(panel_ws, "document.querySelector('#understand-image').click(); true")
+                for _ in range(80):
+                    if len(provider.answers) >= 1 and await evaluate(panel_ws, "!document.querySelector('#image-understanding-result').hidden"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertIn('Chart: ferry departures rise after sunrise.', provider.answers[0]['page']['content'])
+                self.assertIn('这是基于页面快照的回答。', await evaluate(panel_ws, "document.querySelector('#image-understanding-result')?.textContent"))
                 await evaluate(panel_ws, "document.querySelector('#copy-summary').click(); true")
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#status')?.textContent"), '已复制到剪贴板。')
                 await evaluate(panel_ws, "document.querySelector('#find-keyword').value = 'morning ferry'; document.querySelector('#find-keyword-button').click(); true")
@@ -250,9 +263,9 @@ class AssistantChromeTests(unittest.TestCase):
                     if await evaluate(panel_ws, "document.querySelector('.message.assistant')?.textContent.includes('这是基于页面快照的回答。')"):
                         break
                     await asyncio.sleep(.15)
-                self.assertEqual(len(provider.answers), 1)
-                self.assertEqual(provider.answers[0]['page']['content'], provider.pages[0]['content'])
-                self.assertEqual(provider.answers[0]['question'], '这页最重要的事实是什么？')
+                self.assertEqual(len(provider.answers), 2)
+                self.assertEqual(provider.answers[1]['page']['content'], provider.pages[0]['content'])
+                self.assertEqual(provider.answers[1]['question'], '这页最重要的事实是什么？')
                 await evaluate(panel_ws, "document.querySelector('.quote-button').click(); true")
                 for _ in range(40):
                     if await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"):
@@ -262,13 +275,13 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertTrue(await evaluate(page['webSocketDebuggerUrl'], "!!document.querySelector('.it-assistant-highlight')"))
                 await evaluate(panel_ws, "document.querySelector('#explain-selection').click(); true")
                 for _ in range(80):
-                    if len(provider.answers) >= 2:
+                    if len(provider.answers) >= 3:
                         break
                     await asyncio.sleep(.15)
-                self.assertEqual(len(provider.answers), 2)
-                self.assertEqual(provider.answers[1]['mode'], 'explain')
-                self.assertIn('old bridge', provider.answers[1]['page']['content'])
-                self.assertEqual(provider.answers[1]['page']['content'], provider.answers[1]['selection'])
+                self.assertEqual(len(provider.answers), 3)
+                self.assertEqual(provider.answers[2]['mode'], 'explain')
+                self.assertIn('old bridge', provider.answers[2]['page']['content'])
+                self.assertEqual(provider.answers[2]['page']['content'], provider.answers[2]['selection'])
                 self.assertFalse(await evaluate(panel_ws, "document.querySelector('#research').disabled"))
                 await evaluate(panel_ws, "document.querySelector('#research').click(); true")
                 for _ in range(80):

@@ -3,6 +3,7 @@ const BASE = 'http://127.0.0.1:8765';
 const IMAGE_CACHE_PREFIX = 'itImageTranslationCache:';
 const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 const IMAGE_CACHE_MAX_ENTRIES = 100;
+const IMAGE_ASSISTANT_CONTEXT_KEY = 'itAssistantImageContext';
 let loginOpening = null;
 
 function cacheDigest(value) {
@@ -407,6 +408,7 @@ async function ensureFloatingInTab(tabId) {
 
 chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.create({ id: 'translate-selected-image', title: '翻译这张图片', contexts: ['image'] });
+  chrome.contextMenus.create({ id: 'understand-selected-image', title: '理解这张图片', contexts: ['image'] });
   const activeTabs = await chrome.tabs.query({ active: true });
   await Promise.all(activeTabs.filter(tab => tab.id).map(tab => ensureFloatingInTab(tab.id)));
 });
@@ -432,43 +434,77 @@ async function translateSelectedImage(src, tabId, pageUrl) {
   }
 }
 
+async function downloadImageBase64(src, automatic) {
+  const url = new URL(src);
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('unsupported_image');
+  const response = await fetch(url.href, { credentials: 'omit', referrerPolicy: 'no-referrer',
+    redirect: automatic ? 'error' : 'follow', cache: 'no-store', signal: AbortSignal.timeout(30000) });
+  if (!response.ok || !/^image\/(png|jpeg|webp|bmp|gif)(;|$)/i.test(response.headers.get('content-type') || '')) {
+    throw new Error('image_fetch_failed');
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 8 * 1024 * 1024) { await reader.cancel(); throw new Error('image_too_large'); }
+    chunks.push(value);
+  }
+  let binary = '';
+  for (const chunk of chunks) {
+    for (let start = 0; start < chunk.length; start += 8192) binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+  }
+  return btoa(binary);
+}
+
 async function fetchImageTranslation(src, automatic, pageOrigin = null) {
-    const url = new URL(src);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('unsupported_image');
-    const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
-    const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
-    const modelTag = selected || 'auto';
-    if (pageOrigin) {
-      const cached = await readImageCache(pageOrigin, modelTag, url.href);
-      if (cached) return cached;
+  const url = new URL(src);
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('unsupported_image');
+  const { model, modelExplicit } = await chrome.storage.local.get(['model', 'modelExplicit']);
+  const selected = model === 'gpt-6.1-sol' && modelExplicit !== true ? null : (model || null);
+  const modelTag = selected || 'auto';
+  if (pageOrigin) {
+    const cached = await readImageCache(pageOrigin, modelTag, url.href);
+    if (cached) return cached;
+  }
+  const result = await request('/translate-image', {
+    body: { image: await downloadImageBase64(url.href, automatic), model: selected },
+  });
+  if (pageOrigin) await writeImageCache(pageOrigin, modelTag, url.href, result);
+  return result;
+}
+
+async function fetchImageOcr(src, automatic = false) {
+  return request('/ocr-image', { body: { image: await downloadImageBase64(src, automatic) } });
+}
+
+async function storeImageAssistantContext(context) {
+  const storage = chrome.storage.session || chrome.storage.local;
+  await storage.set({ [IMAGE_ASSISTANT_CONTEXT_KEY]: context });
+}
+
+async function understandSelectedImage(src, tabId, pageUrl) {
+  try {
+    const data = await fetchImageOcr(src, false);
+    await storeImageAssistantContext({
+      tabId, pageUrl, imageUrl: src, lines: data.lines || [], createdAt: Date.now(),
+    });
+    try { await chrome.sidePanel.open({ tabId }); } catch (_) { /* user can open the panel manually */ }
+  } catch (error) {
+    if (error.status === 401) {
+      try { await openLogin(); } catch (_) { /* show no credentials or token */ }
     }
-    const response = await fetch(url.href, { credentials: 'omit', referrerPolicy: 'no-referrer',
-      redirect: automatic ? 'error' : 'follow', cache: 'no-store', signal: AbortSignal.timeout(30000) });
-    if (!response.ok || !/^image\/(png|jpeg|webp|bmp|gif)(;|$)/i.test(response.headers.get('content-type') || '')) {
-      throw new Error('image_fetch_failed');
-    }
-    const reader = response.body.getReader();
-    const chunks = [];
-    let size = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 8 * 1024 * 1024) { await reader.cancel(); throw new Error('image_too_large'); }
-      chunks.push(value);
-    }
-    let binary = '';
-    for (const chunk of chunks) {
-      for (let start = 0; start < chunk.length; start += 8192) binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
-    }
-    const result = await request('/translate-image', { body: { image: btoa(binary), model: selected } });
-    if (pageOrigin) await writeImageCache(pageOrigin, modelTag, url.href, result);
-    return result;
+  }
 }
 
 function handleImageMenuClick(info, tab) {
   if (info.menuItemId === 'translate-selected-image' && info.srcUrl && tab?.id) {
     return translateSelectedImage(info.srcUrl, tab.id, tab.url);
+  }
+  if (info.menuItemId === 'understand-selected-image' && info.srcUrl && tab?.id) {
+    return understandSelectedImage(info.srcUrl, tab.id, tab.url);
   }
 }
 

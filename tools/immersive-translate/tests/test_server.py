@@ -187,6 +187,11 @@ class ServerTests(unittest.TestCase):
                     self.request('/translate-image', payload={'image': invalid})
                 self.assertEqual(error.exception.code, 400)
 
+        ocr_result = {'width': 2, 'height': 2, 'lines': [{'text': 'OCR', 'bounds': {}}]}
+        with patch('local_translate.server.ocr_image', return_value=ocr_result, create=True) as ocr:
+            self.assertEqual(self.request('/ocr-image', payload=payload)[1], ocr_result)
+            ocr.assert_called_once_with(b'synthetic image')
+
     def test_callback_requires_valid_state_and_does_not_echo_code(self):
         with self.assertRaises(HTTPError) as error:
             self.request('/auth/callback?state=wrong&code=secret-example', origin='')

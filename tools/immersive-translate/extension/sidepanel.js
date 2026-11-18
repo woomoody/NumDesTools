@@ -17,6 +17,10 @@ const saveSelectionNode = document.getElementById('save-selection');
 const copySummaryNode = document.getElementById('copy-summary');
 const findKeywordNode = document.getElementById('find-keyword');
 const findKeywordButton = document.getElementById('find-keyword-button');
+const imageUnderstandingNode = document.getElementById('image-understanding');
+const imageUnderstandingMetaNode = document.getElementById('image-understanding-meta');
+const understandImageNode = document.getElementById('understand-image');
+const imageUnderstandingResultNode = document.getElementById('image-understanding-result');
 const interactionNode = document.getElementById('interaction');
 const questionNode = document.getElementById('question');
 const askNode = document.getElementById('ask');
@@ -36,6 +40,8 @@ let conversation = [];
 let availableTabs = [];
 let currentUnderstanding = null;
 const MEMORY_KEY = 'itAssistantMemory';
+const IMAGE_ASSISTANT_CONTEXT_KEY = 'itAssistantImageContext';
+let pendingImageContext = null;
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -272,6 +278,84 @@ async function saveSelection() {
 async function toggleMemory() {
   memoryPanelNode.hidden = !memoryPanelNode.hidden;
   if (!memoryPanelNode.hidden) await refreshMemory();
+}
+
+function imageContextStorage() {
+  return chrome.storage.session || chrome.storage.local;
+}
+
+async function loadImageContext() {
+  const stored = await imageContextStorage().get(IMAGE_ASSISTANT_CONTEXT_KEY);
+  const context = stored[IMAGE_ASSISTANT_CONTEXT_KEY];
+  if (!context || !Array.isArray(context.lines) ||
+      Date.now() - Number(context.createdAt || 0) > 10 * 60 * 1000 ||
+      (currentTabId && context.tabId !== currentTabId && context.pageUrl !== currentPage?.url)) {
+    pendingImageContext = null;
+    imageUnderstandingNode.hidden = true;
+    return;
+  }
+  pendingImageContext = context;
+  imageUnderstandingMetaNode.textContent = `已本地识别 ${context.lines.length} 行文字；来源：${context.pageUrl || '当前页面'}`;
+  imageUnderstandingNode.hidden = false;
+  imageUnderstandingResultNode.hidden = true;
+  understandImageNode.disabled = false;
+}
+
+function renderImageUnderstanding(result) {
+  imageUnderstandingResultNode.replaceChildren();
+  imageUnderstandingResultNode.hidden = false;
+  const answer = document.createElement('p');
+  answer.textContent = result.answer || '';
+  imageUnderstandingResultNode.append(answer);
+  for (const claim of result.claims || []) {
+    const claimNode = document.createElement('div');
+    claimNode.className = 'claim';
+    const text = document.createElement('span');
+    text.className = 'claim-text';
+    text.textContent = claim.text;
+    const quote = document.createElement('blockquote');
+    quote.textContent = `OCR 原文：${claim.quote}`;
+    claimNode.append(text, quote);
+    imageUnderstandingResultNode.append(claimNode);
+  }
+}
+
+async function understandImage() {
+  if (!pendingImageContext) return;
+  const text = pendingImageContext.lines.map(line => line.text).filter(Boolean).join('\n').slice(0, 20000);
+  if (!text) {
+    statusNode.textContent = '图片没有识别到文字。';
+    return;
+  }
+  understandImageNode.disabled = true;
+  statusNode.textContent = '正在基于本机 OCR 文字理解图片…';
+  const page = {
+    title: `图片：${currentPage?.title || '当前页面'}`,
+    url: pendingImageContext.pageUrl || currentPage?.url || '',
+    content: text,
+    selection: text,
+  };
+  try {
+    const response = await send({
+      type: 'ANSWER_PAGE', tabId: pendingImageContext.tabId || currentTabId, page,
+      question: '请解释这张图片表达的内容；如果是图表或界面，请说明关键结构、趋势、数字和不确定之处。',
+      selection: text, history: [], mode: 'answer',
+    });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“理解这张图”。'
+        : `图片理解失败：${response.error}`;
+      understandImageNode.disabled = false;
+      return;
+    }
+    renderImageUnderstanding(response);
+    statusNode.textContent = '图片理解已完成；发送的是本机 OCR 文字，不是图片文件。';
+    await imageContextStorage().remove(IMAGE_ASSISTANT_CONTEXT_KEY);
+    pendingImageContext = null;
+  } catch (error) {
+    statusNode.textContent = `图片理解失败：${error.message || '未知错误'}`;
+    understandImageNode.disabled = false;
+  }
 }
 
 function render(result) {
@@ -778,6 +862,7 @@ async function compareSelectedTabs() {
 
 async function refresh() {
   setPage(await activeTab());
+  await loadImageContext();
 }
 
 understandNode.addEventListener('click', understand);
@@ -798,6 +883,7 @@ explainSelectionNode.addEventListener('click', () => askPage('explain'));
 simplifySelectionNode.addEventListener('click', () => askPage('simplify'));
 savePageNode.addEventListener('click', savePage);
 saveSelectionNode.addEventListener('click', saveSelection);
+understandImageNode.addEventListener('click', understandImage);
 copySummaryNode.addEventListener('click', () => copyText(currentUnderstanding?.summary || ''));
 findKeywordButton.addEventListener('click', findKeyword);
 findKeywordNode.addEventListener('keydown', event => {
@@ -807,5 +893,10 @@ refreshNode.addEventListener('click', refresh);
 chrome.tabs.onActivated.addListener(refresh);
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
   if (changeInfo.status === 'complete') refresh();
+});
+chrome.storage.onChanged.addListener((updates, area) => {
+  if ((area === 'session' || area === 'local') && updates[IMAGE_ASSISTANT_CONTEXT_KEY]) {
+    loadImageContext();
+  }
 });
 refresh();

@@ -11,7 +11,7 @@ MAX_LINES = 256
 MAX_OCR_CHARS = 50000
 
 
-def translate_image(image, provider, model=None, *, ocr=None):
+def _validated_ocr(image, *, ocr=None):
     if not isinstance(image, bytes) or not 0 < len(image) <= MAX_IMAGE_BYTES:
         raise ValueError('Invalid image size')
     result = (ocr or recognize_image)(image)
@@ -21,10 +21,21 @@ def translate_image(image, provider, model=None, *, ocr=None):
                 or len(line['text']) > 1500 for line in lines) or
             sum(len(line['text']) for line in lines) > MAX_OCR_CHARS):
         raise ValueError('Invalid OCR text size')
+    return result
+
+
+def ocr_image(image, *, ocr=None):
+    return _validated_ocr(image, ocr=ocr)
+
+
+def translate_image(image, provider, model=None, *, ocr=None):
+    result = _validated_ocr(image, ocr=ocr)
+    lines = result['lines']
     # Validate all text before transmitting any of it.
     translated = []
     batch = []
     chars = 0
+
     def flush():
         if not batch:
             return
@@ -33,6 +44,7 @@ def translate_image(image, provider, model=None, *, ocr=None):
                 any(not isinstance(value, str) for value in values)):
             raise ValueError('Invalid provider translation response')
         translated.extend(dict(line, translation=value) for line, value in zip(batch, values))
+
     for line in lines:
         size = len(line['text'])
         if len(batch) == 8 or chars + size > 5000:

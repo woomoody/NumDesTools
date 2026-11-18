@@ -3,7 +3,7 @@ import os
 import subprocess
 import unittest
 
-from local_translate.image_translate import translate_image
+from local_translate.image_translate import ocr_image, translate_image
 
 
 def synthetic_png():
@@ -56,6 +56,15 @@ class WindowsOcrIntegrationTests(unittest.TestCase):
 
 
 class ImageTranslateTests(unittest.TestCase):
+    def test_ocr_only_returns_local_text_without_provider(self):
+        image = b'example-image'
+        result = ocr_image(image, ocr=lambda data: {
+            'width': 20, 'height': 10,
+            'lines': [{'text': 'HELLO', 'bounds': {'x': 1, 'y': 2, 'width': 5, 'height': 3}}],
+        })
+        self.assertEqual(result['lines'][0]['text'], 'HELLO')
+        self.assertNotIn('translation', result['lines'][0])
+
     def test_batches_provider_limits_and_preserves_all_lines(self):
         class Provider:
             def __init__(self):
