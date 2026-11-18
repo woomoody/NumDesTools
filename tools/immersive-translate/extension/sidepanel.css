@@ -45,6 +45,12 @@ h3 { margin: 12px 0 6px; color: #345c73; font-size: 12px; }
 .timeline-item { padding: 7px 0; border-top: 1px solid #e2e9ee; font-size: 12px; }
 .timeline-item:first-child { border-top: 0; }
 .timeline-date { color: #345c73; font-weight: 700; }
+.tab-option { display: flex; gap: 7px; padding: 7px 0; border-top: 1px solid #e2e9ee; }
+.tab-option:first-child { border-top: 0; }
+.tab-option input { margin-top: 3px; }
+.tab-option label { min-width: 0; overflow-wrap: anywhere; }
+.tab-title { display: block; font-weight: 700; }
+.tab-url { display: block; color: #607487; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 textarea { width: 100%; min-height: 68px; resize: vertical; padding: 8px; border: 1px solid #b8c8d5; border-radius: 7px; background: #fff; color: #203248; font: inherit; }
 .interaction-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .interaction-actions button.secondary { margin-top: 0; }

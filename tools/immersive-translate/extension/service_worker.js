@@ -195,13 +195,34 @@ async function readSourceContexts(sources) {
       contexts.push({
         title: page.title || source.text || source.href,
         url: page.url || source.href,
-        content: page.content.slice(0, 8000),
+        content: page.content.slice(0, 6000),
       });
     }
     return contexts;
   } finally {
     await Promise.all(tabIds.map(tabId => chrome.tabs.remove(tabId).catch(() => {})));
   }
+}
+
+async function readSelectedTabContexts(tabIds) {
+  if (!Array.isArray(tabIds) || tabIds.length < 2 || tabIds.length > 5 ||
+      tabIds.some(tabId => !Number.isInteger(tabId))) {
+    throw new Error('invalid_tab_selection');
+  }
+  const tabs = await Promise.all(tabIds.map(tabId => chrome.tabs.get(tabId)));
+  if (tabs.some(tab => !/^https?:\/\//.test(tab.url || ''))) {
+    throw new Error('invalid_tab_selection');
+  }
+  const contexts = [];
+  for (const tab of tabs) {
+    const page = await readPageContext(tab.id);
+    contexts.push({
+      title: page.title || tab.title || tab.url,
+      url: page.url || tab.url,
+      content: page.content.slice(0, 6000),
+    });
+  }
+  return contexts;
 }
 
 async function dispatch(message, sender) {
@@ -295,6 +316,25 @@ async function dispatch(message, sender) {
         });
         return { ...result, sources: sources.map(source => ({ title: source.title, url: source.url })) };
       } catch (error) {
+        if (error.status === 401) {
+          await openLogin();
+          return { error: 'login_opened' };
+        }
+        throw error;
+      }
+    }
+    case 'COMPARE_TABS': {
+      if (!isSidePanel(sender)) return { error: 'forbidden' };
+      try {
+        const sources = await readSelectedTabContexts(message.tabIds);
+        const result = await request('/compare-sources', {
+          body: { sources, model: await selectedModel() },
+        });
+        return { ...result, sources: sources.map(source => ({ title: source.title, url: source.url })) };
+      } catch (error) {
+        if (error.message === 'invalid_tab_selection' || error.message === 'page_context_unavailable') {
+          return { error: error.message };
+        }
         if (error.status === 401) {
           await openLogin();
           return { error: 'login_opened' };

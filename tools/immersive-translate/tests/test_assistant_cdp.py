@@ -19,7 +19,13 @@ class Page(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path.startswith('/search'):
+        if self.path.startswith('/tab-one'):
+            body = ("<!doctype html><meta charset='utf-8'><title>Tab One</title>"
+                    "<main><h1>Tab One</h1><p>Tab one says the ferry leaves at dawn.</p></main>").encode()
+        elif self.path.startswith('/tab-two'):
+            body = ("<!doctype html><meta charset='utf-8'><title>Tab Two</title>"
+                    "<main><h1>Tab Two</h1><p>Tab two says the ferry leaves after sunrise.</p></main>").encode()
+        elif self.path.startswith('/search'):
             body = ("<!doctype html><meta charset='utf-8'><title>Search results</title>"
                     "<main><h1>Search results</h1>"
                     "<a href='https://example.com/'>Example source one</a>"
@@ -89,6 +95,12 @@ class Provider:
 
     def compare_sources(self, sources, model=None):
         self.comparison_sources.append(sources)
+        if any('tab-one' in source.get('url', '') or 'tab-two' in source.get('url', '') for source in sources):
+            return {'summary': '对比了明确选择的标签页。', 'agreements': ['两页都讨论渡船'],
+                    'differences': ['出发时间表述不同'], 'gaps': ['需要核对官方时刻表'],
+                    'timeline': [{'date': 'unknown', 'event': '两页均提供渡船信息', 'source_indices': [0, 1]}],
+                    'source_notes': [{'source_index': 0, 'note': '标签一提供一个时间表述。', 'caveat': ''},
+                                     {'source_index': 1, 'note': '标签二提供另一时间表述。', 'caveat': ''}]}
         return {'summary': '两个候选来源可以互相核对。', 'agreements': ['两页均提供可读正文'],
                 'differences': [], 'gaps': ['需要进一步核对发布日期'],
                 'timeline': [{'date': 'unknown', 'event': '两页均可读取', 'source_indices': [0, 1]}],
@@ -158,6 +170,20 @@ class AssistantChromeTests(unittest.TestCase):
                     await asyncio.sleep(.15)
                 self.assertIsNotNone(page)
                 self.assertEqual(provider.pages, [], 'The passive page must not be read before assistant action')
+                tab_one = await cdp(version['webSocketDebuggerUrl'], 'Target.createTarget',
+                                    {'url': f'http://127.0.0.1:{fixture_port}/tab-one', 'background': True})
+                tab_two = await cdp(version['webSocketDebuggerUrl'], 'Target.createTarget',
+                                    {'url': f'http://127.0.0.1:{fixture_port}/tab-two', 'background': True})
+                for target_id, heading in ((tab_one['targetId'], 'Tab One'), (tab_two['targetId'], 'Tab Two')):
+                    target = None
+                    for _ in range(50):
+                        targets = json.load(urlopen(f'http://127.0.0.1:{port}/json/list', timeout=5))
+                        target = next((item for item in targets if item.get('id') == target_id), None)
+                        if target and await evaluate(target['webSocketDebuggerUrl'], f"document.querySelector('h1')?.textContent === '{heading}'"):
+                            break
+                        await asyncio.sleep(.15)
+                    self.assertIsNotNone(target)
+                await cdp(version['webSocketDebuggerUrl'], 'Target.activateTarget', {'targetId': page['id']})
                 created = await cdp(version['webSocketDebuggerUrl'], 'Target.createTarget',
                                     {'url': f'chrome-extension://{EXTENSION_ID}/sidepanel.html'})
                 panel = None
@@ -263,6 +289,22 @@ class AssistantChromeTests(unittest.TestCase):
                 self.assertEqual(len(provider.comparison_sources[0]), 2)
                 self.assertEqual(await evaluate(panel_ws, "document.querySelector('#comparison-summary')?.textContent"),
                                  '两个候选来源可以互相核对。')
+                await evaluate(panel_ws, "document.querySelector('#compare-tabs').click(); true")
+                for _ in range(40):
+                    if await evaluate(panel_ws, "document.querySelectorAll('.tab-option').length >= 3"):
+                        break
+                    await asyncio.sleep(.15)
+                await evaluate(panel_ws, "document.querySelectorAll('.tab-check').forEach(node => { const text = node.parentElement.textContent; node.checked = text.includes('Tab One') || text.includes('Tab Two'); node.dispatchEvent(new Event('change')); }); true")
+                self.assertFalse(await evaluate(panel_ws, "document.querySelector('#compare-selected-tabs').disabled"))
+                await evaluate(panel_ws, "document.querySelector('#compare-selected-tabs').click(); true")
+                for _ in range(160):
+                    if await evaluate(panel_ws, "document.querySelector('#comparison-summary')?.textContent === '对比了明确选择的标签页。'"):
+                        break
+                    await asyncio.sleep(.15)
+                self.assertEqual(len(provider.comparison_sources), 2)
+                self.assertEqual({source['url'] for source in provider.comparison_sources[-1]},
+                                 {f'http://127.0.0.1:{fixture_port}/tab-one', f'http://127.0.0.1:{fixture_port}/tab-two'})
+                self.assertNotIn('example.com', str(await evaluate(panel_ws, "chrome.tabs.query({}).then(t => t.map(x => x.url))")))
             finally:
                 chrome.terminate()
                 try:

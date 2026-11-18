@@ -21,6 +21,13 @@
   <button id="understand" class="primary" type="button">了解此页</button>
   <button id="research" class="secondary" type="button" disabled>找更好的来源</button>
   <button id="review" class="secondary" type="button" disabled>分析当前搜索结果</button>
+  <button id="compare-tabs" class="secondary" type="button">比较已打开标签</button>
+  <section id="tab-picker" class="answer-block" hidden>
+    <h2>选择要读取的标签页</h2>
+    <p class="muted">只读取你勾选的 2～5 个 HTTP(S) 标签页，不读取其他页面。</p>
+    <div id="tab-list"></div>
+    <button id="compare-selected-tabs" class="primary small" type="button" disabled>读取并对比</button>
+  </section>
   <p id="status" role="status">点击后生成摘要、关键事实、术语和下一步。</p>
   <main id="result" hidden>
     <section class="answer-block">

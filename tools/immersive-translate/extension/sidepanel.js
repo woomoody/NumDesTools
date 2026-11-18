@@ -2,6 +2,10 @@ const understandNode = document.getElementById('understand');
 const researchNode = document.getElementById('research');
 const reviewNode = document.getElementById('review');
 const compareNode = document.getElementById('compare');
+const compareTabsNode = document.getElementById('compare-tabs');
+const tabPickerNode = document.getElementById('tab-picker');
+const tabListNode = document.getElementById('tab-list');
+const compareSelectedTabsNode = document.getElementById('compare-selected-tabs');
 const interactionNode = document.getElementById('interaction');
 const questionNode = document.getElementById('question');
 const askNode = document.getElementById('ask');
@@ -18,6 +22,7 @@ let currentReview = null;
 let currentPage = null;
 let currentTabId = null;
 let conversation = [];
+let availableTabs = [];
 
 const send = message => new Promise(resolve => {
   chrome.runtime.sendMessage(message, answer => {
@@ -65,6 +70,9 @@ function resetPageSession() {
   conversation = [];
   conversationNode.replaceChildren();
   interactionNode.hidden = true;
+  tabPickerNode.hidden = true;
+  tabListNode.replaceChildren();
+  compareSelectedTabsNode.disabled = true;
   setInteractionEnabled(false);
 }
 
@@ -84,6 +92,49 @@ function fillList(id, values) {
     node.append(item);
   }
   return Boolean(values?.length);
+}
+
+function updateSelectedTabsButton() {
+  const count = document.querySelectorAll('.tab-check:checked').length;
+  compareSelectedTabsNode.disabled = count < 2 || count > 5;
+}
+
+function renderTabPicker() {
+  tabListNode.replaceChildren();
+  for (const tab of availableTabs) {
+    const row = document.createElement('div');
+    row.className = 'tab-option';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'tab-check';
+    checkbox.dataset.tabId = String(tab.id);
+    checkbox.checked = tab.id === currentTabId;
+    checkbox.addEventListener('change', updateSelectedTabsButton);
+    const label = document.createElement('label');
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = tab.title || '未命名页面';
+    const url = document.createElement('span');
+    url.className = 'tab-url';
+    url.textContent = tab.url;
+    label.append(title, url);
+    row.append(checkbox, label);
+    tabListNode.append(row);
+  }
+  updateSelectedTabsButton();
+}
+
+async function openTabPicker() {
+  const current = await activeTab();
+  const tabs = current?.windowId
+    ? await chrome.tabs.query({ windowId: current.windowId })
+    : await chrome.tabs.query({ windowType: 'normal' });
+  availableTabs = tabs.filter(tab => /^https?:\/\//.test(tab.url || ''));
+  renderTabPicker();
+  tabPickerNode.hidden = false;
+  statusNode.textContent = availableTabs.length >= 2
+    ? '请选择要读取的标签页；未勾选的页面不会被读取。'
+    : '当前窗口至少需要两个普通 HTTP(S) 标签页。';
 }
 
 function render(result) {
@@ -131,6 +182,8 @@ function render(result) {
   document.getElementById('comparison-timeline').replaceChildren();
   document.getElementById('comparison-timeline-block').hidden = true;
   document.getElementById('compare').disabled = true;
+  tabPickerNode.hidden = true;
+  compareSelectedTabsNode.disabled = true;
   researchNode.disabled = false;
   resultNode.hidden = false;
 }
@@ -514,6 +567,41 @@ async function compareSources() {
   }
 }
 
+async function compareSelectedTabs() {
+  const tabIds = [...document.querySelectorAll('.tab-check:checked')].map(node => Number(node.dataset.tabId));
+  if (tabIds.length < 2 || tabIds.length > 5) return;
+  compareSelectedTabsNode.disabled = true;
+  compareTabsNode.disabled = true;
+  compareNode.disabled = true;
+  understandNode.disabled = true;
+  researchNode.disabled = true;
+  reviewNode.disabled = true;
+  refreshNode.disabled = true;
+  statusNode.textContent = '正在读取你勾选的标签页正文…';
+  try {
+    const response = await send({ type: 'COMPARE_TABS', tabIds });
+    if (response.error) {
+      statusNode.textContent = response.error === 'login_opened'
+        ? '已打开 ChatGPT 授权页，完成后再点击“读取并对比”。'
+        : `无法对比标签页：${response.error}`;
+      return;
+    }
+    renderComparison(response);
+    tabPickerNode.hidden = true;
+    statusNode.textContent = '已完成；只读取了你勾选的标签页。';
+  } catch (error) {
+    statusNode.textContent = `对比失败：${error.message || '未知错误'}`;
+  } finally {
+    compareTabsNode.disabled = false;
+    compareNode.disabled = false;
+    understandNode.disabled = false;
+    researchNode.disabled = false;
+    reviewNode.disabled = false;
+    refreshNode.disabled = false;
+    updateSelectedTabsButton();
+  }
+}
+
 async function refresh() {
   setPage(await activeTab());
 }
@@ -522,6 +610,8 @@ understandNode.addEventListener('click', understand);
 researchNode.addEventListener('click', research);
 reviewNode.addEventListener('click', review);
 compareNode.addEventListener('click', compareSources);
+compareTabsNode.addEventListener('click', openTabPicker);
+compareSelectedTabsNode.addEventListener('click', compareSelectedTabs);
 askNode.addEventListener('click', () => askPage('answer'));
 explainSelectionNode.addEventListener('click', () => askPage('explain'));
 simplifySelectionNode.addEventListener('click', () => askPage('simplify'));

@@ -275,12 +275,12 @@ class ChatGptProvider:
             raise
 
     def compare_sources(self, sources, model=None):
-        if (not isinstance(sources, list) or not 1 < len(sources) <= 3 or
+        if (not isinstance(sources, list) or not 1 < len(sources) <= 5 or
                 any(not isinstance(source, dict) or
                     not isinstance(source.get('title'), str) or len(source['title']) > 500 or
                     not isinstance(source.get('url'), str) or len(source['url']) > 2048 or
                     not isinstance(source.get('content'), str) or not source['content'].strip() or
-                    len(source['content']) > 8000 for source in sources) or
+                    len(source['content']) > 6000 for source in sources) or
                 sum(len(source['content']) for source in sources) > 24000):
             raise ValueError('Invalid source comparison context')
         choices = self.models()
