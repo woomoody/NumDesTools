@@ -9,13 +9,16 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasapi::*;
 
 /// 柱状频段数
 pub const BANDS: usize = 64;
 /// 每次 FFT 的窗口大小（44.1k 下约 46ms）
 const FFT_N: usize = 4096;
+const AUDCLNT_E_DEVICE_INVALIDATED: u32 = 0x8889_0004;
+const RETRY_BASE_MS: u64 = 250;
+const RETRY_MAX_ATTEMPT: u32 = 5;
 
 pub struct Visualizer {
     bands: Arc<Mutex<Vec<f32>>>,
@@ -56,17 +59,111 @@ impl Drop for Visualizer {
 }
 
 fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<(), String> {
+    run_capture_loop(
+        &stop,
+        || capture_once(&bands, &stop),
+        wait_before_retry,
+        |message, delay| {
+            if let Ok(mut current) = bands.lock() {
+                current.fill(0.0);
+            }
+            eprintln!(
+                "[viz] {message}; {}ms 后重新连接默认输出设备",
+                delay.as_millis()
+            );
+        },
+    )
+    .map_err(|error| match error {
+        CaptureError::Recoverable(message) | CaptureError::Fatal(message) => message,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureError {
+    Recoverable(String),
+    Fatal(String),
+}
+
+fn is_device_invalidated_hresult(code: u32) -> bool {
+    code == AUDCLNT_E_DEVICE_INVALIDATED
+}
+
+fn classify_wasapi_error(context: &str, error: WasapiError) -> CaptureError {
+    let recoverable = match &error {
+        WasapiError::DeviceNotFound(_) => true,
+        WasapiError::Windows(error) => is_device_invalidated_hresult(error.code().0 as u32),
+        _ => false,
+    };
+    let message = format!("{context}: {error}");
+    if recoverable {
+        CaptureError::Recoverable(message)
+    } else {
+        CaptureError::Fatal(message)
+    }
+}
+
+fn retry_delay(attempt: u32) -> Duration {
+    let multiplier = 1u64 << attempt.min(RETRY_MAX_ATTEMPT);
+    Duration::from_millis(RETRY_BASE_MS * multiplier)
+}
+
+fn wait_before_retry(delay: Duration, stop: &AtomicBool) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
+fn run_capture_loop<C, W, L>(
+    stop: &AtomicBool,
+    mut capture: C,
+    mut wait: W,
+    mut log_recoverable: L,
+) -> Result<(), CaptureError>
+where
+    C: FnMut() -> Result<(), CaptureError>,
+    W: FnMut(Duration, &AtomicBool) -> bool,
+    L: FnMut(&str, Duration),
+{
+    let mut attempt = 0;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match capture() {
+            Ok(()) => return Ok(()),
+            Err(CaptureError::Fatal(message)) => return Err(CaptureError::Fatal(message)),
+            Err(CaptureError::Recoverable(message)) => {
+                let delay = retry_delay(attempt);
+                log_recoverable(&message, delay);
+                attempt = attempt.saturating_add(1);
+                if !wait(delay, stop) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn capture_once(bands: &Arc<Mutex<Vec<f32>>>, stop: &AtomicBool) -> Result<(), CaptureError> {
     let _ = initialize_mta();
-    let en = DeviceEnumerator::new().map_err(|e| format!("枚举设备失败: {e}"))?;
+    let en = DeviceEnumerator::new().map_err(|e| classify_wasapi_error("枚举设备失败", e))?;
     let dev = en
         .get_default_device(&Direction::Render)
-        .map_err(|e| format!("没有默认输出设备: {e}"))?;
+        .map_err(|e| classify_wasapi_error("没有默认输出设备", e))?;
     let mut client = dev
         .get_iaudioclient()
-        .map_err(|e| format!("拿不到音频客户端: {e}"))?;
+        .map_err(|e| classify_wasapi_error("拿不到音频客户端", e))?;
     let fmt = client
         .get_mixformat()
-        .map_err(|e| format!("拿不到混音格式: {e}"))?;
+        .map_err(|e| classify_wasapi_error("拿不到混音格式", e))?;
     let rate = fmt.get_samplespersec() as f32;
     let channels = fmt.get_nchannels() as usize;
     let bytes_per_sample = (fmt.get_bitspersample() as usize / 8).max(1);
@@ -74,7 +171,7 @@ fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<()
 
     let (_, min_hns) = client
         .get_device_period()
-        .map_err(|e| format!("拿不到设备周期: {e}"))?;
+        .map_err(|e| classify_wasapi_error("拿不到设备周期", e))?;
     // 在"渲染设备"上开 Capture 流 = 环回（采到正在播放的声音）
     client
         .initialize_client(
@@ -85,15 +182,17 @@ fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<()
                 buffer_duration_hns: min_hns,
             },
         )
-        .map_err(|e| format!("初始化环回失败: {e}"))?;
-    let ev = client.set_get_eventhandle().map_err(|e| e.to_string())?;
+        .map_err(|e| classify_wasapi_error("初始化环回失败", e))?;
+    let ev = client
+        .set_get_eventhandle()
+        .map_err(|e| classify_wasapi_error("创建音频事件失败", e))?;
     let cap = client
         .get_audiocaptureclient()
-        .map_err(|e| format!("拿不到采集客户端: {e}"))?;
+        .map_err(|e| classify_wasapi_error("拿不到采集客户端", e))?;
     let mut deque: VecDeque<u8> = VecDeque::with_capacity(1 << 16);
     client
         .start_stream()
-        .map_err(|e| format!("开始采集失败: {e}"))?;
+        .map_err(|e| classify_wasapi_error("开始采集失败", e))?;
 
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(FFT_N);
@@ -102,7 +201,7 @@ fn capture_loop(bands: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) -> Result<()
 
     while !stop.load(Ordering::Relaxed) {
         cap.read_from_device_to_deque(&mut deque)
-            .map_err(|e| format!("读音频失败: {e}"))?;
+            .map_err(|e| classify_wasapi_error("读音频失败", e))?;
         // 字节 → f32，多声道取平均变单声道
         while deque.len() >= bytes_per_sample * channels {
             let mut sum = 0.0f32;
@@ -226,5 +325,58 @@ mod tests {
             loud.iter().sum::<f32>() > quiet.iter().sum::<f32>(),
             "响的频谱总能量必须更大"
         );
+    }
+
+    #[test]
+    fn detects_wasapi_device_invalidation_hresult() {
+        assert!(is_device_invalidated_hresult(0x8889_0004));
+        assert!(!is_device_invalidated_hresult(0x8889_0005));
+    }
+
+    #[test]
+    fn capture_retries_after_endpoint_invalidation() {
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+
+        let result = run_capture_loop(
+            &stop,
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(CaptureError::Recoverable("endpoint invalidated".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay, _| {
+                delays.push(delay);
+                true
+            },
+            |_, _| {},
+        );
+
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+        assert_eq!(delays, [Duration::from_millis(250)]);
+    }
+
+    #[test]
+    fn capture_does_not_retry_fatal_errors() {
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+
+        let result = run_capture_loop(
+            &stop,
+            || {
+                attempts += 1;
+                Err(CaptureError::Fatal("unsupported format".into()))
+            },
+            |_, _| true,
+            |_, _| {},
+        );
+
+        assert!(matches!(result, Err(CaptureError::Fatal(_))));
+        assert_eq!(attempts, 1);
     }
 }
