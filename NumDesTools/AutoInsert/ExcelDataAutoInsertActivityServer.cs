@@ -867,8 +867,12 @@ public static class ExcelDataAutoInsertActivityServer
             MessageBox.Show("活动枚举表无数据行");
             return;
         }
+        object[,] baseHeaderArray = baseList.HeaderRowRange.Value2;
         object[,] baseArray = baseList.DataBodyRange.Value2;
-        var baseDic = PubMetToExcel.TwoDArrayToDictionaryFirstKey1(baseArray);
+        var baseDic = ActivityDataUpdateHelper.BuildActivityEnumDefaults(
+            baseHeaderArray,
+            baseArray
+        );
 
         var activityGroup = basePath + @"\ActivityClientHierarchyGroupData.xlsx";
         var activityGroupSheetName = "Sheet1";
@@ -878,6 +882,7 @@ public static class ExcelDataAutoInsertActivityServer
             startCell: "B2",
             useHeaderRow: true
         );
+        var activityGroupRows = activityGroupData.Skip(3).ToList();
         var activityGroupSub = basePath + @"\ActivityClientHierarchyData.xlsx";
         var activityGroupSubSheetName = "Sheet1";
         var activityGroupSubData = MiniExcel.Query(
@@ -914,6 +919,7 @@ public static class ExcelDataAutoInsertActivityServer
                 activityIdList.Add(id);
             }
         }
+        var activityDataIds = new HashSet<string>(activityDataMap.Keys, StringComparer.Ordinal);
 
         // 预先处理activityGroupSubData，建立id到activityID的映射
         var subDataMap = new Dictionary<string, string>();
@@ -931,10 +937,21 @@ public static class ExcelDataAutoInsertActivityServer
             }
         }
 
-        var activityInfo = new Dictionary<string, List<string>>();
         var activityGroupIdList = new List<string>();
+        foreach (var row in activityGroupRows)
+        {
+            if (row is IDictionary<string, object> groupRowDict)
+            {
+                var activityGroupId = groupRowDict["id"]?.ToString();
+                if (!string.IsNullOrEmpty(activityGroupId))
+                    activityGroupIdList.Add(activityGroupId);
+            }
+        }
+        var activityGroupIds = new HashSet<string>(activityGroupIdList, StringComparer.Ordinal);
+        var activityInfo = new Dictionary<string, List<string>>();
+        var activityInfoIds = new HashSet<string>(StringComparer.Ordinal);
         // 处理activityGroupData
-        foreach (var row in activityGroupData.Skip(3)) // 跳过前3行标题
+        foreach (var row in activityGroupRows)
         {
             if (row is IDictionary<string, object> rowDict)
             {
@@ -947,8 +964,6 @@ public static class ExcelDataAutoInsertActivityServer
                     && !string.IsNullOrEmpty(hierarchyActivityIDs)
                 )
                 {
-                    activityGroupIdList.Add(activityGroupId);
-
                     // 处理hierarchyActivityIDs格式：[id1,id2,id3]
                     var hierarchyActivityIDsNums = hierarchyActivityIDs
                         .Trim('[', ']')
@@ -963,30 +978,25 @@ public static class ExcelDataAutoInsertActivityServer
                     foreach (var hierarchyActivityIDsNum in hierarchyActivityIDsNums)
                     {
                         // 通过活动id查找具体信息
+                        var activityId = ActivityDataUpdateHelper.ResolveConfiguredActivityId(
+                            hierarchyActivityIDsNum,
+                            subDataMap,
+                            activityDataIds
+                        );
+                        if (activityId is null)
+                            continue;
 
-                        string activityId = String.Empty;
-                        if (subDataMap.ContainsKey(hierarchyActivityIDsNum))
-                        {
-                            activityId = subDataMap[hierarchyActivityIDsNum];
-                        }
-
-                        string activityComment = String.Empty;
-                        string activityType = String.Empty;
-
-                        if (activityDataMap.ContainsKey(activityId))
-                        {
-                            activityComment = activityDataMap[activityId][0];
-                            activityType = activityDataMap[activityId][1];
-                        }
+                        var activityComment = activityDataMap[activityId][0];
+                        var activityType = activityDataMap[activityId][1];
 
                         List<string> activityBaseInfo;
                         if (baseDic.ContainsKey(activityType))
                         {
-                            activityBaseInfo = baseDic[activityType].Skip(1).ToList();
+                            activityBaseInfo = baseDic[activityType];
                         }
                         else
                         {
-                            activityBaseInfo = baseDic["通用"].Skip(1).ToList();
+                            activityBaseInfo = baseDic["通用"];
                         }
                         var activityAllInfo = new List<string>();
                         activityAllInfo.Add(activityId);
@@ -996,20 +1006,37 @@ public static class ExcelDataAutoInsertActivityServer
                         activityAllInfo.Add(activityGroupId); // 标记归属的活动组
                         if (activityAllInfo.Any())
                         {
-                            activityInfo[activityId] = activityAllInfo;
+                            activityInfo[activityId] =
+                                ActivityDataUpdateHelper.InsertActivityGroupFlag(
+                                    activityAllInfo,
+                                    activityId,
+                                    activityGroupIds
+                                );
+                            activityInfoIds.Add(activityId);
                         }
                     }
-                    if (activityInfo.ContainsKey(hierarchyActivityIDsNums[0]))
+                    var firstActivityId = ActivityDataUpdateHelper.FindFirstMappedActivityId(
+                        hierarchyActivityIDsNums,
+                        subDataMap,
+                        activityInfoIds
+                    );
+                    if (firstActivityId is not null)
                     {
                         var activityGroupAllInfo = new List<string>(
-                            activityInfo[hierarchyActivityIDsNums[0]]
+                            activityInfo[firstActivityId]
                         );
-                        activityGroupAllInfo[3] = "1"; // 设置为活动组
+                        activityGroupAllInfo[ActivityDataUpdateHelper.ActivityGroupFlagIndex] =
+                            ActivityDataUpdateHelper.GetActivityGroupFlag(
+                                activityGroupId,
+                                activityGroupIds
+                            );
                         activityGroupAllInfo[0] = activityGroupId;
                         activityGroupAllInfo[1] = activityGroupComment;
+                        activityGroupAllInfo[^1] = activityGroupId;
                         if (activityGroupAllInfo.Any())
                         {
                             activityInfo[activityGroupId] = activityGroupAllInfo;
+                            activityInfoIds.Add(activityGroupId);
                         }
                     }
                 }
@@ -1039,11 +1066,11 @@ public static class ExcelDataAutoInsertActivityServer
                 List<string> activityBaseInfo;
                 if (baseDic.ContainsKey(activityType))
                 {
-                    activityBaseInfo = baseDic[activityType].Skip(1).ToList();
+                    activityBaseInfo = baseDic[activityType];
                 }
                 else
                 {
-                    activityBaseInfo = baseDic["通用"].Skip(1).ToList();
+                    activityBaseInfo = baseDic["通用"];
                 }
                 var activityAllInfo = new List<string>();
                 activityAllInfo.Add(activityId);
@@ -1053,12 +1080,17 @@ public static class ExcelDataAutoInsertActivityServer
                 activityAllInfo.Add("无活动组"); // 标记归属的活动组
                 if (activityAllInfo.Any())
                 {
-                    activityInfo[activityId] = activityAllInfo;
+                    activityInfo[activityId] = ActivityDataUpdateHelper.InsertActivityGroupFlag(
+                        activityAllInfo,
+                        activityId,
+                        activityGroupIds
+                    );
+                    activityInfoIds.Add(activityId);
                 }
             }
         }
         // 写入数据
-        var activityArray = PubMetToExcel.DictionaryTo2DArray(activityInfo);
+        var activityArray = PubMetToExcel.DictionaryTo2DArray(activityInfo, maxCols: 9);
 
         var activityList = PubMetToExcel.GetExcelListObjects("活动模板", "活动模板");
         if (activityList == null)
