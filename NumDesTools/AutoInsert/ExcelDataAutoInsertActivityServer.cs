@@ -768,10 +768,8 @@ public static class ExcelDataAutoInsertActivityServer
                 }
             }
             //var targetLifeType = fixDataMatch[lifeType];
-            string targetLifeValue;
             //if (targetLifeType == null)
             //{
-            targetLifeValue = "[]";
             //}
             //else
             //{

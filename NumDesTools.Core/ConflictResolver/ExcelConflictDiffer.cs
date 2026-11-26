@@ -68,7 +68,7 @@ public static class ExcelConflictDiffer
 
         // 三方 sheet 名单（并集）：用于检测 sheet 级增删。
         // 只读 workbook.xml，不整本打开（Item.xlsx 整本打开约 6s，这里要读三份）
-        var oursAllSheets = ReadSheetNames(safeOurs);
+        var oursAllSheets = ReadSheetNames(safeOurs).Where(IsConflictSheet).ToList();
         var sheetNames = oursAllSheets.ToList();
         if (!fileName.Contains('$'))
         {
@@ -77,8 +77,8 @@ public static class ExcelConflictDiffer
         }
 
         // 对方/base 有而我方没有的 sheet（新增/删除检测需要）
-        var theirsAllSheets = ReadSheetNames(safeTheirs);
-        var baseAllSheets = safeBase != null ? ReadSheetNames(safeBase) : [];
+        var theirsAllSheets = ReadSheetNames(safeTheirs).Where(IsConflictSheet).ToList();
+        var baseAllSheets = safeBase != null ? ReadSheetNames(safeBase).Where(IsConflictSheet).ToList() : [];
 
         // Sheet 结构只对实际配置表比较；非 $ 表维持原来的 Sheet1 约定。
         // 没有共同祖先时不能判断 sheet 是新增还是删除：保持原有逐行比较语义。
@@ -385,7 +385,7 @@ public static class ExcelConflictDiffer
 
             bundle.Sheets[sheetName] = new SheetData
             {
-                PhysicalKeyIndex = colEntries.FindIndex(c => c.letter == "B"),
+                PhysicalKeyIndex = ConflictKeyColumn.FindIndex(colEntries),
                 Columns = columns,
                 Rows = rows,
                 TypeRow = typeRow,
@@ -505,8 +505,10 @@ public static class ExcelConflictDiffer
     public static IReadOnlyList<string> GetStructuralConflicts(string path)
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
-        return FindDuplicateKeys(ReadAllSheets(path, ReadSheetNames(path), readMeta: false), Path.GetFileName(path)).ToArray();
+        return FindDuplicateKeys(ReadAllSheets(path, ReadSheetNames(path).Where(IsConflictSheet).ToList(), readMeta: false), Path.GetFileName(path)).ToArray();
     }
+
+    internal static bool IsConflictSheet(string name) => !name.StartsWith('#');
 
     private static IEnumerable<string> FindDuplicateKeys(SheetBundle bundle, string side)
     {
@@ -521,7 +523,7 @@ public static class ExcelConflictDiffer
     private static Dictionary<string, string>? ReadSemanticAtoms(string path)
     {
         using var package = new ExcelPackage(new FileInfo(path));
-        var sheetNames = package.Workbook.Worksheets.Select(sheet => sheet.Name).ToList();
+        var sheetNames = package.Workbook.Worksheets.Select(sheet => sheet.Name).Where(IsConflictSheet).ToList();
         var bundle = ReadAllSheets(path, sheetNames, readMeta: true);
         if (FindDuplicateKeys(bundle, Path.GetFileName(path)).Any())
             return null;
@@ -551,7 +553,7 @@ public static class ExcelConflictDiffer
                 );
             }
 
-            var keyIndex = sheet.Columns?.Count > 1 ? 1 : -1;
+            var keyIndex = sheet.PhysicalKeyIndex;
             for (var rowIndex = 0; rowIndex < (sheet.Rows?.Count ?? 0); rowIndex++)
             {
                 var row = sheet.Rows![rowIndex];
@@ -606,7 +608,15 @@ public static class ExcelConflictDiffer
             };
 
         var allCols = MergeColumnOrder(oursColumns, theirsColumns);
-        var keyCol = allCols.Count > 1 ? allCols[1] : allCols[0];
+        var oursKeyCol =
+            ours.PhysicalKeyIndex >= 0 && ours.PhysicalKeyIndex < oursColumns.Count
+                ? oursColumns[ours.PhysicalKeyIndex]
+                : null;
+        var theirsKeyCol =
+            theirs.PhysicalKeyIndex >= 0 && theirs.PhysicalKeyIndex < theirsColumns.Count
+                ? theirsColumns[theirs.PhysicalKeyIndex]
+                : null;
+        var keyCol = oursKeyCol ?? theirsKeyCol ?? (allCols.Count > 1 ? allCols[1] : allCols[0]);
 
         int oursKeyIdx = oursColumns.IndexOf(keyCol);
         int theirsKeyIdx = theirsColumns.IndexOf(keyCol);

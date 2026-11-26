@@ -180,7 +180,7 @@ public static class ConflictApplier
         // Normalization can collapse incoming keys (for example " 1 " becomes 1).
         // Check the whole result before publishing, not just rows changed in ours.
         foreach (var sheet in pkg.Workbook.Worksheets)
-            if (sheet.Dimension != null)
+            if (sheet.Dimension != null && ExcelConflictDiffer.IsConflictSheet(sheet.Name))
                 BuildKeyRowMap(sheet, FindKeyColIndex(sheet));
 
         var write = XlsxEditor.AtomicFileWriter.Write(
@@ -417,14 +417,11 @@ public static class ConflictApplier
         return newCol;
     }
 
-    // ── 辅助：找 key 列（第2列，index=1）────────────────────────────────────
+    // ── 辅助：找 key 列（标准 B 列，或 B 列为注释时用 id 列）─────────────────
 
     private static int FindKeyColIndex(ExcelWorksheet sheet)
     {
-        // 与 Differ 对齐：key 列为表头行第2列
-        if (sheet.Dimension.End.Column >= 2)
-            return 2;
-        return 1;
+        return ConflictKeyColumn.FindWorksheetColumnIndex(sheet);
     }
 
     private static Dictionary<string, int> BuildKeyRowMap(ExcelWorksheet sheet, int keyCol)

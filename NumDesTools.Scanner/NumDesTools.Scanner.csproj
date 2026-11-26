@@ -60,7 +60,7 @@
   <!-- Ordinary Build/Publish never writes packFromBin. Opt in with -p:EnablePackaging=true. -->
   <PropertyGroup>
     <EnablePackaging Condition="'$(EnablePackaging)' == ''">false</EnablePackaging>
-    <ConflictMenuMsiVersion>1.0.1</ConflictMenuMsiVersion>
+    <ConflictMenuMsiVersion>1.0.2</ConflictMenuMsiVersion>
   </PropertyGroup>
 
   <!-- dotnet build -c Release -p:EnablePackaging=true：发布自包含 Scanner，再打 MSI。 -->

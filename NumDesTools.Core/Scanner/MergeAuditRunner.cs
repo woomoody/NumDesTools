@@ -219,8 +219,8 @@ public static class MergeAuditRunner
                     // 形态① 回退吞没: theirs 回原值(base)，ours 改了且被采纳
                     if (mVal == oVal && oVal != bVal && tVal == bVal)
                     {
-                        pendingProbes.Add((sheet, rowKey, colIdx: c, colName, baseValue: bVal,
-                            oursDisplay: Trunc(oVal, 20), theirsDisplay: Trunc(tVal, 20)));
+                        pendingProbes.Add((sheet, rowKey, c, colName, bVal,
+                            Trunc(oVal, 20), Trunc(tVal, 20)));
                     }
                     // 形态② 同值异分支: 两侧都改了且值相同
                     else if (oVal != bVal && tVal != bVal && oVal == tVal && mVal == oVal)

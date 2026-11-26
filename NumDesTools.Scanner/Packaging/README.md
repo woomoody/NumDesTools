@@ -4,7 +4,7 @@ This packaging project creates a per-machine MSI for the NumDesTools Scanner con
 
 ## Output and automation
 
-The MSI is written to `NumDesTools\packFromBin\NumDesTools-ConflictManager-ContextMenu-1.0.1.msi`.
+The MSI is written to `NumDesTools\packFromBin\NumDesTools-ConflictManager-ContextMenu-1.0.2.msi`.
 
 - `dotnet build NumDesTools.Scanner.csproj -c Release` publishes a self-contained win-x64 Scanner into the project's ignored `obj` staging directory, then builds the MSI.
 - `dotnet publish ... -p:PublishSingleFile=true` builds the MSI from that publish output. The existing `packFromBin\PublishScanner.bat` therefore also produces the MSI.
