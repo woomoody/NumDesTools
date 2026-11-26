@@ -70,7 +70,8 @@ def test_panel_blacklist_moves_to_backup_and_switches_current_to_next(
     assert (excluded_dir / "a.png").read_bytes() == b"a.png"
     assert applied == ["b.png"]
     assert engine.image_ids == ["b.png", "c.png"]
-    assert "a.png" not in state["images"]
+    assert state["images"]["a.png"]["score"] == 0
+    assert state["images"]["a.png"]["excluded"] is True
     assert state["images"]["b.png"]["shown_count"] == 1
     assert commits == ["panel: blacklisted a.png"]
 
@@ -216,7 +217,48 @@ def test_move_if_excluded_relocates_score_zero_file(monkeypatch, tmp_path):
     assert not (tmp_path / "a.png").exists()
     assert (excluded_dir / "a.png").exists()
     assert "a.png" not in eng.image_ids
-    assert "a.png" not in eng.to_state()["images"]
+    assert eng.to_state()["images"]["a.png"]["score"] == 0
+    assert eng.to_state()["images"]["a.png"]["excluded"] is True
+
+
+def test_engine_migrates_archived_images_to_persistent_blacklist(monkeypatch, tmp_path):
+    from wtbg import cli
+
+    library = tmp_path / "lib"
+    excluded_dir = library / "excluded"
+    excluded_dir.mkdir(parents=True)
+    (library / "live.png").write_bytes(b"live")
+    (excluded_dir / "old.png").write_bytes(b"archived")
+    state_path = library / "state.json"
+    initial_state = {
+        "images": {"live.png": {"score": 2}},
+        "queue": ["old.png", "live.png"],
+        "pending_new": [["old.png", ["night"]]],
+    }
+    cli.StateStore(state_path).save(initial_state)
+    monkeypatch.setattr(cli, "LIBRARY_DIR", library)
+    monkeypatch.setattr(cli, "EXCLUDED_DIR", excluded_dir)
+    monkeypatch.setattr(cli, "STATE_PATH", state_path)
+
+    engine = cli._engine()
+    migrated = cli.StateStore(state_path).load()
+    old = migrated["images"]["old.png"]
+    assert engine.image_ids == ["live.png"]
+    assert old["score"] == 0
+    assert old["excluded"] is True
+    assert old["pending"] is False
+    assert old["is_new"] is False
+    assert "old.png" not in migrated["queue"]
+    assert all(item[0] != "old.png" for item in migrated["pending_new"])
+
+    # A later acquisition with the same image id is archived again, not rotated.
+    (library / "old.png").write_bytes(b"re-imported")
+    engine = cli._engine()
+    migrated = cli.StateStore(state_path).load()
+    assert "old.png" not in engine.image_ids
+    assert not (library / "old.png").exists()
+    assert (excluded_dir / "old.png").read_bytes() == b"archived"
+    assert migrated["images"]["old.png"]["excluded"] is True
 
 
 def test_move_if_excluded_is_idempotent_when_backup_already_exists(
@@ -240,7 +282,7 @@ def test_move_if_excluded_is_idempotent_when_backup_already_exists(
     assert "a.png" not in eng.image_ids
 
 
-def test_move_if_excluded_removes_stale_missing_file_from_state(monkeypatch, tmp_path):
+def test_move_if_excluded_keeps_tombstone_when_source_is_missing(monkeypatch, tmp_path):
     excluded_dir = tmp_path / "excluded"
     monkeypatch.setattr("wtbg.cli.LIBRARY_DIR", tmp_path)
     monkeypatch.setattr("wtbg.cli.EXCLUDED_DIR", excluded_dir)
@@ -252,7 +294,8 @@ def test_move_if_excluded_removes_stale_missing_file_from_state(monkeypatch, tmp
     _move_if_excluded(eng, "missing.png")
 
     assert "missing.png" not in eng.image_ids
-    assert "missing.png" not in eng.to_state()["images"]
+    assert eng.to_state()["images"]["missing.png"]["score"] == 0
+    assert eng.to_state()["images"]["missing.png"]["excluded"] is True
 
 
 def test_move_if_excluded_leaves_non_excluded_file_alone(monkeypatch, tmp_path):

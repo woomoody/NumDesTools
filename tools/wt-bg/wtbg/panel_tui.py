@@ -64,8 +64,9 @@ def pick_image(
     ``images`` dict (score/tags per id), display only. ``lib_dir`` enables the
     sixel preview (skipped if chafa isn't installed). Shift+D deletes the
     highlighted image after confirmation; b blacklists it through
-    ``on_blacklist`` (which removes it from ``image_ids``/``meta`` in place and
-    returns a replacement current id when the displayed image was blacklisted).
+    ``on_blacklist`` (which removes it from the active ``image_ids`` list while
+    retaining its score-zero tombstone in state, and returns a replacement
+    current id when the displayed image was blacklisted).
     Returns the picked id and confirmed movement path, or None if cancelled/
     empty (including deleting the last remaining image)."""
     if not image_ids:

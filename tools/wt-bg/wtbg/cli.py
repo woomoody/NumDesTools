@@ -175,7 +175,7 @@ def _engine() -> RotationEngine:
     state = StateStore(STATE_PATH).load()
     image_ids = scan_library(str(LIBRARY_DIR))
     eng = RotationEngine(state, image_ids)
-    dirty = False
+    dirty = _reconcile_excluded_history(eng)
     active_ids = set(image_ids)
     for image_id in list(state.get("images", {})):
         entry = state["images"][image_id]
@@ -198,6 +198,49 @@ def _engine() -> RotationEngine:
     if dirty:
         _save(eng)
     return eng
+
+
+def _reconcile_excluded_history(eng: RotationEngine) -> bool:
+    """Restore archived blacklist files as persistent score-zero tombstones."""
+    state = eng.to_state()
+    images = state.setdefault("images", {})
+    archived_ids = set(scan_library(str(EXCLUDED_DIR)))
+    dirty = False
+
+    for image_id in archived_ids:
+        entry = images.setdefault(image_id, {})
+        for key, value in RotationEngine._DEFAULTS.items():
+            if key not in entry:
+                entry[key] = list(value) if isinstance(value, list) else value
+                dirty = True
+        for key, value in (
+            ("score", 0),
+            ("excluded", True),
+            ("is_new", False),
+            ("pending", False),
+        ):
+            if entry.get(key) != value:
+                entry[key] = value
+                dirty = True
+
+    queue = state.get("queue", [])
+    active_queue = [image_id for image_id in queue if image_id not in archived_ids]
+    if active_queue != queue:
+        state["queue"] = active_queue
+        dirty = True
+
+    pending = state.get("pending_new", [])
+    active_pending = [
+        item
+        for item in pending
+        if (item[0] if isinstance(item, (list, tuple)) and item else item)
+        not in archived_ids
+    ]
+    if active_pending != pending:
+        state["pending_new"] = active_pending
+        dirty = True
+
+    return dirty
 
 
 def _library_hashes(exclude: set[str] | None = None) -> list[str]:
@@ -254,8 +297,8 @@ def _apply(image_id: str) -> None:
 
 
 def _move_if_excluded(eng: RotationEngine, image_id: str) -> None:
-    """Move a score-zero image out of the active library and remove it from
-    the rotation state immediately.
+    """Move a score-zero image out of the active library, preserving its
+    score-zero state tombstone so the same id cannot re-enter rotation.
 
     The state can outlive the file (manual cleanup) and an earlier failed move
     can leave the same basename in ``excluded``.  Neither case should crash a
@@ -276,9 +319,9 @@ def _move_if_excluded(eng: RotationEngine, image_id: str) -> None:
         else:
             src.rename(dst)
 
-    # Whether the source was missing or already backed up, remove the stale
-    # entry from image_ids/images/queue immediately.
-    eng.remove_image(image_id)
+    # Whether the source was missing or already backed up, remove it from the
+    # active rotation list while retaining the excluded historical state.
+    eng.exclude_from_rotation(image_id)
 
 
 def _record_panel_skips(eng: RotationEngine, path: list[str]) -> None:

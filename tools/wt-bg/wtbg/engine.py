@@ -137,6 +137,24 @@ class RotationEngine:
         if image_id in self.image_ids:
             self.image_ids.remove(image_id)
 
+    def exclude_from_rotation(self, image_id: str) -> None:
+        """Remove an excluded image from active rotation but keep its tombstone.
+
+        Keeping the score-zero state entry prevents a later re-import of the
+        same image id from silently receiving a fresh default score.
+        """
+        entry = self._state.setdefault("images", {}).get(image_id)
+        if entry is not None:
+            entry["score"] = 0
+            entry["excluded"] = True
+            entry["is_new"] = False
+            entry["pending"] = False
+        self._state["queue"] = [
+            i for i in self._state.get("queue", []) if i != image_id
+        ]
+        if image_id in self.image_ids:
+            self.image_ids.remove(image_id)
+
     def record_like(self, image_id: str) -> None:
         """Heart = +1 score (cap 4). No effect once excluded (score 0)."""
         s = self._state["images"][image_id]
