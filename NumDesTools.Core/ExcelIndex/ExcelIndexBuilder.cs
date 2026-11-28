@@ -37,7 +37,7 @@ internal class ExcelIndexBuilder
 
     public ExcelIndexBuilder(string excelsRoot, OpenXmlConfiguration? miniExcelConfig = null)
     {
-        _excelsRoot = excelsRoot;
+        _excelsRoot = Path.GetFullPath(excelsRoot);
         _miniExcelConfig =
             miniExcelConfig ?? new OpenXmlConfiguration { EnableSharedStringCache = false };
     }
@@ -53,6 +53,8 @@ internal class ExcelIndexBuilder
     )
     {
         ct.ThrowIfCancellationRequested();
+        if (existing != null && !existing.MatchesRoot(_excelsRoot))
+            existing = null;
         var files =
             FileListOverride != null
                 ? FileListOverride()
@@ -67,6 +69,8 @@ internal class ExcelIndexBuilder
     )
     {
         ct.ThrowIfCancellationRequested();
+        if (!existing.MatchesRoot(_excelsRoot))
+            throw new ArgumentException("Index belongs to another project.", nameof(existing));
         var files = existing
             .FileMd5.Keys.Concat(existing.FailedFiles.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -133,6 +137,9 @@ internal class ExcelIndexBuilder
                     var before = beforeScan.TryGetValue(file, out var discovered)
                         ? discovered
                         : FileVersion(file);
+                    // Sheet metadata is independent of cell eligibility and must retain
+                    // workbook order, including empty, filtered and # sheets.
+                    var sheets = ScanOverride == null ? MiniExcel.GetSheetNames(file).ToArray() : null;
                     if (ScanOverride != null)
                         ScanOverride(file, fileHits);
                     else
@@ -141,7 +148,8 @@ internal class ExcelIndexBuilder
                     if (before != FileVersion(file))
                         throw new IOException("文件在索引扫描期间发生变化，已丢弃本次结果");
                     var rel = ToRelative(file);
-                    successfulFiles[rel] = new FileScanResult(before.Md5, fileHits);
+                    successfulFiles[rel] = new FileScanResult(before.Md5, fileHits,
+                        sheets ?? fileHits.Select(hit => hit.Item2).Distinct().ToArray());
                 }
                 catch (Exception ex)
                     when (ex is not OperationCanceledException and not OutOfMemoryException)
@@ -180,6 +188,24 @@ internal class ExcelIndexBuilder
         foreach (var (relPath, scanned) in successfulFiles)
         {
             ct.ThrowIfCancellationRequested();
+            if (!newIndex.FileIds.TryGetValue(relPath, out var fileId))
+            {
+                fileId = newIndex.Files.Count;
+                newIndex.Files.Add(relPath);
+                newIndex.FileIds[relPath] = fileId;
+            }
+            foreach (var sheet in scanned.Sheets)
+            {
+                if (!newIndex.SheetIds.TryGetValue(sheet, out var sheetId))
+                {
+                    sheetId = newIndex.Sheets.Count;
+                    newIndex.Sheets.Add(sheet);
+                    newIndex.SheetIds[sheet] = sheetId;
+                }
+                var pair = (fileId, sheetId);
+                if (knownPairs.Add(pair))
+                    newIndex.AllSheets.Add(pair);
+            }
             foreach (var (_, sheet, val, row, col, _) in scanned.Hits)
             {
                 AddHit(newIndex, relPath, sheet, val, row, col, existing);
@@ -202,7 +228,8 @@ internal class ExcelIndexBuilder
 
     private sealed record FileScanResult(
         string Md5,
-        ConcurrentBag<(string, string, string, int, int, string)> Hits
+        ConcurrentBag<(string, string, string, int, int, string)> Hits,
+        string[] Sheets
     );
 
     // ── 私有方法 ─────────────────────────────────────────────────────────────

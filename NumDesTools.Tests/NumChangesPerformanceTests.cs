@@ -133,7 +133,7 @@ public sealed class NumChangesPerformanceTests : IDisposable
     }
 
     [Fact]
-    public void MissingKey_LeavesExactDiskBytes_AbortsLaterWorkbooks()
+    public void MissingKey_ThrowsAfterPartialSuccess_LeavesFailedAndLaterBytesUnchanged()
     {
         var first = Fixture("first.xlsx", 2);
         var failed = Fixture("failed.xlsx", 2);
@@ -162,7 +162,10 @@ public sealed class NumChangesPerformanceTests : IDisposable
         );
         var errors = new List<string>();
         var metrics = new NumChangesPerformanceMetrics();
-        Writer(metrics, errors).SetNumChangesData(data);
+        var error = Assert.ThrowsAny<Exception>(() => Writer(metrics, errors).SetNumChangesData(data));
+        Assert.Contains("first.xlsx", error.Message);
+        Assert.Contains("failed.xlsx", error.Message);
+        Assert.Contains("不会自动回滚", error.Message);
         Assert.Single(errors);
         Assert.Contains("找不到Id：missing", errors[0]);
         Assert.Equal(failedBytes, File.ReadAllBytes(failed));
@@ -170,6 +173,23 @@ public sealed class NumChangesPerformanceTests : IDisposable
         Assert.Equal(1, metrics.Saves);
         using var disk = new ExcelPackage(new FileInfo(first));
         Assert.Equal(3d, disk.Workbook.Worksheets[0].Cells[5, 3].Value);
+    }
+
+    [Fact]
+    public void MissingTargetFile_RemainsSkipped_AndNextTargetIsSaved()
+    {
+        var path = Fixture(rows: 2);
+        var data = Data("absent.xlsx", ["id", "amount"], ["1", "3"]);
+        data.Add("rewards.xlsx", (["id", "amount"], [["1", "6"]]));
+        var errors = new List<string>();
+        var logs = new List<string>();
+        var metrics = new NumChangesPerformanceMetrics();
+        Writer(metrics, errors, logs).SetNumChangesData(data);
+        Assert.Empty(errors);
+        Assert.Contains(logs, line => line.Contains("absent.xlsx") && line.Contains("跳过"));
+        Assert.Equal(1, metrics.Saves);
+        using var disk = new ExcelPackage(new FileInfo(path));
+        Assert.Equal(6d, disk.Workbook.Worksheets[0].Cells[5, 3].Value);
     }
 
     [Fact]

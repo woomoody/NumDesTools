@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestoreProjectStyle>None</RestoreProjectStyle>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>ScannerExitIsolation</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Harness.cs" />
+    <Compile Include="$(GeneratedDispatch)" />
+    <Compile Include="../../NumDesTools.Core/Scanner/ScanOrchestrator.cs" Link="Production/ScanOrchestrator.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/Models.cs" Link="Production/Models.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/TableMatcher.cs" Link="Production/TableMatcher.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/CommentBuilder.cs" Link="Production/CommentBuilder.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/KnowledgeReviewer.cs" Link="Production/KnowledgeReviewer.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/ScannerStateTransaction.cs" Link="Production/ScannerStateTransaction.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/ScannerOwnedFile.cs" Link="Production/ScannerOwnedFile.cs" />
+    <Compile Include="../../NumDesTools.Core/Scanner/ValidatorModels.cs" Link="Production/ValidatorModels.cs" />
+    <Reference Include="Newtonsoft.Json"><HintPath>$(NewtonsoftReference)</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

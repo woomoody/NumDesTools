@@ -56,7 +56,7 @@ internal static class EditorSheetStreamPatch
             if (reader.NodeType == XmlNodeType.Element)
             {
                 if (IsUnsupported(reader))
-                    return false; // Existing EPPlus fallback owns formula caches/shared formula groups/drawing relationships.
+                    return false; // Formula/drawing inputs need the conservative fallback safety gate.
                 var cellRef =
                     reader.NamespaceURI == MainNs && reader.LocalName == "c"
                         ? reader.GetAttribute("r")

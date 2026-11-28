@@ -13,6 +13,22 @@ public class LookupPerformanceSafetyTests
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
     }
 
+    // A returned string, including "Error未找到", is a hit. Make a real miss by
+    // changing every duplicate search key rather than disguising a hit as a miss.
+    private static void SetKeyPresent(string path, bool present)
+    {
+        using var package = new ExcelPackage(new FileInfo(path));
+        var sheet = package.Workbook.Worksheets["First"];
+        for (var row = 1; row <= sheet.Dimension.End.Row; row++)
+        {
+            var cell = sheet.Cells[row, 1];
+            if (cell.Text == (present ? "missing-key-0" : "key-0"))
+                cell.Value = present ? "key-0" : "missing-key-0";
+        }
+        package.Save();
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+    }
+
     [Fact]
     public void FileEditsSheetColumnsAndProjectRootsCannotReuseWrongData()
     {
@@ -61,7 +77,7 @@ public class LookupPerformanceSafetyTests
     }
 
     [Fact]
-    public void FailedReadDoesNotCacheAnEmptyResultOrPoisonAnotherProject()
+    public void FailedReadIsReportedAndDoesNotPoisonAnotherProject()
     {
         LookupQueryCache.Clear();
         var path = LookupPerformanceTests.Fixture();
@@ -76,7 +92,10 @@ public class LookupPerformanceSafetyTests
         Assert.Equal("value-0", LookupPerformanceTests.Lookup(path, "key-0"));
         var broken = TestEnvironment.UniquePath("Fixture.xlsx");
         File.WriteAllText(broken, "not a workbook");
-        Assert.Equal("Error未找到", LookupPerformanceTests.Lookup(broken, "key-0"));
+        // Corrupt candidates are failures, not authoritative misses eligible for backup.
+        Assert.Throws<ICSharpCode.SharpZipLib.Zip.ZipException>(() =>
+            LookupPerformanceTests.Lookup(broken, "key-0")
+        );
         File.Copy(path, broken, true);
         Assert.Equal("value-0", LookupPerformanceTests.Lookup(broken, "key-0"));
     }
@@ -89,8 +108,8 @@ public class LookupPerformanceSafetyTests
         var near = LookupPerformanceTests.Fixture(name: "Icon.xlsx");
         var newest = LookupPerformanceTests.Fixture(name: "new.xlsx");
         var oldest = LookupPerformanceTests.Fixture(name: "old.xlsx");
-        Edit(live, "Error未找到");
-        Edit(near, "Error未找到");
+        SetKeyPresent(live, false);
+        SetKeyPresent(near, false);
         Edit(newest, "new-backup");
         Edit(oldest, "old-backup");
         string Query() =>
@@ -106,11 +125,13 @@ public class LookupPerformanceSafetyTests
                 (_, _) => new[] { newest, oldest }
             );
         Assert.Equal("new-backup", Query());
-        Edit(newest, "Error未找到");
+        SetKeyPresent(newest, false);
         Assert.Equal("old-backup", Query());
         Edit(near, "nearby-now-wins");
+        SetKeyPresent(near, true);
         Assert.Equal("nearby-now-wins", Query());
         Edit(live, "live-now-wins");
+        SetKeyPresent(live, true);
         Assert.Equal("live-now-wins", Query());
     }
 
@@ -119,7 +140,7 @@ public class LookupPerformanceSafetyTests
     {
         LookupQueryCache.Clear();
         var nearby = LookupPerformanceTests.Fixture(name: "Icon.xlsx");
-        Edit(nearby, "Error未找到");
+        SetKeyPresent(nearby, false);
         var backupRoot = Path.GetDirectoryName(LookupPerformanceTests.Fixture(name: "seed.xlsx"))!;
         var old = Path.Combine(backupRoot, "Icon_backup_2026-1-1.xlsx");
         File.Copy(LookupPerformanceTests.Fixture(), old);

@@ -5,9 +5,64 @@ using System.Security.Principal;
 
 namespace NumDesTools.Tests;
 
+[CollectionDefinition(nameof(GlobalVariableEnvironmentCollection), DisableParallelization = true)]
+public class GlobalVariableEnvironmentCollection { }
+
+[Collection(nameof(GlobalVariableEnvironmentCollection))]
 public class GlobalVariableTests
 {
     private static string TmpPath(string name) => TestEnvironment.UniquePath(name);
+
+    [Fact]
+    public void EnvironmentFallback_IsUsableButNeverWrittenByUnrelatedSaves()
+    {
+        const string sentinel = "synthetic-fallback-do-not-persist";
+        var path = TmpPath("environment-fallback.json");
+        Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", sentinel);
+        try
+        {
+            var config = new GlobalVariable(path);
+            Assert.Equal(sentinel, new AppConfig(config).Llm.ApiKey);
+
+            config.Value["UnityProjectMap"] = "synthetic-map";
+            config.SaveConfig();
+            Assert.Equal("", (string?)JObject.Parse(File.ReadAllText(path))["LiteLLMApiKey"]);
+            Assert.DoesNotContain(sentinel, File.ReadAllText(path));
+            Assert.DoesNotContain(sentinel, File.ReadAllText(path + ".bak"));
+
+            config.SaveValue("GitRootPath", "synthetic-root");
+            Assert.DoesNotContain(sentinel, File.ReadAllText(path));
+            Assert.DoesNotContain(sentinel, File.ReadAllText(path + ".bak"));
+            Assert.Equal(sentinel, new AppConfig(config).Llm.ApiKey);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", null);
+        }
+    }
+
+    [Fact]
+    public void ExplicitLlmKey_TakesPrecedenceAndCanBeSaved()
+    {
+        var path = TmpPath("explicit-key.json");
+        Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", "synthetic-environment-key");
+        try
+        {
+            var config = new GlobalVariable(path);
+            var llm = new AppConfig(config).Llm;
+            llm.ApiKey = "synthetic-explicit-key";
+            config.SaveConfig();
+
+            Assert.Equal("synthetic-explicit-key", llm.ApiKey);
+            Assert.Equal("synthetic-explicit-key", new GlobalVariable(path).RuntimeLlmApiKey);
+            Assert.DoesNotContain("synthetic-environment-key", File.ReadAllText(path));
+            Assert.DoesNotContain("synthetic-environment-key", File.ReadAllText(path + ".bak"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN", null);
+        }
+    }
 
     [Fact]
     public void DefaultConfiguration_OutputAndWorkbookPathsStayInScratch()

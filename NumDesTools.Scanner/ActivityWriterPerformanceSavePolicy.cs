@@ -7,7 +7,21 @@ namespace NumDesTools.Scanner;
 internal static class ActivityWriterPerformanceSavePolicy
 {
     [ModuleInitializer]
-    internal static void Install() => ActivityWriterPerformancePersistence.Save = Save;
+    internal static void Install()
+    {
+        ActivityWriterPerformancePersistence.Save = Save;
+        ActivityWriterPerformancePersistence.WriteStage = WriteStage;
+    }
+
+    private static Action? WriteStage(ExcelPackage package, Stream stage)
+    {
+        var originalName = package.File.Name;
+        var removed = LargeTableSave.StripConditionalFormats(package, onlySheets: null);
+        package.SaveAs(stage);
+        NumDesTools.Xlsx.EpplusStyleRepair.FixDanglingNamedStyles(stage);
+        var notice = LargeTableSave.Notice(new Dictionary<string, int> { [originalName] = removed });
+        return notice == null ? null : () => Console.WriteLine(notice);
+    }
 
     private static void Save(ExcelPackage package)
     {

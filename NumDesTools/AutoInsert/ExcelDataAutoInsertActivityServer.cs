@@ -851,10 +851,25 @@ public static class ExcelDataAutoInsertActivityServer
 
     public static void ModeDataUpdate()
     {
-        var wk = AppServices.App.ActiveWorkbook;
+        var request = ActivityTemplateWriteback.BeginRequest();
+        var wk = AppServices.App?.ActiveWorkbook;
+        if (wk == null)
+        {
+            MessageBox.Show("没有可用的活动工作簿，已取消活动模板更新。");
+            return;
+        }
         var basePath = wk.Path;
 
-        var baseList = PubMetToExcel.GetExcelListObjects("活动枚举", "活动枚举");
+        ListObject baseList;
+        try
+        {
+            baseList = PubMetToExcel.GetExcelListObjects("活动枚举", "活动枚举");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"查找活动枚举表失败，已取消更新：{ex.Message}");
+            return;
+        }
         if (baseList == null)
         {
             MessageBox.Show("活动枚举 中的名称表-【活动枚举】不存在");
@@ -865,12 +880,18 @@ public static class ExcelDataAutoInsertActivityServer
             MessageBox.Show("活动枚举表无数据行");
             return;
         }
-        object[,] baseHeaderArray = baseList.HeaderRowRange.Value2;
-        object[,] baseArray = baseList.DataBodyRange.Value2;
-        var baseDic = ActivityDataUpdateHelper.BuildActivityEnumDefaults(
-            baseHeaderArray,
-            baseArray
-        );
+        Dictionary<string, List<object>> baseDic;
+        try
+        {
+            object[,] baseHeaderArray = baseList.HeaderRowRange.Value2;
+            object[,] baseArray = baseList.DataBodyRange.Value2;
+            baseDic = ActivityDataUpdateHelper.BuildActivityEnumDefaults(baseHeaderArray, baseArray);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"读取活动枚举失败，已取消更新：{ex.Message}");
+            return;
+        }
 
         var activityGroup = basePath + @"\ActivityClientHierarchyGroupData.xlsx";
         var activityGroupSheetName = "Sheet1";
@@ -905,6 +926,13 @@ public static class ExcelDataAutoInsertActivityServer
         {
             if (activtyRow is IDictionary<string, object> activtyRowDict)
             {
+                var missingColumns = new[] { "id", "type", "#备注" }
+                    .Where(column => !activtyRowDict.ContainsKey(column)).ToArray();
+                if (missingColumns.Length != 0)
+                {
+                    MessageBox.Show($"ActivityClientData 缺少字段：{string.Join(", ", missingColumns)}，已取消更新。");
+                    return;
+                }
                 string id = activtyRowDict["id"]?.ToString();
                 string type = activtyRowDict["type"]?.ToString();
                 string comment = activtyRowDict["#备注"]?.ToString();
@@ -925,6 +953,13 @@ public static class ExcelDataAutoInsertActivityServer
         {
             if (subRow is IDictionary<string, object> subRowDict)
             {
+                var missingColumns = new[] { "id", "activityIds" }
+                    .Where(column => !subRowDict.ContainsKey(column)).ToArray();
+                if (missingColumns.Length != 0)
+                {
+                    MessageBox.Show($"ActivityClientHierarchyData 缺少字段：{string.Join(", ", missingColumns)}，已取消更新。");
+                    return;
+                }
                 string id = subRowDict["id"]?.ToString();
                 string activityId = subRowDict["activityIds"]?.ToString();
 
@@ -933,6 +968,43 @@ public static class ExcelDataAutoInsertActivityServer
                     subDataMap[id] = activityId; // 假设id是唯一的，否则使用Add方法
                 }
             }
+        }
+
+        // 在生成任何结果前汇总所有无法解析的引用，避免只显示第一条。
+        var referenceErrors = new List<string>();
+        foreach (var group in activityGroupRows)
+        {
+            if (group is not IDictionary<string, object> groupRow)
+                continue;
+            var missingColumns = new[] { "id", "hierarchyActivityIDs", "#备注" }
+                .Where(column => !groupRow.ContainsKey(column)).ToArray();
+            if (missingColumns.Length != 0)
+            {
+                MessageBox.Show($"ActivityClientHierarchyGroupData 缺少字段：{string.Join(", ", missingColumns)}，已取消更新。");
+                return;
+            }
+            var groupId = groupRow["id"]?.ToString();
+            if (string.IsNullOrWhiteSpace(groupId))
+                continue;
+            var references = groupRow["hierarchyActivityIDs"]?.ToString();
+            var ids = (references ?? "").Trim('[', ']').Split(',')
+                .Select(id => id.Trim()).Where(id => !string.IsNullOrEmpty(id)).ToList();
+            if (ids.Count == 0)
+            {
+                referenceErrors.Add($"活动组 {groupId} 的层级引用为空");
+                continue;
+            }
+            foreach (var hierarchyId in ids)
+            {
+                if (!subDataMap.TryGetValue(hierarchyId, out var clientId) || string.IsNullOrWhiteSpace(clientId))
+                    referenceErrors.Add($"活动组 {groupId} 的层级引用 {hierarchyId} 不存在或未配置 activityIds");
+                else if (!activityDataIds.Contains(clientId))
+                    referenceErrors.Add($"活动组 {groupId} 的层级引用 {hierarchyId} 指向不存在或无类型的活动 {clientId}");
+            }
+        }
+        if (referenceErrors.Count > 0)
+        {
+            MessageBox.Show("活动引用不完整，以下条目将跳过（其余有效数据继续更新）：\n" + string.Join("\n", referenceErrors));
         }
 
         var activityGroupIdList = new List<string>();
@@ -946,7 +1018,7 @@ public static class ExcelDataAutoInsertActivityServer
             }
         }
         var activityGroupIds = new HashSet<string>(activityGroupIdList, StringComparer.Ordinal);
-        var activityInfo = new Dictionary<string, List<string>>();
+        var activityInfo = new Dictionary<string, List<object>>();
         var activityInfoIds = new HashSet<string>(StringComparer.Ordinal);
         // 处理activityGroupData
         foreach (var row in activityGroupRows)
@@ -956,6 +1028,8 @@ public static class ExcelDataAutoInsertActivityServer
                 string activityGroupId = rowDict["id"]?.ToString();
                 string hierarchyActivityIDs = rowDict["hierarchyActivityIDs"]?.ToString();
                 string activityGroupComment = rowDict["#备注"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(activityGroupId) && string.IsNullOrWhiteSpace(hierarchyActivityIDs))
+                    continue;
 
                 if (
                     !string.IsNullOrEmpty(activityGroupId)
@@ -987,7 +1061,7 @@ public static class ExcelDataAutoInsertActivityServer
                         var activityComment = activityDataMap[activityId][0];
                         var activityType = activityDataMap[activityId][1];
 
-                        List<string> activityBaseInfo;
+                        List<object> activityBaseInfo;
                         if (baseDic.ContainsKey(activityType))
                         {
                             activityBaseInfo = baseDic[activityType];
@@ -996,7 +1070,7 @@ public static class ExcelDataAutoInsertActivityServer
                         {
                             activityBaseInfo = baseDic["通用"];
                         }
-                        var activityAllInfo = new List<string>();
+                        var activityAllInfo = new List<object>();
                         activityAllInfo.Add(activityId);
                         activityAllInfo.Add(activityComment);
                         activityAllInfo.AddRange(activityBaseInfo);
@@ -1020,7 +1094,7 @@ public static class ExcelDataAutoInsertActivityServer
                     );
                     if (firstActivityId is not null)
                     {
-                        var activityGroupAllInfo = new List<string>(
+                        var activityGroupAllInfo = new List<object>(
                             activityInfo[firstActivityId]
                         );
                         activityGroupAllInfo[ActivityDataUpdateHelper.ActivityGroupFlagIndex] =
@@ -1061,7 +1135,7 @@ public static class ExcelDataAutoInsertActivityServer
             {
                 activityComment = activityDataMap[activityId][0];
                 activityType = activityDataMap[activityId][1];
-                List<string> activityBaseInfo;
+                List<object> activityBaseInfo;
                 if (baseDic.ContainsKey(activityType))
                 {
                     activityBaseInfo = baseDic[activityType];
@@ -1070,7 +1144,7 @@ public static class ExcelDataAutoInsertActivityServer
                 {
                     activityBaseInfo = baseDic["通用"];
                 }
-                var activityAllInfo = new List<string>();
+                var activityAllInfo = new List<object>();
                 activityAllInfo.Add(activityId);
                 activityAllInfo.Add(activityComment);
                 activityAllInfo.AddRange(activityBaseInfo);
@@ -1087,22 +1161,31 @@ public static class ExcelDataAutoInsertActivityServer
                 }
             }
         }
-        // 写入数据
-        var activityArray = PubMetToExcel.DictionaryTo2DArray(activityInfo, maxCols: 9);
+        if (activityInfo.Count == 0)
+        {
+            MessageBox.Show("活动源数据为空，已取消更新并保留原活动模板。");
+            return;
+        }
+        // 检查目标名称表；不会使用旧的不安全写入路径。
 
-        var activityList = PubMetToExcel.GetExcelListObjects("活动模板", "活动模板");
+        ListObject activityList;
+        try
+        {
+            activityList = PubMetToExcel.GetExcelListObjects("活动模板", "活动模板");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"查找活动模板表失败，已取消更新：{ex.Message}");
+            return;
+        }
         if (activityList == null)
         {
             MessageBox.Show("活动模板 中的名称表-【活动模板】不存在");
             return;
         }
 
-        var rowMax = activityArray.GetLength(0);
-        PubMetToExcel.WriteExcelDataC("活动模板", 1, 10000, 0, 8, null);
-        PubMetToExcel.WriteExcelDataC("活动模板", 1, rowMax, 0, 8, activityArray);
-
-        activityList.Resize(
-            activityList.Range.Resize[rowMax + 1, activityList.Range.Columns.Count]
+        ActivityTemplateWriteback.Schedule(
+            request, AppServices.App, wk, activityList, activityInfo, message => MessageBox.Show(message)
         );
     }
 

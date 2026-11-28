@@ -11,9 +11,6 @@ namespace NumDesTools;
 
 public partial class ExcelUdf
 {
-    // 调用时读取，避免插件加载时 COM 未就绪
-    private static string ActiveWorkbookPath() => (string)AppServices.App.ActiveWorkbook.Path;
-
     [ExcelFunction(
         Category = "UDF-查找值",
         IsVolatile = true,
@@ -27,17 +24,17 @@ public partial class ExcelUdf
         [ExcelArgument(Description = "工作表")] string targetSheet = "Sheet1"
     )
     {
+        var root = CallerWorkbookPath();
         var workbookName = Path.GetFileName(targetWorkbook);
         if (ActivityDataBackupTool.IsTrackedTableFile(workbookName))
             return FormalTableLookupFallback.FindKeyCol(
-                ActiveWorkbookPath(),
+                root,
                 targetWorkbook,
                 row,
                 searchValue,
                 targetSheet
             );
 
-        var root = ActiveWorkbookPath();
         var path = root + @"\" + targetWorkbook;
         return LookupQueryCache.FindKeyCol(root, path, row, searchValue, targetSheet);
     }
@@ -55,17 +52,17 @@ public partial class ExcelUdf
         [ExcelArgument(Description = "工作表")] string targetSheet = "Sheet1"
     )
     {
+        var root = CallerWorkbookPath();
         var workbookName = Path.GetFileName(targetWorkbook);
         if (ActivityDataBackupTool.IsTrackedTableFile(workbookName))
             return FormalTableLookupFallback.FindKeyRow(
-                ActiveWorkbookPath(),
+                root,
                 targetWorkbook,
                 col,
                 searchValue,
                 targetSheet
             );
 
-        var root = ActiveWorkbookPath();
         var path = root + @"\" + targetWorkbook;
         return LookupQueryCache.FindKeyRow(root, path, col, searchValue, targetSheet);
     }
@@ -84,10 +81,11 @@ public partial class ExcelUdf
         [ExcelArgument(Description = "工作表")] string targetSheet = "Sheet1"
     )
     {
+        var root = CallerWorkbookPath();
         var workbookName = Path.GetFileName(targetWorkbook);
         if (ActivityDataBackupTool.IsTrackedTableFile(workbookName))
             return FormalTableLookupFallback.FindKeyColToRow(
-                ActiveWorkbookPath(),
+                root,
                 targetWorkbook,
                 row,
                 rowOut,
@@ -95,7 +93,6 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var root = ActiveWorkbookPath();
         var path = root + @"\" + targetWorkbook;
         return LookupQueryCache.FindKeyColToRow(root, path, row, rowOut, searchValue, targetSheet);
     }
@@ -114,10 +111,11 @@ public partial class ExcelUdf
         [ExcelArgument(Description = "工作表")] string targetSheet = "Sheet1"
     )
     {
+        var root = CallerWorkbookPath();
         var workbookName = Path.GetFileName(targetWorkbook);
         if (ActivityDataBackupTool.IsTrackedTableFile(workbookName))
             return FormalTableLookupFallback.FindKeyRowToCol(
-                ActiveWorkbookPath(),
+                root,
                 targetWorkbook,
                 col,
                 outCol,
@@ -125,7 +123,6 @@ public partial class ExcelUdf
                 targetSheet
             );
 
-        var root = ActiveWorkbookPath();
         var path = root + @"\" + targetWorkbook;
         return LookupQueryCache.FindKeyRowToCol(root, path, col, outCol, searchValue, targetSheet);
     }
@@ -144,7 +141,7 @@ public partial class ExcelUdf
     {
         if (inputRange is ExcelReference cellRef)
         {
-            var sheet = AppServices.App.ActiveSheet;
+            var sheet = ResolveReferenceCell(cellRef).Worksheet;
             var rangeRow = cellRef.RowFirst + 1;
             var rangeCol = cellRef.ColumnFirst + 1;
             var rangeValue = sheet.Cells[rangeRow, rangeCol].Value;

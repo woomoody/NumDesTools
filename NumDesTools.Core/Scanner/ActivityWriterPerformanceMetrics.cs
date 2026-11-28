@@ -1,4 +1,5 @@
 using OfficeOpenXml;
+using Microsoft.Win32.SafeHandles;
 
 namespace NumDesTools.Scanner;
 
@@ -16,4 +17,23 @@ internal sealed class ActivityWriterPerformanceMetrics
 internal static class ActivityWriterPerformancePersistence
 {
     internal static Action<ExcelPackage> Save { get; set; } = package => package.Save();
+    // Kept only so the old ReplaceFile-specific tests still compile; TxF never calls it.
+    internal static Action<string, string>? TestReplace;
+    // Controlled fault and interruption seams; unset outside isolated tests.
+    internal static string? TestTxFailure;
+    internal static bool TestPartialWriteDiffers;
+    internal static bool TestTransactionIdentityUnavailable;
+
+    // The CLI installs its conditional-format and style-repair policy for the staged file.
+    internal static Func<ExcelPackage, Stream, Action?> WriteStage { get; set; } = (package, stage) =>
+    {
+        package.SaveAs(stage);
+        return null;
+    };
+
+    internal static void Publish(ExcelPackage package, string target, string expectedHash,
+        (uint Volume, uint High, uint Low) expectedIdentity, SafeFileHandle baselinePin,
+        Action ensureUnchanged, Action afterStage, Action afterCheck, Action<string> output) =>
+        ActivityWriterTransactionalFile.Publish(package, target, expectedHash, expectedIdentity,
+            baselinePin, ensureUnchanged, afterStage, afterCheck, output);
 }

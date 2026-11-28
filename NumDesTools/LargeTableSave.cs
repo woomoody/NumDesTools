@@ -25,17 +25,38 @@ internal static class LargeTableSave
         var removed = StripConditionalFormats(package, onlySheets: null);
         package.Save();
         EpplusStyleRepair.FixDanglingNamedStyles(package.File.FullName);
+        RecordNotice(package.File.Name, removed, caption);
+    }
+
+    internal static NumDesTools.XlsxEditor.AtomicWriteResult SaveAtomicAndNotify(
+        ExcelPackage package, string path, NumDesTools.ConflictResolver.FileVersionSnapshot version, string caption,
+        Action<string>? validateSaved = null)
+    {
+        var removed = StripConditionalFormats(package, onlySheets: null);
+        var result = NumDesTools.XlsxEditor.AtomicFileWriter.Write(path, temp =>
+        {
+            package.SaveAs(new FileInfo(temp));
+            EpplusStyleRepair.FixDanglingNamedStyles(temp);
+            validateSaved?.Invoke(temp);
+        }, version);
+        if (result.Succeeded)
+            RecordNotice(Path.GetFileName(path), removed, caption);
+        return result;
+    }
+
+    private static void RecordNotice(string fileName, int removed, string caption)
+    {
         if (removed <= 0)
             return;
         lock (BatchGate)
         {
             if (_batchDepth > 0)
             {
-                _batchRemoved[package.File.Name] = removed;
+                _batchRemoved[fileName] = removed;
                 return;
             }
         }
-        ShowNotice(new Dictionary<string, int> { [package.File.Name] = removed }, caption);
+        ShowNotice(new Dictionary<string, int> { [fileName] = removed }, caption);
     }
 
     private static readonly object BatchGate = new();

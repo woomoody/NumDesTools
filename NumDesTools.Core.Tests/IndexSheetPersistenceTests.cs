@@ -75,6 +75,18 @@ public sealed class IndexSheetPersistenceTests : IDisposable
         Assert.Null(ExcelSearchIndex.LoadFromDisk(cache));
     }
 
+    [Fact]
+    public void Format2Cache_IsRejectedBecauseSheetInventoryMayBeIncomplete()
+    {
+        var index = new ExcelIndexBuilder(_root) { FileListOverride = () => [Workbook("old.xlsx", true)] }.Build();
+        var persisted = JsonSerializer.SerializeToNode(index)!.AsObject();
+        persisted["FormatVersion"] = 2;
+        var cache = Path.Combine(_root, "old-format.gz");
+        using (var stream = new GZipStream(File.Create(cache), CompressionMode.Compress))
+            JsonSerializer.Serialize(stream, persisted);
+        Assert.Null(ExcelSearchIndex.LoadFromDisk(cache));
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[{\"FileId\":-1,\"SheetId\":0}]")]
@@ -99,12 +111,12 @@ public sealed class IndexSheetPersistenceTests : IDisposable
     [InlineData("{\"FileId\":0}")]
     [InlineData("{\"SheetId\":0}")]
     [InlineData("{\"Item1\":0,\"Item2\":0}")]
-    public void Format2CacheWithMissingTupleFields_IsRebuiltNotDefaultedToZero(string pair)
+    public void CurrentCacheWithMissingTupleFields_IsRebuiltNotDefaultedToZero(string pair)
     {
         var file = Workbook("legacy.xlsx");
         var builder = new ExcelIndexBuilder(_root) { FileListOverride = () => [file] };
         var index = builder.Build();
-        Assert.Equal(2, index.FormatVersion);
+        Assert.Equal(3, index.FormatVersion);
         // Default System.Text.Json is the old writer: tuples became [{}, {}].
         var persisted = JsonSerializer.SerializeToNode(index)!.AsObject();
         persisted["AllSheets"] = System.Text.Json.Nodes.JsonNode.Parse("[" + pair + "]");
@@ -140,8 +152,7 @@ public sealed class IndexSheetPersistenceTests : IDisposable
             index = builder.Build(previous);
         Assert.False(index.IsComplete);
         Assert.True(index.FailedFiles["b.xlsx"].HasPreviousVersion);
-        // Existing scanning only supplies hit-bearing sheets. Seed valid metadata from
-        // the real no-hit worksheets; Save/Load must not drop or infer these from Exact.
+        // The builder now discovers real no-hit worksheets without synthetic metadata.
         foreach (var path in files)
         {
             using var package = new ExcelPackage(new FileInfo(path));
@@ -156,7 +167,7 @@ public sealed class IndexSheetPersistenceTests : IDisposable
                     index.SheetIds.Add(sheetName, sheetId);
                 }
                 var pair = (index.FileIds[Path.GetFileName(path)], sheetId);
-                index.AllSheets.Add(pair);
+                Assert.Contains(pair, index.AllSheets);
                 Assert.DoesNotContain(
                     index.Exact.Values.SelectMany(hits => hits),
                     hit => hit.FileId == pair.Item1 && hit.SheetId == pair.Item2
@@ -171,7 +182,7 @@ public sealed class IndexSheetPersistenceTests : IDisposable
         var cache = Path.Combine(_root, "incomplete-with-nohits.gz");
         index.SaveToDisk(cache);
         var loaded = Assert.IsType<ExcelSearchIndex>(ExcelSearchIndex.LoadFromDisk(cache));
-        Assert.Equal(2, loaded.FormatVersion);
+        Assert.Equal(3, loaded.FormatVersion);
         Assert.False(loaded.IsComplete);
         Assert.Equal(pairs, loaded.AllSheets);
         Assert.Equal(filePool, loaded.Files);
@@ -191,10 +202,7 @@ public sealed class IndexSheetPersistenceTests : IDisposable
             8,
             ExcelIndexManager.SearchSheetNameFromIndex("c_", true, loaded, _root).Count
         );
-        Assert.Equal(
-            4,
-            ExcelIndexManager.SearchSheetNameFromIndex("a", false, loaded, _root).Count
-        );
+        Assert.Single(ExcelIndexManager.SearchSheetNameFromIndex("a", false, loaded, _root));
         Assert.Empty(ExcelIndexManager.SearchSheetNameFromIndex("missing", false, loaded, _root));
         Assert.Equal(pairs, index.AllSheets);
         Assert.Equal(filePool, index.Files);
@@ -204,7 +212,8 @@ public sealed class IndexSheetPersistenceTests : IDisposable
     [Fact]
     public void EmptyIndex_RoundTripsAnExplicitEmptySheetCollection()
     {
-        var index = new ExcelSearchIndex();
+        // A queryable index must carry its project identity even when it has no sheets.
+        var index = new ExcelSearchIndex { ExcelsRoot = _root };
         var cache = Path.Combine(_root, "empty.gz");
         index.SaveToDisk(cache);
         var loaded = Assert.IsType<ExcelSearchIndex>(ExcelSearchIndex.LoadFromDisk(cache));

@@ -9,9 +9,20 @@ namespace NumDesTools.Scanner;
 /// </summary>
 internal static class IndexBuilder
 {
+    internal static Action? RecoveryCapturedForTest;
     public static int Run(string[] args) => Run(args, null);
 
     internal static int Run(string[] args, string? indexPath)
+    {
+        try { return RunCore(args, indexPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AnsiConsole.MarkupLine($"[red]索引读取或保存失败，已停止构建：[/] {Markup.Escape(ex.Message)}");
+            return 1;
+        }
+    }
+
+    private static int RunCore(string[] args, string? indexPath)
     {
         int idx = Array.IndexOf(args, "--build-index");
         if (idx < 0 || idx + 1 >= args.Length)
@@ -28,7 +39,18 @@ internal static class IndexBuilder
         }
 
         indexPath ??= ExcelSearchIndex.GetIndexPath(dir);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(indexPath))!);
+        using var buildLock = IndexCachePending.AcquireBuildLock(indexPath);
         var existing = ExcelSearchIndex.LoadFromDisk(indexPath);
+        if (existing != null && !existing.MatchesRoot(dir))
+        {
+            AnsiConsole.MarkupLine("[red]索引所属项目与指定根目录不匹配，拒绝覆盖。[/]");
+            return 1;
+        }
+        // Capture records only while holding the cache lock throughout recovery.
+        var recovery = IndexCachePending.CaptureForRecovery(indexPath, dir);
+        var ownMarker = IndexCachePending.Begin(indexPath, dir);
+        RecoveryCapturedForTest?.Invoke();
         var isIncremental = existing != null;
 
         AnsiConsole.MarkupLine(
@@ -58,7 +80,11 @@ internal static class IndexBuilder
             });
 
         newIndex!.BuildSortedKeys();
-        newIndex.SaveToDisk(indexPath);
+        if (!newIndex.SaveToDisk(indexPath, null))
+        {
+            AnsiConsole.MarkupLine("[red]索引保存失败，未完成构建。[/]");
+            return 1;
+        }
 
         if (!newIndex.IsComplete)
         {
@@ -69,6 +95,10 @@ internal static class IndexBuilder
             return 1;
         }
 
+        foreach (var marker in recovery)
+            File.Delete(marker);
+        File.Delete(ownMarker);
+        IndexCachePending.EnsureNoPendingAfterPublish(indexPath);
         AnsiConsole.MarkupLine(
             $"[green]✓ 索引已保存[/]  {newIndex.Exact.Count} 个唯一值  {newIndex.Files.Count} 个文件"
         );

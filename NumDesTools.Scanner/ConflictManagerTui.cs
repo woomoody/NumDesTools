@@ -66,7 +66,14 @@ internal static class ConflictManagerTui
                     )
                     .ToList();
                 foreach (var p in autoAccept)
-                    ExcelConflictEntry.AutoAcceptTheirs(repo, gitRoot, p);
+                {
+                    var error = ExcelConflictEntry.AutoAcceptTheirs(repo, gitRoot, p);
+                    if (error != null)
+                    {
+                        AnsiConsole.MarkupLine($"[red]自动接受失败，冲突仍需处理：{Markup.Escape(p)}: {Markup.Escape(error)}[/]");
+                        return 1;
+                    }
+                }
 
                 allXlsx = allConflicted
                     .Where(ConflictFileTypes.IsDiffableTable)
@@ -104,6 +111,7 @@ internal static class ConflictManagerTui
             {
                 List<string> manual = [];
                 List<string> errors = [];
+                ExcelConflictEntry.BatchAutoResolveResult? batch = null;
                 AnsiConsole
                     .Status()
                     .Start(
@@ -116,19 +124,22 @@ internal static class ConflictManagerTui
                                 if (p.total > 0)
                                     ctx.Status($"正在批量自动解决... {p.done}/{p.total}");
                             });
-                            (manual, errors) = ExcelConflictEntry.BatchAutoResolve(
+                            batch = ExcelConflictEntry.BatchAutoResolveDetailed(
                                 gitRoot,
                                 allXlsx,
                                 progress
                             );
+                            manual = batch.Manual;
+                            errors = batch.Errors;
                         }
                     );
 
-                var autoCount = allXlsx.Count - manual.Count;
+                var autoCount = batch!.Resolved.Count;
                 AnsiConsole.MarkupLine(
                     $"[green]✓ 已自动解决 {autoCount} 个[/]"
-                        + $"，[yellow]{manual.Count} 个仍需手动（双方均有改动）[/]"
-                        + (errors.Count > 0 ? $"，[red]{errors.Count} 个出错[/]" : "")
+                        + $"，[yellow]{manual.Count} 个仍需处理[/]"
+                        + (errors.Count > 0 ? $"（其中 [red]{errors.Count} 个出错[/]）" : "")
+                        + (batch.Skipped.Count > 0 ? $"，{batch.Skipped.Count} 个已跳过" : "")
                 );
                 foreach (var e in errors)
                     AnsiConsole.MarkupLine($"  [red]{Markup.Escape(e)}[/]");

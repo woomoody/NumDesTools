@@ -13,7 +13,7 @@ internal static class FormalTableLookupFallback
         string,
         IReadOnlyList<string>
     > DefaultBackupCandidatesProvider = (backupRoot, liveFileName) =>
-        ActivityDataBackupTool.FindAllBackups(backupRoot, liveFileName);
+        ActivityDataBackupTool.FindAllBackupsForLookup(backupRoot, liveFileName);
 
     internal static int FindKeyCol(
         string activeWorkbookPath,
@@ -29,18 +29,18 @@ internal static class FormalTableLookupFallback
             activeWorkbookPath,
             targetWorkbook,
             path =>
-                LookupQueryCache.FindKeyCol(
+                LookupQueryCache.FindKeyColResult(
                     activeWorkbookPath,
                     path,
                     row,
                     searchValue,
                     targetSheet
                 ),
-            -1,
+            new LookupQueryCache.Result(false, -1, null),
             rootsProvider,
             liveFileFinder,
             backupCandidatesProvider
-        );
+        ).Position;
 
     internal static int FindKeyRow(
         string activeWorkbookPath,
@@ -56,18 +56,18 @@ internal static class FormalTableLookupFallback
             activeWorkbookPath,
             targetWorkbook,
             path =>
-                LookupQueryCache.FindKeyRow(
+                LookupQueryCache.FindKeyRowResult(
                     activeWorkbookPath,
                     path,
                     col,
                     searchValue,
                     targetSheet
                 ),
-            -1,
+            new LookupQueryCache.Result(false, -1, null),
             rootsProvider,
             liveFileFinder,
             backupCandidatesProvider
-        );
+        ).Position;
 
     internal static string FindKeyColToRow(
         string activeWorkbookPath,
@@ -84,7 +84,7 @@ internal static class FormalTableLookupFallback
             activeWorkbookPath,
             targetWorkbook,
             path =>
-                LookupQueryCache.FindKeyColToRow(
+                LookupQueryCache.FindKeyColToRowResult(
                     activeWorkbookPath,
                     path,
                     row,
@@ -92,11 +92,11 @@ internal static class FormalTableLookupFallback
                     searchValue,
                     targetSheet
                 ),
-            "Error未找到",
+            new LookupQueryCache.Result(false, -1, "Error未找到"),
             rootsProvider,
             liveFileFinder,
             backupCandidatesProvider
-        );
+        ).Text!;
 
     internal static string FindKeyRowToCol(
         string activeWorkbookPath,
@@ -113,7 +113,7 @@ internal static class FormalTableLookupFallback
             activeWorkbookPath,
             targetWorkbook,
             path =>
-                LookupQueryCache.FindKeyRowToCol(
+                LookupQueryCache.FindKeyRowToColResult(
                     activeWorkbookPath,
                     path,
                     col,
@@ -121,26 +121,26 @@ internal static class FormalTableLookupFallback
                     searchValue,
                     targetSheet
                 ),
-            "Error未找到",
+            new LookupQueryCache.Result(false, -1, "Error未找到"),
             rootsProvider,
             liveFileFinder,
             backupCandidatesProvider
-        );
+        ).Text!;
 
     internal static void ResetBackupCandidateCache() => LookupQueryCache.Clear();
 
-    private static TResult Lookup<TResult>(
+    private static LookupQueryCache.Result Lookup(
         string activeWorkbookPath,
         string targetWorkbook,
-        Func<string, TResult> workbookQuery,
-        TResult notFound,
+        Func<string, LookupQueryCache.Result> workbookQuery,
+        LookupQueryCache.Result notFound,
         Func<(string BackupRoot, string LiveRoot)>? rootsProvider,
         Func<string, string, string?>? liveFileFinder,
         Func<string, string, IReadOnlyList<string>>? backupCandidatesProvider
     )
     {
         rootsProvider ??= ActivityDataBackupTool.LoadRoots;
-        liveFileFinder ??= ActivityDataBackupTool.FindFileUnder;
+        liveFileFinder ??= FindLiveFile;
         backupCandidatesProvider ??= DefaultBackupCandidatesProvider;
 
         var workbookName = Path.GetFileName(targetWorkbook);
@@ -159,7 +159,7 @@ internal static class FormalTableLookupFallback
         {
             if (
                 TryQueryWorkbook(candidate, workbookQuery, out var result)
-                && !EqualityComparer<TResult>.Default.Equals(result, notFound)
+                && result.Found
             )
                 return result;
         }
@@ -181,12 +181,34 @@ internal static class FormalTableLookupFallback
         {
             if (
                 TryQueryWorkbook(backupPath, workbookQuery, out var result)
-                && !EqualityComparer<TResult>.Default.Equals(result, notFound)
+                && result.Found
             )
                 return result;
         }
 
         return notFound;
+    }
+
+    private static string? FindLiveFile(string root, string fileName) =>
+        FindLiveFile(root, fileName, File.GetAttributes,
+            (directory, pattern) => Directory.EnumerateFiles(directory, pattern, SearchOption.AllDirectories));
+
+    // Only a confirmed missing root is a miss; access, enumeration and device failures
+    // must reach the caller instead of silently selecting a different project or backup.
+    internal static string? FindLiveFile(
+        string root,
+        string fileName,
+        Func<string, FileAttributes> getAttributes,
+        Func<string, string, IEnumerable<string>> enumerateFiles
+    )
+    {
+        FileAttributes attributes;
+        try { attributes = getAttributes(root); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        if ((attributes & FileAttributes.Directory) == 0)
+            throw new IOException($"Live table root is not a directory: {root}");
+        return enumerateFiles(root, fileName).FirstOrDefault();
     }
 
     private static List<string> BuildPrimaryCandidates(
@@ -239,17 +261,25 @@ internal static class FormalTableLookupFallback
     )
     {
         result = default!;
-        if (!File.Exists(workbookPath))
-            return false;
-
+        FileAttributes attributes;
         try
         {
-            result = workbookQuery(workbookPath);
-            return true;
+            attributes = File.GetAttributes(workbookPath);
         }
-        catch
+        catch (FileNotFoundException)
         {
             return false;
         }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        if ((attributes & FileAttributes.Directory) != 0)
+            throw new IOException($"Workbook candidate is a directory: {workbookPath}");
+
+        // An unreadable or invalid candidate is not a confirmed miss. Do not silently
+        // return an older backup (or a not-found sentinel) after a failed query.
+        result = workbookQuery(workbookPath);
+        return true;
     }
 }

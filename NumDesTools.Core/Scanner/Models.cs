@@ -123,8 +123,8 @@ public class KnowledgeBase
     public List<KnowledgeEntry> GetEntries(string typeKey)
     {
         if (!Types.TryGetValue(typeKey, out var token)) return [];
-        try { return token.ToObject<List<KnowledgeEntry>>() ?? []; }
-        catch { return []; }
+        return token.ToObject<List<KnowledgeEntry>>()
+            ?? throw new JsonSerializationException($"Knowledge entries for '{typeKey}' are null.");
     }
 
     public void SetEntries(string typeKey, List<KnowledgeEntry> entries)

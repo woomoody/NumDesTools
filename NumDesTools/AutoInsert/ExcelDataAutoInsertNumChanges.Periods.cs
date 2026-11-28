@@ -18,6 +18,7 @@ public partial class ExcelDataAutoInsertNumChanges
         if (exportAll)
         {
             Exception exportError = null;
+            var completedPeriods = new List<string>();
             try
             {
                 for (var i = activityRank; i <= activityRankCount; i++)
@@ -25,7 +26,18 @@ public partial class ExcelDataAutoInsertNumChanges
                     setActivityRank(i);
                     calculateDependencies();
                     var data = readData();
-                    SetNumChangesData(data);
+                    try
+                    {
+                        SetNumChangesData(data);
+                    }
+                    catch (NumChangesWriteException error)
+                    {
+                        var completed = completedPeriods.Count == 0 ? "无" : string.Join("；", completedPeriods);
+                        throw new NumChangesWriteException(
+                            $"第 {i} 期失败：{error.Message}。已完成期及其已保存文件：{completed}；后续期未执行。", error
+                        );
+                    }
+                    completedPeriods.Add($"第 {i} 期（已保存文件：{(_lastSavedFiles.Count == 0 ? "无" : string.Join("、", _lastSavedFiles))}）");
                 }
             }
             catch (Exception error)

@@ -146,11 +146,14 @@ internal class Program
     }
 
     [STAThread]
-    static async Task<int> Main(string[] args)
+    static Task<int> Main(string[] args) =>
+        Dispatch(args, Environment.UserInteractive && !Console.IsInputRedirected, GitUserAuth.EnsureAuthorized);
+
+    // Production and tests share the full argument/auth gate and command dispatch.
+    internal static async Task<int> Dispatch(string[] args, bool interactiveConsole, Func<bool, bool> authorize)
     {
         Console.OutputEncoding = Encoding.UTF8;
-        var earlyExit = PrepareInvocation(args, Environment.UserInteractive && !Console.IsInputRedirected,
-            GitUserAuth.EnsureAuthorized, out var commandArgs);
+        var earlyExit = PrepareInvocation(args, interactiveConsole, authorize, out var commandArgs);
         if (earlyExit.HasValue)
             return earlyExit.Value;
         args = commandArgs;
@@ -514,8 +517,7 @@ internal class Program
                 Console.WriteLine("[ERROR] 用法：--write-activity <write_plan.json>");
                 return 1;
             }
-            ActivityWriter.RunFromFile(args[idx + 1]);
-            return 0;
+            return ActivityWriter.RunFromFile(args[idx + 1]).IsSuccess ? 0 : 1;
         }
 
         bool releaseMode = args.Contains("--release");
@@ -594,8 +596,7 @@ internal class Program
                 Console.WriteLine("[INFO] 使用 --release 参数启动可开启写入飞书缺陷评论。");
                 return 0;
             }
-            await ScanOrchestrator.WriteToFeishu(pending, confirmMode, "[缺陷评论]");
-            return 0;
+            return await ScanOrchestrator.WriteToFeishu(pending, confirmMode, "[缺陷评论]") ? 0 : 1;
         }
 
         if (itemIds != null || fetchAll)
@@ -618,7 +619,7 @@ internal class Program
             );
             if (pending.Count > 0)
             {
-                await ScanOrchestrator.PromptAndWrite(pending, releaseMode, confirmMode);
+                var writeSucceeded = await ScanOrchestrator.PromptAndWrite(pending, releaseMode, confirmMode);
                 if (summaryXlsx is not null)
                     await ReportGenerator.GenerateSummaryAsync(
                         summaryXlsx,
@@ -627,6 +628,8 @@ internal class Program
                         TypeSafeConfig.ApiKey,
                         TypeSafeConfig.Endpoint
                     );
+                if (!writeSucceeded)
+                    return 1;
             }
             else
                 Console.WriteLine("[INFO] 无待写入项。");

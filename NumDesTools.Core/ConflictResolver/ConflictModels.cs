@@ -190,20 +190,14 @@ public class RowConflict : INotifyPropertyChanged
     public RowOrigin Origin { get; init; } = RowOrigin.Unknown;
 
     public string DiffTypeBadge =>
-        DiffType switch
+        !IsResolved && DiffType is RowDiffType.OnlyOurs or RowDiffType.OnlyTheirs
+            ? "删除与修改冲突，需选边"
+            : DiffType switch
         {
-            RowDiffType.OnlyOurs => Origin switch
-            {
-                RowOrigin.AddedByOurs => "我方新增 ✓（已选保留）",
-                RowOrigin.DeletedByTheirs => "对方删除 ✓（已选接受）",
-                _ => "仅我有",
-            },
-            RowDiffType.OnlyTheirs => Origin switch
-            {
-                RowOrigin.AddedByTheirs => "对方新增 ✓（已选保留）",
-                RowOrigin.DeletedByOurs => "我方删除 ✓（已选接受）",
-                _ => "仅对方有",
-            },
+            RowDiffType.OnlyOurs =>
+                $"{(Origin == RowOrigin.AddedByOurs ? "我方新增" : Origin == RowOrigin.DeletedByTheirs ? "对方删除" : "仅我有")} ✓（已选{(RowChoice == ConflictChoice.Ours ? "保留" : "删除")}）",
+            RowDiffType.OnlyTheirs =>
+                $"{(Origin == RowOrigin.AddedByTheirs ? "对方新增" : Origin == RowOrigin.DeletedByOurs ? "我方删除" : "仅对方有")} ✓（已选{(RowChoice == ConflictChoice.Theirs ? "保留" : "删除")}）",
             RowDiffType.Same => "相同",
             _ => $"冲突 {Cells.Count} 列",
         };
@@ -224,6 +218,12 @@ public class RowConflict : INotifyPropertyChanged
         }
     }
 
+    /// <summary>删改冲突不允许沿用自动行选择，必须由用户实际选边。</summary>
+    public bool RequireExplicitRowChoice
+    {
+        init { if (value) _rowChoiceExplicit = false; }
+    }
+
     public ConflictChoice RowChoice
     {
         get => _rowChoice;
@@ -234,11 +234,13 @@ public class RowConflict : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(RowChoiceOurs));
             OnPropertyChanged(nameof(RowChoiceTheirs));
+            OnPropertyChanged(nameof(IsResolved));
+            OnPropertyChanged(nameof(DiffTypeBadge));
         }
     }
     public bool RowChoiceOurs
     {
-        get => RowChoice == ConflictChoice.Ours;
+        get => _rowChoiceExplicit && RowChoice == ConflictChoice.Ours;
         set
         {
             if (value)
@@ -247,7 +249,7 @@ public class RowConflict : INotifyPropertyChanged
     }
     public bool RowChoiceTheirs
     {
-        get => RowChoice == ConflictChoice.Theirs;
+        get => _rowChoiceExplicit && RowChoice == ConflictChoice.Theirs;
         set
         {
             if (value)

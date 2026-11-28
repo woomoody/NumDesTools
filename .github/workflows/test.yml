@@ -55,6 +55,28 @@ jobs:
           --results-directory "${{ runner.temp }}/numdestools-results/ui"
           --logger "trx;LogFileName=ui.trx"
 
+      # This independent project is not in the solution's restore graph.
+      - name: Restore Windows Scanner TxF test dependencies
+        shell: pwsh
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/scanner-txf-packages
+          DOTNET_CLI_HOME: ${{ runner.temp }}/scanner-txf-restore-home
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+        run: |
+          dotnet restore tests/ActivityWriterRaceTests/ActivityWriterRaceTests.csproj --artifacts-path "${{ runner.temp }}/scanner-txf-artifacts" --disable-parallel --disable-build-servers -m:1 -p:NuGetAudit=false -p:EnablePackaging=false -p:RunPostBuildEvent=Never -p:RunExcelDnaBuild=false -p:RunExcelDnaPack=false -p:RunExcelDnaClean=false -p:RunExcelDnaSetDebuggerOptions=false -p:ConflictMenuPackagingInnerBuild=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows Scanner TxF synthetic tests
+        shell: pwsh
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/scanner-txf-packages
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python tools/tests/test_scanner_txf_ci_contract.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/scanner_txf_ci.py --artifacts "${{ runner.temp }}/scanner-txf-artifacts"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # Real safety scripts run only in disposable trees, with external builders stubbed.
       - name: Python deployment and packaging sandbox tests
         shell: pwsh
@@ -77,10 +99,14 @@ jobs:
           "Safe synthetic/unit tests only. LocalData real-workbook tests were NOT RUN (Category!=LocalData)." >> $env:GITHUB_STEP_SUMMARY
           "Packaging/deployment safety tests use disposable sandboxes and external-command stubs only." >> $env:GITHUB_STEP_SUMMARY
           "Excel GUI/COM host validation, real-table benchmarks, real packaging and real deployment were NOT RUN." >> $env:GITHUB_STEP_SUMMARY
+          "Scanner TxF gate, when reached, requires 72 synthetic tests including the synthetic VBA old-versus-TxF regression, and excludes only the two ACL tests." >> $env:GITHUB_STEP_SUMMARY
+          "ACL/permission behavior, real Excel, and the formal Scanner CLI/real authorization were NOT RUN by the Scanner TxF gate." >> $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: safe-test-results
-          path: ${{ runner.temp }}/numdestools-results/**/*.trx
+          path: |
+            ${{ runner.temp }}/numdestools-results/**/*.trx
+            ${{ runner.temp }}/scanner-txf-ci-*/results/*.trx
           if-no-files-found: warn

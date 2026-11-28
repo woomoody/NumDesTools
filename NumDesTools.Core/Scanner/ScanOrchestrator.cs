@@ -6,6 +6,9 @@ namespace NumDesTools.Scanner;
 
 internal static class ScanOrchestrator
 {
+    private const string NoPermissionSkipReason = "无编辑权限";
+    private const string UnmatchedKeywordSkipReason = "标题关键词未匹配到已知配置规则";
+
     internal static async Task<List<PendingItem>> ScanStoriesAsync(
         ActivityTableRules rules,
         ActivityTypeIndex typeIndex,
@@ -104,7 +107,7 @@ internal static class ScanOrchestrator
                     ItemType = "story",
                     OriginalDesc = s.Desc,
                     SkipComment = noPerm,
-                    SkipReason = noPerm ? "无编辑权限" : "",
+                    SkipReason = noPerm ? NoPermissionSkipReason : "",
                 }
             );
         }
@@ -202,8 +205,8 @@ internal static class ScanOrchestrator
             var noPerm = noPermItems?.Contains(issue.Id) == true;
             var skipWrite = noPerm || !hintMatched;
             var skipReason = noPerm
-                ? "无编辑权限"
-                : (hintMatched ? "" : "标题关键词未匹配到已知配置规则");
+                ? NoPermissionSkipReason
+                : (hintMatched ? "" : UnmatchedKeywordSkipReason);
 
             if (noPerm)
                 Console.WriteLine($"  新增缺陷（无写入权限）：{Helpers.Truncate(issue.Name, 40)}");
@@ -247,7 +250,7 @@ internal static class ScanOrchestrator
         return pending;
     }
 
-    internal static async Task PromptAndWrite(
+    internal static async Task<bool> PromptAndWrite(
         List<PendingItem> pending,
         bool releaseMode,
         bool confirmMode
@@ -278,17 +281,23 @@ internal static class ScanOrchestrator
         {
             Console.WriteLine("[INFO] 测试模式，以上为分析结果，不执行写入。");
             Console.WriteLine("[INFO] 使用 --release 参数启动可开启写入。");
-            return;
+            return true;
         }
-        await WriteToFeishu(pending, confirmMode, "[需求评论]");
+        return await WriteToFeishu(pending, confirmMode, "[需求评论]");
     }
 
-    internal static async Task WriteToFeishu(
+    private sealed class ScannerProgressAfterRemoteException(string message, Exception inner) : IOException(message, inner);
+
+    internal static async Task<bool> WriteToFeishu(
         List<PendingItem> pending,
         bool confirmMode,
-        string label
+        string label,
+        string? noPermissionPath = null,
+        string? writtenPath = null
     )
     {
+        noPermissionPath ??= Helpers.NoPermItemsPath;
+        writtenPath ??= Helpers.WrittenItemsPath;
         string answer;
         if (confirmMode)
         {
@@ -308,7 +317,7 @@ internal static class ScanOrchestrator
             catch (OperationCanceledException)
             {
                 Console.WriteLine("\n[INFO] 超时，本次不写入。");
-                return;
+                return true;
             }
             answer = (input ?? "").Trim().ToLower();
         }
@@ -316,19 +325,26 @@ internal static class ScanOrchestrator
         if (answer != "y")
         {
             Console.WriteLine("[INFO] 已取消。");
-            return;
+            return true;
         }
 
-        var noPermItems = Helpers.LoadSet(Helpers.NoPermItemsPath);
+        var noPermItems = Helpers.LoadSet(noPermissionPath);
 
-        int skipped = pending.Count(p => p.SkipComment);
-        int noPerm = pending.Count(p => !p.SkipComment && noPermItems.Contains(p.Id));
-        if (skipped > 0)
-            Console.WriteLine($"[INFO] 跳过 {skipped} 条关键词未命中的缺陷（仅报告不写飞书）");
+        // Match the write loop's priority: an explicit SkipComment is decided before
+        // the freshly loaded no-permission set is consulted.
+        int noPerm = pending.Count(p => p.SkipComment
+            ? p.SkipReason == NoPermissionSkipReason
+            : noPermItems.Contains(p.Id));
+        int unmatched = pending.Count(p => p.SkipComment && p.SkipReason == UnmatchedKeywordSkipReason);
+        int otherSkipped = pending.Count(p => p.SkipComment && p.SkipReason != NoPermissionSkipReason && p.SkipReason != UnmatchedKeywordSkipReason);
+        if (unmatched > 0)
+            Console.WriteLine($"[INFO] 跳过 {unmatched} 条关键词未命中的缺陷（仅报告不写飞书）");
         if (noPerm > 0)
             Console.WriteLine(
-                $"[INFO] 跳过 {noPerm} 条无编辑权限的工作项（已记录在 no_permission_items.json）"
+                $"[INFO] 跳过 {noPerm} 条无编辑权限的工作项（仅报告不写飞书）"
             );
+        if (otherSkipped > 0)
+            Console.WriteLine($"[INFO] 跳过 {otherSkipped} 条其他原因不写入的工作项（仅报告不写飞书）");
 
         Console.WriteLine("\n[INFO] 开始写入飞书正文...");
         int ok = 0,
@@ -366,15 +382,21 @@ internal static class ScanOrchestrator
                     : $"{humanPart}\n\n---\n\n{item.Comment}";
 
                 await FeishuMcpClient.UpdateTextField(item.Id, typeKey, fieldKey, fullDesc);
-                Helpers.SaveSet(Helpers.WrittenItemsPath, item.Id);
+                try { Helpers.SaveSet(writtenPath, item.Id); }
+                catch (Exception stateError)
+                {
+                    throw new ScannerProgressAfterRemoteException(
+                        $"Partial success: 飞书更新接口已成功返回，但本地进度保存失败（{writtenPath}，工作项 {item.Id}）。请先核对远端及本地状态；不要盲目重试。", stateError);
+                }
                 Console.WriteLine($"  [OK] {Helpers.Truncate(item.Name, 50)}");
                 ok++;
             }
+            catch (ScannerProgressAfterRemoteException) { throw; }
             catch (Exception ex)
             {
                 if (Helpers.IsPermissionError(ex))
                 {
-                    Helpers.SaveSet(Helpers.NoPermItemsPath, item.Id, overwriteExisting: false);
+                    Helpers.SaveSet(noPermissionPath, item.Id, overwriteExisting: false);
                     noPermItems.Add(item.Id);
                     Console.WriteLine(
                         $"  [无权限] {Helpers.Truncate(item.Name, 50)}（已记录，后续自动跳过写入）"
@@ -388,6 +410,7 @@ internal static class ScanOrchestrator
             }
         }
         Console.WriteLine($"\n[INFO] 写入完成：成功 {ok}，失败 {fail}");
+        return fail == 0;
     }
 
     internal static void WarnIfConfigDirty(ActivityTableRules rules)

@@ -117,7 +117,14 @@ public static class XlsxMergeDriver
             foreach (var row in sheet.Rows)
             {
                 if (row.DiffType != RowDiffType.Modified)
+                {
+                    if (row.DiffType != RowDiffType.Same && !row.IsResolved)
+                    {
+                        result.ManualRows++;
+                        result.Conflicts.Add($"行 {row.RowKey}: 删除与修改冲突，需要人工选边");
+                    }
                     continue;
+                }
                 if (row.IsResolved)
                 {
                     result.AutoMergedRows++;

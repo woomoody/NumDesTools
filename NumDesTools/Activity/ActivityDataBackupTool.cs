@@ -341,8 +341,12 @@ internal static class ActivityDataBackupTool
             return;
         }
 
+        if (!delete && !TryValidateRestoreBackupRoot(backupRoot))
+            return;
+
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
         var tableNotes = new List<string>();
+        var restoreSkippedActivities = new HashSet<Activity>();
         var previewLines = new List<string>();
         var plans =
             new List<(
@@ -365,18 +369,22 @@ internal static class ActivityDataBackupTool
             if (livePath is null)
             {
                 tableNotes.Add($"[{table}] 在正式表根目录「{liveRoot}」下没找到，跳过。");
+                if (!delete)
+                    restoreSkippedActivities.UnionWith(ranges.Select(r => r.a));
                 continue;
             }
 
             var backupCandidates = new List<string>();
             if (!delete)
             {
-                backupCandidates = FindAllBackups(backupRoot, table);
+                if (!TryFindRestoreBackups(backupRoot, table, out backupCandidates))
+                    return;
                 if (backupCandidates.Count == 0)
                 {
                     tableNotes.Add(
                         $"[{table}] 在备份根目录「{backupRoot}」下没找到对应备份文件，跳过。"
                     );
+                    restoreSkippedActivities.UnionWith(ranges.Select(r => r.a));
                     continue;
                 }
             }
@@ -390,18 +398,38 @@ internal static class ActivityDataBackupTool
         {
             foreach (var table in new[] { "Type.xlsx", "Icon.xlsx" })
             {
-                if (plans.Any(p => p.Table == table))
+                var existingPlan = plans.Find(p => p.Table == table);
+                if (existingPlan.Table != null)
+                {
+                    if (!delete)
+                    {
+                        var uncovered = itemPlan.Ranges
+                            .Where(r => !existingPlan.Ranges.Any(existing => existing.Activity == r.Activity))
+                            .Select(r => r.Activity)
+                            .ToList();
+                        if (uncovered.Count > 0)
+                        {
+                            restoreSkippedActivities.UnionWith(uncovered);
+                            tableNotes.Add($"[{table}] 现有计划未覆盖活动 {string.Join("、", uncovered.Select(a => a.Id))}，这些活动不标记已还原。");
+                        }
+                    }
                     continue;
+                }
                 var livePath = FindFileUnder(liveRoot, table);
                 if (livePath is null)
                 {
                     tableNotes.Add($"[{table}] 在正式表根目录下没找到，跳过。");
+                    if (!delete)
+                        restoreSkippedActivities.UnionWith(itemPlan.Ranges.Select(r => r.Activity));
                     continue;
                 }
-                var backupCandidates = !delete ? FindAllBackups(backupRoot, table) : [];
+                var backupCandidates = new List<string>();
+                if (!delete && !TryFindRestoreBackups(backupRoot, table, out backupCandidates))
+                    return;
                 if (!delete && backupCandidates.Count == 0)
                 {
                     tableNotes.Add($"[{table}] 在备份根目录下没找到备份文件，跳过。");
+                    restoreSkippedActivities.UnionWith(itemPlan.Ranges.Select(r => r.Activity));
                     continue;
                 }
                 plans.Add((table, livePath, backupCandidates, itemPlan.Ranges));
@@ -471,6 +499,8 @@ internal static class ActivityDataBackupTool
         var deletableIds = deletableIdsByActivity.Values.SelectMany(ids => ids).ToHashSet();
 
         var planResults = new (string Summary, string MismatchDetail)[plans.Count];
+        var restoredByPlan = plans.Select(_ => new HashSet<Activity>()).ToArray();
+        Exception? restoreFailure = null;
         var parallelPlans = plans
             .Select((plan, index) => (plan, index))
             .Where(x => x.plan.Ranges.Count > ParallelThreshold)
@@ -480,34 +510,43 @@ internal static class ActivityDataBackupTool
             .Where(x => x.plan.Ranges.Count <= ParallelThreshold)
             .ToList();
 
-        Parallel.ForEach(
-            parallelPlans,
-            item =>
+        try
+        {
+            Parallel.ForEach(
+                parallelPlans,
+                item =>
+                {
+                    var (table, livePath, backupCandidates, ranges) = item.plan;
+                    planResults[item.index] = delete
+                        ? ApplyDeleteFiltered(table, livePath, ranges, deletableIds, preservedDetails)
+                        : (
+                            ApplyRestore(
+                                table,
+                                livePath,
+                                backupCandidates,
+                                ranges,
+                                deletableIdsByActivity,
+                                restoredByPlan[item.index]
+                            ),
+                            ""
+                        );
+                }
+            );
+            foreach (var (plan, index) in sequentialPlans)
             {
-                var (table, livePath, backupCandidates, ranges) = item.plan;
-                planResults[item.index] = delete
+                var (table, livePath, backupCandidates, ranges) = plan;
+                planResults[index] = delete
                     ? ApplyDeleteFiltered(table, livePath, ranges, deletableIds, preservedDetails)
                     : (
-                        ApplyRestore(
-                            table,
-                            livePath,
-                            backupCandidates,
-                            ranges,
-                            deletableIdsByActivity
-                        ),
+                        ApplyRestore(table, livePath, backupCandidates, ranges, deletableIdsByActivity, restoredByPlan[index]),
                         ""
                     );
             }
-        );
-        foreach (var (plan, index) in sequentialPlans)
+        }
+        catch (Exception ex) when (!delete)
         {
-            var (table, livePath, backupCandidates, ranges) = plan;
-            planResults[index] = delete
-                ? ApplyDeleteFiltered(table, livePath, ranges, deletableIds, preservedDetails)
-                : (
-                    ApplyRestore(table, livePath, backupCandidates, ranges, deletableIdsByActivity),
-                    ""
-                );
+            // Keep the existing abort-on-exception ordering, but retain successful file outcomes.
+            restoreFailure = ex;
         }
 
         var resultLines = planResults.Select(r => r.Summary).ToList();
@@ -527,7 +566,41 @@ internal static class ActivityDataBackupTool
                 mismatchDetails.AddRange(followUpWarnings);
         }
 
-        UpdateStatusColumn(activities, delete ? "已删除" : "已还原");
+        if (delete)
+        {
+            UpdateStatusColumn(activities, "已删除");
+        }
+        else
+        {
+            // A row is restored only if every applicable planned table completed it, and
+            // none of its explicitly requested or Item-derived tables was skipped.
+            var restored = activities.Where(activity =>
+                !restoreSkippedActivities.Contains(activity)
+                && plans.Any(plan => plan.Ranges.Any(r => r.Activity == activity))
+                && plans.Select((plan, index) => (plan, index)).All(item =>
+                    !item.plan.Ranges.Any(r => r.Activity == activity)
+                    || restoredByPlan[item.index].Contains(activity)
+                )
+            ).ToList();
+            try
+            {
+                if (restored.Count > 0)
+                    UpdateStatusColumn(restored, "已还原");
+            }
+            catch (Exception ex)
+            {
+                if (restoreFailure is not null)
+                    throw new AggregateException("还原中断，部分工作簿可能已保存，活动状态可能部分写回。", restoreFailure, ex);
+                throw new InvalidOperationException("还原文件可能已保存，活动状态写回失败且可能部分写回。", ex);
+            }
+            if (restoreFailure is not null)
+                throw new InvalidOperationException("还原中断，部分工作簿可能已保存；请检查结果后重试。", restoreFailure);
+            var notMarked = activities.Where(a => !restored.Contains(a)).Select(a => a.Id).ToList();
+            if (notMarked.Count > 0)
+                resultLines.Add($"未标记已还原的活动：{string.Join("、", notMarked)}");
+            if (tableNotes.Count > 0)
+                resultLines.Add("跳过或未覆盖：\n" + string.Join("\n", tableNotes));
+        }
 
         if (mismatchDetails.Count > 0)
         {
@@ -536,7 +609,7 @@ internal static class ActivityDataBackupTool
         }
 
         UI.ActivityBackupReportWindow.ShowResult(
-            delete ? "大文件备份 - 删除完成" : "大文件备份 - 还原完成",
+            delete ? "大文件备份 - 删除完成" : "大文件备份 - 还原结果",
             string.Join("\n", resultLines)
         );
     }
@@ -811,7 +884,8 @@ internal static class ActivityDataBackupTool
         string livePath,
         List<string> backupCandidates,
         List<(Activity Activity, string Start, string End)> ranges,
-        Dictionary<Activity, HashSet<string>>? deletableIdsByActivity = null
+        Dictionary<Activity, HashSet<string>>? deletableIdsByActivity = null,
+        ISet<Activity>? restoredActivities = null
     )
     {
         deletableIdsByActivity ??= [];
@@ -832,10 +906,13 @@ internal static class ActivityDataBackupTool
         var notFoundIdsByActivity = new List<string>();
         var notFoundActivities = new List<string>();
         var fallbackUsed = new List<string>();
+        var completed = new HashSet<Activity>();
+        var incomplete = new HashSet<Activity>();
         try
         {
             foreach (var (activity, start, end) in ranges)
             {
+                var writesBefore = totalUpdates + totalInserts;
                 if (
                     deletableIdsByActivity.TryGetValue(activity, out var targetIds)
                     && targetIds.Count > 0
@@ -878,9 +955,16 @@ internal static class ActivityDataBackupTool
                         remaining.ExceptWith(foundHere);
                     }
                     if (remaining.Count > 0)
+                    {
                         notFoundIdsByActivity.Add(
                             $"{activity.Id}（{string.Join("、", remaining)}）"
                         );
+                        incomplete.Add(activity);
+                    }
+                    else if (totalUpdates + totalInserts > writesBefore)
+                        completed.Add(activity);
+                    else
+                        incomplete.Add(activity);
                     continue;
                 }
 
@@ -912,6 +996,7 @@ internal static class ActivityDataBackupTool
                 if (matchedSheet is null)
                 {
                     notFoundActivities.Add(activity.Id);
+                    incomplete.Add(activity);
                     continue;
                 }
                 if (matchedIndex > 0)
@@ -936,6 +1021,10 @@ internal static class ActivityDataBackupTool
                 );
                 totalUpdates += legacyUpdates;
                 totalInserts += legacyInserts;
+                if (legacyUpdates + legacyInserts > 0)
+                    completed.Add(activity);
+                else
+                    incomplete.Add(activity);
             }
         }
         finally
@@ -949,6 +1038,9 @@ internal static class ActivityDataBackupTool
             && !XlsxCrossSync.SaveWithFriendlyError(livePkg, livePath, "大文件备份")
         )
             return $"[{table}] 保存失败（文件被占用）。";
+
+        completed.ExceptWith(incomplete);
+        restoredActivities?.UnionWith(completed);
 
         var notFoundNote =
             notFoundIdsByActivity.Count > 0
@@ -1009,10 +1101,80 @@ internal static class ActivityDataBackupTool
     // backup 文件名约定 {stem}_backup_{yyyy-M-d}.xlsx（月份/日期不强制补 0），同一个表可能有多份不同日期的备份。
     // 这里也兼容老的零补齐命名，按修改时间从新到旧排好序返回，ApplyRestore 会按这个顺序试，最新那份没有
     // 这段 id 区间就换下一份。
+    private static bool TryValidateRestoreBackupRoot(string root)
+    {
+        try
+        {
+            _ = BackupRootExists(root, null);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            ReportRestoreBackupFailure(ex);
+            return false;
+        }
+    }
+
+    private static void ReportRestoreBackupFailure(Exception ex) =>
+        MessageBox.Show($"备份根目录读取失败，未开始还原：{ex.Message}", "大文件备份 - 还原失败");
+
+    private static bool TryFindRestoreBackups(string root, string table, out List<string> candidates)
+    {
+        try
+        {
+            candidates = FindAllBackups(root, table);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            ReportRestoreBackupFailure(ex);
+            candidates = [];
+            return false;
+        }
+    }
+
     internal static List<string> FindAllBackups(string backupRoot, string liveFileName)
     {
-        if (!Directory.Exists(backupRoot))
+        if (string.IsNullOrWhiteSpace(backupRoot))
             return [];
+        return FindAllBackupsForLookup(backupRoot, liveFileName);
+    }
+
+    // UDF lookup must distinguish a confirmed absent root from access/device failures.
+    // Do not re-check with Directory.Exists after the probe: it suppresses those failures.
+    internal static List<string> FindAllBackupsForLookup(
+        string backupRoot,
+        string liveFileName,
+        Func<string, FileAttributes>? getAttributes = null
+    )
+    {
+        if (!BackupRootExists(backupRoot, getAttributes))
+            return [];
+        return EnumerateBackups(backupRoot, liveFileName);
+    }
+
+    private static bool BackupRootExists(string backupRoot, Func<string, FileAttributes>? getAttributes)
+    {
+        FileAttributes attributes;
+        try
+        {
+            attributes = (getAttributes ?? File.GetAttributes)(backupRoot);
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        if ((attributes & FileAttributes.Directory) == 0)
+            throw new IOException($"Backup table root is not a directory: {backupRoot}");
+        return true;
+    }
+
+    private static List<string> EnumerateBackups(string backupRoot, string liveFileName)
+    {
         var stem = Path.GetFileNameWithoutExtension(liveFileName);
         var extension = Path.GetExtension(liveFileName);
         return Directory

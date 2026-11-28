@@ -89,7 +89,6 @@ public sealed class ActivityWriterFreshnessTests : IDisposable
     {
         var path = Fixture();
         var second = Op(path, "one", "two");
-        second.Overrides["missing-field"] = "warn-before-save";
         var lines = new List<string>();
         var metrics = new ActivityWriterPerformanceMetrics();
         byte[]? externallySaved = null;
@@ -106,13 +105,16 @@ public sealed class ActivityWriterFreshnessTests : IDisposable
             line =>
             {
                 lines.Add(line);
-                if (line.Contains("[WARN]"))
+                if (line.Contains("[FAIL]"))
+                    Assert.Equal(externallySaved, File.ReadAllBytes(path));
+            },
+            operation =>
+            {
+                if (ReferenceEquals(operation, second))
                 {
                     ExternalEdit(path);
                     externallySaved = File.ReadAllBytes(path);
                 }
-                if (line.Contains("[FAIL]"))
-                    Assert.Equal(externallySaved, File.ReadAllBytes(path));
             }
         );
 
@@ -279,7 +281,6 @@ public sealed class ActivityWriterFreshnessTests : IDisposable
         WritePlan Plan(string path)
         {
             var second = Op(path, "seed", "two");
-            second.Overrides["missing-field"] = "retain-warning";
             return new()
             {
                 Operations =

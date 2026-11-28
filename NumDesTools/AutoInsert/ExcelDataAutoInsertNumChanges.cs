@@ -11,6 +11,14 @@ public partial class ExcelDataAutoInsertNumChanges
     private readonly Action<string> _log;
     private readonly Action<string> _error;
     private readonly NumChangesPerformanceMetrics _metrics;
+    private readonly List<string> _lastSavedFiles = new();
+
+    private sealed class NumChangesWriteException(string message, Exception inner = null)
+        : Exception(message, inner);
+
+    private NumChangesWriteException WriteFailure(string message) => new(
+        $"数值替换失败：{message}。本次已保存文件：{(_lastSavedFiles.Count == 0 ? "无" : string.Join("、", _lastSavedFiles))}；已保存内容不会自动回滚。"
+    );
 
     public ExcelDataAutoInsertNumChanges()
     {
@@ -73,6 +81,7 @@ public partial class ExcelDataAutoInsertNumChanges
 
     public void SetNumChangesData(Dictionary<string, (List<object>, List<List<object>>)> data)
     {
+        _lastSavedFiles.Clear();
         if (_excelPath == null)
         {
             var wk = AppServices.App.ActiveWorkbook;
@@ -111,9 +120,13 @@ public partial class ExcelDataAutoInsertNumChanges
                 var keyTargetCol = excelObj.FindFromCol(sheetTarget, 2, keyTarget);
                 if (keyIndexCol == -1 || keyTargetCol == -1)
                 {
-                    _error(workBookName + "*找不到字段");
-                    return;
+                    var message = $"{workBookName} 找不到字段：{(keyIndexCol == -1 ? keyIndex : keyTarget)}";
+                    _error(message);
+                    throw WriteFailure(message);
                 }
+
+                var declaredType = NumChangesDeclaredType.BaseType(sheetTarget.Cells[3, keyTargetCol].Value);
+                var textField = NumChangesDeclaredType.IsText(declaredType);
 
                 for (var i = 0; i < keyIndexRowCount; i++)
                 {
@@ -130,20 +143,21 @@ public partial class ExcelDataAutoInsertNumChanges
                             _log(
                                 $"[{DateTime.Now}] , {$"{workBookName} 找不到Id：{keyIndexValue}"}"
                             );
-                            return;
+                            throw WriteFailure($"{workBookName} 找不到Id：{keyIndexValue}");
                         }
-                        var baseValue = sheetTarget
-                            .Cells[keyIndexRow, keyTargetCol]
-                            .Value?.ToString();
+                        var original = sheetTarget.Cells[keyIndexRow, keyTargetCol].Value;
+                        var baseValue = original?.ToString();
                         // ReSharper disable once StringLiteralTypo
-                        if (baseValue != keyTargetValue && keyTargetValue != "nofix")
+                        if (keyTargetValue != "nofix" && (baseValue != keyTargetValue || (textField && original is not string)))
                         {
-                            sheetTarget.Cells[keyIndexRow, keyTargetCol].Value = double.TryParse(
-                                keyTargetValue,
-                                out double number
-                            )
-                                ? number
-                                : keyTargetValue;
+                            object value = keyTargetValue;
+                            if (!textField && double.TryParse(keyTargetValue, out double number))
+                            {
+                                if (NumChangesDeclaredType.IsNumber(declaredType) && NumChangesDeclaredType.LosesExcelPrecision(keyTargetValue, number))
+                                    throw WriteFailure($"{workBookName} 字段 {keyTarget} 的 Id {keyIndexValue} 数值 {keyTargetValue} 超出 Excel 精度，未保存此文件");
+                                value = number;
+                            }
+                            sheetTarget.Cells[keyIndexRow, keyTargetCol].Value = value;
                             if (keyTargetCol == keyIndexCol)
                                 keyRows.Invalidate();
                             changeValueCount++;
@@ -156,6 +170,7 @@ public partial class ExcelDataAutoInsertNumChanges
             {
                 LargeTableSave.SaveAndNotify(excelTarget, "数值替换");
                 _metrics.Saves++;
+                _lastSavedFiles.Add(workBookName);
             }
         }
     }

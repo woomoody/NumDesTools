@@ -62,10 +62,16 @@ internal static class LookupQueryCache
     }
 
     internal static int FindKeyCol(string root, string path, int row, string value, string sheet) =>
-        Query(root, path, new Shape(Kind.Column, row, 0, sheet), value).Position;
+        FindKeyColResult(root, path, row, value, sheet).Position;
+
+    internal static Result FindKeyColResult(string root, string path, int row, string value, string sheet) =>
+        Query(root, path, new Shape(Kind.Column, row, 0, sheet), value);
 
     internal static int FindKeyRow(string root, string path, int col, string value, string sheet) =>
-        Query(root, path, new Shape(Kind.Row, col, 0, sheet), value).Position;
+        FindKeyRowResult(root, path, col, value, sheet).Position;
+
+    internal static Result FindKeyRowResult(string root, string path, int col, string value, string sheet) =>
+        Query(root, path, new Shape(Kind.Row, col, 0, sheet), value);
 
     internal static string FindKeyColToRow(
         string root,
@@ -74,7 +80,10 @@ internal static class LookupQueryCache
         int outputRow,
         string value,
         string sheet
-    ) => Query(root, path, new Shape(Kind.ColumnToRow, row, outputRow, sheet), value).Text!;
+    ) => FindKeyColToRowResult(root, path, row, outputRow, value, sheet).Text!;
+
+    internal static Result FindKeyColToRowResult(string root, string path, int row, int outputRow, string value, string sheet) =>
+        Query(root, path, new Shape(Kind.ColumnToRow, row, outputRow, sheet), value);
 
     internal static string FindKeyRowToCol(
         string root,
@@ -83,7 +92,10 @@ internal static class LookupQueryCache
         int outputCol,
         string value,
         string sheet
-    ) => Query(root, path, new Shape(Kind.RowToColumn, col, outputCol, sheet), value).Text!;
+    ) => FindKeyRowToColResult(root, path, col, outputCol, value, sheet).Text!;
+
+    internal static Result FindKeyRowToColResult(string root, string path, int col, int outputCol, string value, string sheet) =>
+        Query(root, path, new Shape(Kind.RowToColumn, col, outputCol, sheet), value);
 
     private static Result Query(string root, string path, Shape shape, string value)
     {
@@ -221,18 +233,20 @@ internal static class LookupQueryCache
         shape.Kind switch
         {
             Kind.ColumnToRow => new Result(
+                true,
                 position,
                 sheet.GetRow(shape.OutputAxis)?.GetCell(position)?.ToString() ?? string.Empty
             ),
             Kind.RowToColumn => new Result(
+                true,
                 position,
                 sheet.GetRow(position).GetCell(shape.OutputAxis)?.ToString() ?? string.Empty
             ),
-            _ => new Result(position, null),
+            _ => new Result(true, position, null),
         };
 
     private static Result Missing(Shape shape) =>
-        new(-1, shape.Kind is Kind.ColumnToRow or Kind.RowToColumn ? "Error未找到" : null);
+        new(false, -1, shape.Kind is Kind.ColumnToRow or Kind.RowToColumn ? "Error未找到" : null);
 
     private static void MakeRoom(long pendingBytes)
     {
@@ -262,7 +276,7 @@ internal static class LookupQueryCache
 
     private readonly record struct Shape(Kind Kind, int Axis, int OutputAxis, string Sheet);
 
-    private readonly record struct Result(int Position, string? Text);
+    internal readonly record struct Result(bool Found, int Position, string? Text);
 
     private readonly record struct CacheKey(
         string Root,

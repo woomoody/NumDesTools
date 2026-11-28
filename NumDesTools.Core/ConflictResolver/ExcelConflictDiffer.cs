@@ -22,9 +22,14 @@ public static class ExcelConflictDiffer
     public static bool IsSemanticNoOp(string basePath, string sourcePath, string targetPath)
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
-        var baseAtoms = ReadSemanticAtoms(basePath);
-        var sourceAtoms = ReadSemanticAtoms(sourcePath);
-        var targetAtoms = ReadSemanticAtoms(targetPath);
+        var baseBundle = ReadSemanticBundle(basePath);
+        var sourceBundle = ReadSemanticBundle(sourcePath);
+        var targetBundle = ReadSemanticBundle(targetPath);
+        if (FindInconsistentKeyHeaders(baseBundle, sourceBundle, targetBundle).Any())
+            return false;
+        var baseAtoms = ReadSemanticAtoms(baseBundle, basePath);
+        var sourceAtoms = ReadSemanticAtoms(sourceBundle, sourcePath);
+        var targetAtoms = ReadSemanticAtoms(targetBundle, targetPath);
         if (baseAtoms == null || sourceAtoms == null || targetAtoms == null)
             return false;
 
@@ -214,7 +219,8 @@ public static class ExcelConflictDiffer
             SheetChanges = sheetChanges,
             StructuralConflicts = FindDuplicateKeys(oursBundle, "ours")
                 .Concat(FindDuplicateKeys(theirsBundle, "theirs"))
-                .Concat(FindDuplicateKeys(baseBundle, "base")).ToArray(),
+                .Concat(FindDuplicateKeys(baseBundle, "base"))
+                .Concat(FindInconsistentKeyHeaders(oursBundle, theirsBundle, baseBundle)).ToArray(),
         };
     }
 
@@ -337,7 +343,7 @@ public static class ExcelConflictDiffer
 
             // 按列字母排序构建有序列表（A,B,...,Z,AA,AB,...）
             var colEntries = row2.Where(kv => !string.IsNullOrEmpty(kv.Value?.ToString()))
-                .Select(kv => (letter: kv.Key, name: kv.Value!.ToString()!))
+                .Select(kv => (letter: kv.Key, name: CanonicalHeader(kv.Value!.ToString()!)))
                 .OrderBy(x => x.letter.Length)
                 .ThenBy(x => x.letter)
                 .ToList();
@@ -508,23 +514,61 @@ public static class ExcelConflictDiffer
         return FindDuplicateKeys(ReadAllSheets(path, ReadSheetNames(path).Where(IsConflictSheet).ToList(), readMeta: false), Path.GetFileName(path)).ToArray();
     }
 
+    internal static string CanonicalHeader(string name) =>
+        string.Equals(name.Trim(), "id", StringComparison.OrdinalIgnoreCase) ? "id" : name;
+
     internal static bool IsConflictSheet(string name) => !name.StartsWith('#');
 
     private static IEnumerable<string> FindDuplicateKeys(SheetBundle bundle, string side)
     {
         foreach (var (name, sheet) in bundle.Sheets)
         {
+            if (sheet.PhysicalKeyIndex < 0 && (sheet.Columns.Count > 0 || sheet.Rows.Count > 0))
+                yield return $"{side} / {name}: 缺少可识别的主键表头";
+            if ((sheet.Columns?.Count(column => column == "id") ?? 0) > 1)
+                yield return $"{side} / {name}: 存在多个大小写等价的 id 表头";
+            if (sheet.Columns != null && sheet.PhysicalKeyIndex >= 0
+                && sheet.PhysicalKeyIndex < sheet.Columns.Count)
+            {
+                var keyHeader = sheet.Columns[sheet.PhysicalKeyIndex];
+                if (sheet.Columns.Where((_, index) => index != sheet.PhysicalKeyIndex)
+                    .Any(column => string.Equals(column, keyHeader, StringComparison.OrdinalIgnoreCase)))
+                    yield return $"{side} / {name}: 主键表头「{keyHeader}」与其他表头大小写等价";
+            }
             BuildKeyIndex(sheet.Rows, sheet.PhysicalKeyIndex, out var duplicates);
             foreach (var key in duplicates)
                 yield return $"{side} / {name}: 重复 key「{key}」";
         }
     }
 
-    private static Dictionary<string, string>? ReadSemanticAtoms(string path)
+    private static IEnumerable<string> FindInconsistentKeyHeaders(params SheetBundle[] bundles)
+    {
+        var names = bundles.SelectMany(bundle => bundle.Sheets.Keys).Distinct(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var headers = new List<string>();
+            foreach (var bundle in bundles)
+            {
+                if (!bundle.Sheets.TryGetValue(name, out var sheet) || sheet.Columns == null
+                    || sheet.PhysicalKeyIndex < 0 || sheet.PhysicalKeyIndex >= sheet.Columns.Count)
+                    continue;
+                headers.Add(sheet.Columns[sheet.PhysicalKeyIndex]);
+            }
+            if (headers.Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
+                yield return $"{name}: 三方主键表头不一致：{string.Join(" / ", headers)}";
+        }
+    }
+
+    private static SheetBundle ReadSemanticBundle(string path)
     {
         using var package = new ExcelPackage(new FileInfo(path));
         var sheetNames = package.Workbook.Worksheets.Select(sheet => sheet.Name).Where(IsConflictSheet).ToList();
-        var bundle = ReadAllSheets(path, sheetNames, readMeta: true);
+        return ReadAllSheets(path, sheetNames, readMeta: true);
+    }
+
+    private static Dictionary<string, string>? ReadSemanticAtoms(SheetBundle bundle, string path)
+    {
+        var sheetNames = bundle.Sheets.Keys;
         if (FindDuplicateKeys(bundle, Path.GetFileName(path)).Any())
             return null;
         var atoms = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -596,8 +640,8 @@ public static class ExcelConflictDiffer
         Func<string, string, string, string, bool>? theirsHistoryProbe
     )
     {
-        var oursColumns = ours.Columns ?? [];
-        var theirsColumns = theirs.Columns ?? [];
+        var oursColumns = (ours.Columns ?? []).ToList();
+        var theirsColumns = (theirs.Columns ?? []).ToList();
 
         if (oursColumns.Count == 0 && theirsColumns.Count == 0)
             return new SheetDiff(sheetName, [])
@@ -607,7 +651,6 @@ public static class ExcelConflictDiffer
                 AllColumns = [],
             };
 
-        var allCols = MergeColumnOrder(oursColumns, theirsColumns);
         var oursKeyCol =
             ours.PhysicalKeyIndex >= 0 && ours.PhysicalKeyIndex < oursColumns.Count
                 ? oursColumns[ours.PhysicalKeyIndex]
@@ -616,10 +659,14 @@ public static class ExcelConflictDiffer
             theirs.PhysicalKeyIndex >= 0 && theirs.PhysicalKeyIndex < theirsColumns.Count
                 ? theirsColumns[theirs.PhysicalKeyIndex]
                 : null;
+        if (oursKeyCol != null && theirsKeyCol != null
+            && string.Equals(oursKeyCol, theirsKeyCol, StringComparison.OrdinalIgnoreCase))
+            theirsColumns[theirs.PhysicalKeyIndex] = oursKeyCol;
+        var allCols = MergeColumnOrder(oursColumns, theirsColumns);
         var keyCol = oursKeyCol ?? theirsKeyCol ?? (allCols.Count > 1 ? allCols[1] : allCols[0]);
 
-        int oursKeyIdx = oursColumns.IndexOf(keyCol);
-        int theirsKeyIdx = theirsColumns.IndexOf(keyCol);
+        int oursKeyIdx = ours.PhysicalKeyIndex;
+        int theirsKeyIdx = theirs.PhysicalKeyIndex;
 
         var oursColIdxMap = BuildColIndexMap(allCols, oursColumns);
         var theirsColIdxMap = BuildColIndexMap(allCols, theirsColumns);
@@ -631,12 +678,15 @@ public static class ExcelConflictDiffer
         Dictionary<string, int>? baseDict = null;
         List<string> baseDuplicates = [];
         int[] baseColIdxMap = [];
+        var baseColumns = baseData?.Columns?.ToList() ?? [];
         if (baseData is { Rows: { Count: > 0 } } bd)
         {
-            var baseCols = bd.Columns ?? [];
-            var baseKeyIdx = baseCols.IndexOf(keyCol);
+            var baseKeyIdx = bd.PhysicalKeyIndex;
+            if (baseKeyIdx >= 0 && baseKeyIdx < baseColumns.Count
+                && string.Equals(baseColumns[baseKeyIdx], keyCol, StringComparison.OrdinalIgnoreCase))
+                baseColumns[baseKeyIdx] = keyCol;
             baseDict = BuildKeyIndex(bd.Rows, baseKeyIdx, out baseDuplicates);
-            baseColIdxMap = BuildColIndexMap(allCols, baseCols);
+            baseColIdxMap = BuildColIndexMap(allCols, baseColumns);
         }
 
         var rows = new List<RowConflict>(oursDict.Count + theirsDict.Count / 4);
@@ -733,6 +783,9 @@ public static class ExcelConflictDiffer
                         OursFullRow = MakeRowDict(oursRow, oursColumns),
                         TheirsFullRow = null,
                         DefaultRowChoice = oursOnlyDefault,
+                        RequireExplicitRowChoice = oursOnlyOrigin == RowOrigin.DeletedByTheirs
+                            && baseDict != null && baseDict.TryGetValue(key, out var baseIndex)
+                            && !RowsEqual(oursRow, oursColumns, baseData!.Value.Rows[baseIndex], baseColumns),
                         OursRowIndex = oursRowIdx,
                         TheirsRowIndex = -1,
                         Origin = oursOnlyOrigin,
@@ -767,6 +820,9 @@ public static class ExcelConflictDiffer
                     OursFullRow = null,
                     TheirsFullRow = MakeRowDict(theirsRow, theirsColumns),
                     DefaultRowChoice = theirsOnlyDefault,
+                    RequireExplicitRowChoice = theirsOnlyOrigin == RowOrigin.DeletedByOurs
+                        && baseDict != null && baseDict.TryGetValue(key, out var baseIndex)
+                        && !RowsEqual(theirsRow, theirsColumns, baseData!.Value.Rows[baseIndex], baseColumns),
                     OursRowIndex = -1,
                     TheirsRowIndex = theirsRowIdx,
                     Origin = theirsOnlyOrigin,
@@ -795,6 +851,14 @@ public static class ExcelConflictDiffer
             AllColumns = allCols,
             DuplicateKeys = duplicateKeys,
         };
+    }
+
+    private static bool RowsEqual(string[] left, List<string> leftColumns, string[] right, List<string> rightColumns)
+    {
+        var columns = leftColumns.Union(rightColumns, StringComparer.Ordinal).ToList();
+        var leftMap = BuildColIndexMap(columns, leftColumns);
+        var rightMap = BuildColIndexMap(columns, rightColumns);
+        return DiffRow(left, right, columns, leftMap, rightMap).Count == 0;
     }
 
     // 三方对比：根据 base 行对 cells 中的每个格预选——

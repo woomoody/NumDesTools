@@ -1053,11 +1053,13 @@ public partial class NumDesAddIn
     {
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
+        var searchEpoch = BeginDisplaySearch(path);
 
         if (!TrySearchForDisplay(
-            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, false),
-            out var targetList))
+            () => PubMetToExcelFunc.SearchKeyFromExcelForDisplay(path, _excelSeachStr, false),
+            out var targetList, isCurrent: () => IsDisplaySearchCurrent(searchEpoch)))
             return;
+        if (SearchPresentForTest is { } present) { present(targetList); return; }
         if (targetList.Count == 0)
         {
             var hint = ExcelIndex.ExcelIndexManager.Instance.IsOutdated
@@ -1069,6 +1071,7 @@ public partial class NumDesAddIn
         {
             var ctpName = "表格查询结果";
             NumDesCTP.DeleteCTP(true, ctpName);
+            if (!IsDisplaySearchCurrent(searchEpoch)) return;
             var tupleList = targetList
                 .Select(t =>
                     (t.Item1, t.Item2, t.Item3, PubMetToExcel.ConvertToExcelColumn(t.Item4))
@@ -1090,10 +1093,13 @@ public partial class NumDesAddIn
     {
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
+        var searchEpoch = BeginDisplaySearch(path);
 
         if (!TrySearchForDisplay(
-            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true), out var targetList))
+            () => PubMetToExcelFunc.SearchKeyFromExcelForDisplay(path, _excelSeachStr, true), out var targetList,
+            isCurrent: () => IsDisplaySearchCurrent(searchEpoch)))
             return;
+        if (SearchPresentForTest is { } present) { present(targetList); return; }
         if (targetList.Count == 0)
         {
             MessageBox.Show(@"没有检查到匹配的字符串，字符串可能有误");
@@ -1102,6 +1108,7 @@ public partial class NumDesAddIn
         {
             var ctpName = "表格查询结果";
             NumDesCTP.DeleteCTP(true, ctpName);
+            if (!IsDisplaySearchCurrent(searchEpoch)) return;
             var tupleList = targetList
                 .Select(t =>
                     (t.Item1, t.Item2, t.Item3, PubMetToExcel.ConvertToExcelColumn(t.Item4))
@@ -1123,10 +1130,13 @@ public partial class NumDesAddIn
     {
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
+        var searchEpoch = BeginDisplaySearch(path);
 
         if (!TrySearchForDisplay(
-            () => PubMetToExcelFunc.SearchKeyFromExcel(path, _excelSeachStr, true, true), out var targetList))
+            () => PubMetToExcelFunc.SearchKeyFromExcelForDisplay(path, _excelSeachStr, true, true), out var targetList,
+            isCurrent: () => IsDisplaySearchCurrent(searchEpoch)))
             return;
+        if (SearchPresentForTest is { } present) { present(targetList); return; }
         if (targetList.Count == 0)
         {
             MessageBox.Show(@"没有检查到匹配的字符串，字符串可能有误");
@@ -1135,6 +1145,7 @@ public partial class NumDesAddIn
         {
             var ctpName = "表格查询结果";
             NumDesCTP.DeleteCTP(true, ctpName);
+            if (!IsDisplaySearchCurrent(searchEpoch)) return;
             var tupleList = targetList
                 .Select(t =>
                     (t.Item1, t.Item2, t.Item3, PubMetToExcel.ConvertToExcelColumn(t.Item4))
@@ -1162,10 +1173,13 @@ public partial class NumDesAddIn
     {
         var wk = App.ActiveWorkbook;
         var path = wk.Path;
+        var searchEpoch = BeginDisplaySearch(path);
 
         if (!TrySearchForDisplay(
-            () => PubMetToExcelFunc.SearchSheetNameFromExcel(path, _excelSeachStr, true), out var targetList))
+            () => PubMetToExcelFunc.SearchSheetNameFromExcel(path, _excelSeachStr, true), out var targetList,
+            isCurrent: () => IsDisplaySearchCurrent(searchEpoch)))
             return;
+        if (SearchPresentForTest is { } present) { present(targetList); return; }
         if (targetList.Count == 0)
         {
             var log = @"没有检查到匹配字符串的Sheet，字符串可能有误";
@@ -1178,6 +1192,7 @@ public partial class NumDesAddIn
         {
             var ctpName = "表格查询结果";
             NumDesCTP.DeleteCTP(true, ctpName);
+            if (!IsDisplaySearchCurrent(searchEpoch)) return;
             var tupleList = targetList
                 .Select(t =>
                     (t.Item1, t.Item2, t.Item3, PubMetToExcel.ConvertToExcelColumn(t.Item4))
@@ -1549,22 +1564,11 @@ public partial class NumDesAddIn
 
     public void CheckHiddenCellVsto_Click(IRibbonControl control)
     {
-        var wk = App.ActiveWorkbook;
-        var path = wk.FullName;
-        try
-        {
-            GlobalValue.ReadOrCreate();
+        GlobalValue.ReadOrCreate();
 
-            var line1 = BasePath;
-            var fileList = SvnGitTools.GitDiffFileCount(line1);
-            VstoExcel.FixHiddenCellVsto(fileList.ToArray());
-            App.Workbooks.Open(path);
-        }
-        catch (COMException ex)
-        {
-            PluginLog.Write("COM Exception: " + ex.Message);
-            App.StatusBar = "操作失败：" + ex.Message;
-        }
+        var line1 = BasePath;
+        var fileList = SvnGitTools.GitDiffFileCount(line1);
+        VstoExcel.FixHiddenCellVsto(fileList.ToArray());
     }
 
     public void CheckHiddenCellVstoAll_Click(IRibbonControl control)
@@ -1575,7 +1579,6 @@ public partial class NumDesAddIn
         var files = filesCollection.GetAllExcelFilesPath();
 
         VstoExcel.FixHiddenCellVsto(files);
-        App.Workbooks.Open(path);
     }
 
     public void AutoInsertIconFix_Click(IRibbonControl control)
@@ -1895,33 +1898,30 @@ public partial class NumDesAddIn
         }
     }
 
-    private void ShowRedundantColumnResults(List<(string, string, int, int)> targetList)
+    private void ShowRedundantColumnResults(RedundantColumnBatchResult result)
     {
-        if (targetList.Count == 0)
+        var targetList = result.Changes;
+        if (result.Failures.Count > 0)
         {
-            MessageBox.Show(@"表格格式正确，没有处理任何表格");
-            App.StatusBar = "删除冗余列完成：没有需要处理的表格";
+            RedundantColumnMessage(string.Join(Environment.NewLine, result.Failures.Select(f => f.File + "：" + f.Reason)), "清理冗余列失败");
         }
-        else
+        if (targetList.Count == 0 && result.Failures.Count == 0)
         {
-            var ctpName = "有改动的表格文件";
-            NumDesCTP.DeleteCTP(true, ctpName);
+            RedundantColumnMessage(@"表格格式正确，没有处理任何表格", "");
+            RedundantColumnStatus("删除冗余列完成：没有需要处理的表格");
+        }
+        else if (targetList.Count > 0)
+        {
             var tupleList = targetList
                 .Select(t =>
                     (t.Item1, t.Item2, t.Item3, PubMetToExcel.ConvertToExcelColumn(t.Item4))
                 )
                 .ToList();
-            _ = (SheetSeachResult)
-                NumDesCTP.ShowCTP(
-                    800,
-                    ctpName,
-                    true,
-                    ctpName,
-                    new SheetSeachResult(tupleList),
-                    MsoCTPDockPosition.msoCTPDockPositionRight
-                );
-            App.StatusBar = $"删除冗余列完成：处理 {targetList.Count} 项";
+            RedundantColumnChanges(tupleList);
+            RedundantColumnStatus($"删除冗余列：已处理 {targetList.Count} 项，失败 {result.Failures.Count} 个文件，未变 {result.UnchangedFiles} 个文件");
         }
+        else
+            RedundantColumnStatus($"清理冗余列失败：{result.Failures.Count} 个文件，未变 {result.UnchangedFiles} 个文件");
     }
 
     public void TestBar1_Click(IRibbonControl control)

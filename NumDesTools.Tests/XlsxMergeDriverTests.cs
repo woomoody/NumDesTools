@@ -250,17 +250,19 @@ public sealed class XlsxMergeDriverTests : IDisposable
     }
 
     [Fact]
-    public void OursDeletesTheirsModifies_Conflict()
+    public void OursDeletesTheirsModifies_RequiresManualDecisionAndKeepsBytes()
     {
         var anc = MakeXlsx(P("a5.xlsx"), [("1001", "史莱姆", "100"), ("1002", "哥布林", "80")]);
         var ours = MakeXlsx(P("o5.xlsx"), [("1001", "史莱姆", "100")]);
         var theirs = MakeXlsx(P("t5.xlsx"), [("1001", "史莱姆", "100"), ("1002", "哥布林王", "80")]);
+        var original = File.ReadAllBytes(ours);
 
         var result = XlsxMergeDriver.Resolve(anc, ours, theirs);
 
-        // 插件同源语义: ours 删除 + theirs 修改 → 行级默认接受删除（DeletedByOurs → Ours）
-        // 不构成"双改格"，文件自动解决（与插件一键解决行为一致）
-        Assert.True(result.Success, string.Join("|", result.Conflicts));
+        // 删除与修改不能再默认接受删除；保留文件交人工选择。
+        Assert.False(result.Success);
+        Assert.Contains(result.Conflicts, c => c.Contains("1002"));
+        Assert.Equal(original, File.ReadAllBytes(ours));
     }
 
     [Fact]

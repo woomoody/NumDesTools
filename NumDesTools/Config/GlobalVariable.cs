@@ -90,6 +90,8 @@ namespace NumDesTools.Config
 
         // 配置数据
         private ConfigData _configData;
+        // Runtime-only fallback: never add environment credentials to the serializable dictionary.
+        private string? _environmentLlmApiKey;
 
         /// <summary>Optional process-local override; set before constructing any default store.</summary>
         public static string DefaultFilePath =>
@@ -112,6 +114,10 @@ namespace NumDesTools.Config
         #region 公共属性
 
         public Dictionary<string, string> Value => _configData.Value;
+        public string RuntimeLlmApiKey =>
+            !string.IsNullOrWhiteSpace(Value.GetValueOrDefault("LiteLLMApiKey"))
+                ? Value["LiteLLMApiKey"]
+                : _environmentLlmApiKey ?? string.Empty;
         public List<string> NormaKeyList => _configData.NormaKeyList;
         public List<string> SpecialKeyList => _configData.SpecialKeyList;
         public List<CoupleKey> CoupleKeyList => _configData.CoupleKeyList;
@@ -209,13 +215,10 @@ namespace NumDesTools.Config
                 _configData = CreateDefaultConfig();
                 SaveConfig();
             }
-            // 环境变量兜底：Key 为空时从 ANTHROPIC_AUTH_TOKEN 读取（内存生效，不写 JSON）
-            if (string.IsNullOrWhiteSpace(_configData.Value.GetValueOrDefault("LiteLLMApiKey")))
-            {
-                var envKey = Environment.GetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN");
-                if (!string.IsNullOrWhiteSpace(envKey))
-                    _configData.Value["LiteLLMApiKey"] = envKey;
-            }
+            // Keep the environment fallback separate from all persistable settings.
+            _environmentLlmApiKey = string.IsNullOrWhiteSpace(
+                _configData.Value.GetValueOrDefault("LiteLLMApiKey")
+            ) ? Environment.GetEnvironmentVariable("ANTHROPIC_AUTH_TOKEN") : null;
         }
 
         private void ReadFromFile()

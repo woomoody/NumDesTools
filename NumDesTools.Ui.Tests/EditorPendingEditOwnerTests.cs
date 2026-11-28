@@ -1,4 +1,5 @@
 extern alias EditorHost;
+extern alias EditorCore;
 
 using System.Collections;
 using System.Globalization;
@@ -160,6 +161,8 @@ public sealed partial class EditorSaveCommitTests
                     }
                     package.SaveAs(new FileInfo(path));
                 }
+                ((IDictionary)Field("_fileVersions"))[path] =
+                    EditorCore::NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(path);
                 _originalBytes.Add(path, File.ReadAllBytes(path));
                 _originalCells.Add(path, Snapshot(path));
                 var sheetTabs = new TabControl();

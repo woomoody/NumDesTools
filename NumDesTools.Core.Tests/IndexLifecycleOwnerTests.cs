@@ -162,13 +162,14 @@ public sealed partial class IndexLifecycleTests
                 return timer;
             }
         );
-        var gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
+        SemaphoreSlim? gate = null;
         var held = false;
         try
         {
             var ticket = manager.BeginLifetime();
             manager.StartForPathForLifetime(root, ticket);
             await Ready(manager);
+            gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
             await gate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             held = true;
             RaiseChanged(manager, root, "old.xlsx");
@@ -191,7 +192,7 @@ public sealed partial class IndexLifecycleTests
         {
             manager.Stop();
             if (held)
-                gate.Release();
+                gate!.Release();
             await StopAndDrain(manager);
         }
     }

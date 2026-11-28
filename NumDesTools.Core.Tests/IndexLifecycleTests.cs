@@ -8,6 +8,7 @@ namespace NumDesTools.Core.Tests;
 /// <summary>Only owned scratch directories and managed/index APIs; no Excel, COM or user cache.</summary>
 public sealed partial class IndexLifecycleTests : IDisposable
 {
+    private readonly ConcurrentQueue<Task> _workers = new();
     private readonly string _home = Path.Combine(
         Path.GetTempPath(),
         "ndt-index-lifetime-" + Guid.NewGuid().ToString("N")
@@ -176,7 +177,7 @@ public sealed partial class IndexLifecycleTests : IDisposable
                 return timer;
             }
         );
-        var gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
+        SemaphoreSlim? gate = null;
         var held = false;
         try
         {
@@ -190,6 +191,7 @@ public sealed partial class IndexLifecycleTests : IDisposable
             var secondTicket = manager.BeginLifetime();
             manager.StartForPathForLifetime(second, secondTicket);
             await Ready(manager);
+            gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
             await gate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             held = true;
             RaiseChanged(manager, second, "new.xlsx");
@@ -207,7 +209,7 @@ public sealed partial class IndexLifecycleTests : IDisposable
         {
             manager.Stop();
             if (held)
-                gate.Release();
+                gate!.Release();
             await StopAndDrain(manager);
         }
     }
@@ -254,17 +256,16 @@ public sealed partial class IndexLifecycleTests : IDisposable
                 return Cache(root);
             }
         );
-        var gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
         try
         {
             var ticket = manager.BeginLifetime();
             manager.StartForPathForLifetime(first, ticket);
             await Ready(manager);
-            await gate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            gate.Release();
+            await _workers.Last().WaitAsync(TimeSpan.FromSeconds(5));
             Volatile.Write(ref armed, 1);
             RaiseChanged(manager, first, "old.xlsx");
             Assert.Single(scheduled).Callback();
+            var oldWorker = _workers.Last();
             Assert.True(
                 entered.Wait(TimeSpan.FromSeconds(5)),
                 "Actual incremental worker must reach path IO"
@@ -280,8 +281,7 @@ public sealed partial class IndexLifecycleTests : IDisposable
             }
             var schedulesBeforeRelease = scheduled.Count;
             release.Set();
-            await gate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            gate.Release();
+            await oldWorker.WaitAsync(TimeSpan.FromSeconds(5));
             lock (Field(manager, "_stateLock")!)
             {
                 if (replaceOwner)
@@ -371,14 +371,18 @@ public sealed partial class IndexLifecycleTests : IDisposable
         Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
         Func<string, string>? indexPath = null,
         Func<TimeSpan, Action, IDisposable>? scheduleFailureRetry = null
-    ) =>
-        new(
+    )
+    {
+        var manager = new ExcelIndexManager(
             indexPath ?? Cache,
             _ => { },
             scheduleFailureRetry ?? ((_, _) => new EmptyDisposable()),
             createWatcher,
             scheduleDebounce
         );
+        manager.WorkerTasksForTest = _workers;
+        return manager;
+    }
 
     private string Cache(string root) =>
         Path.Combine(_home, Path.GetFileName(Path.GetDirectoryName(root)) + "-index.json");
@@ -398,12 +402,14 @@ public sealed partial class IndexLifecycleTests : IDisposable
         Assert.Empty((ConcurrentDictionary<string, byte>)Field(manager, "_pendingRebuild")!);
     }
 
-    private static async Task StopAndDrain(ExcelIndexManager manager)
+    private async Task StopAndDrain(ExcelIndexManager manager)
     {
         manager.Stop();
-        var gate = (SemaphoreSlim)Field(manager, "_buildGate")!;
-        await gate.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        gate.Release();
+        foreach (var worker in _workers.ToArray())
+        {
+            try { await worker.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) when (worker.IsCanceled) { }
+        }
     }
 
     private sealed class OwnedWatcher(string root) : FileSystemWatcher(root, "*.xlsx")

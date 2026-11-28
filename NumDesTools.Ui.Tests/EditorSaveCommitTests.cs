@@ -1,4 +1,5 @@
 extern alias EditorHost;
+extern alias EditorCore;
 
 using System.Collections;
 using System.ComponentModel;
@@ -276,7 +277,7 @@ public sealed partial class EditorSaveCommitTests(EditorSaveCommitSta sta)
         public TextBlock Status => (TextBlock)Window.FindName("StatusText");
         public HashSet<string> DirtyFiles => (HashSet<string>)Field("_dirtyFiles");
 
-        public SaveHost()
+        public SaveHost(Action<ExcelPackage>? prepare = null)
         {
             var scratch =
                 Environment.GetEnvironmentVariable("TMPDIR")
@@ -301,11 +302,15 @@ public sealed partial class EditorSaveCommitTests(EditorSaveCommitSta sta)
                     for (var col = 1; col <= 3; col++)
                         sheet.Cells[row, col].Value = $"{name}-r{row}-c{col}";
                 }
+                prepare?.Invoke(package);
                 package.SaveAs(new FileInfo(Path));
             }
             typeof(MainWindow)
                 .GetProperty("SaveFailureReporter", Instance)!
                 .SetValue(Window, (Action<Exception>)Errors.Add);
+            // This fixture constructs the same stores directly to avoid loading user freeze config.
+            ((IDictionary)Field("_fileVersions"))[Path] =
+                EditorCore::NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(Path);
             var states = (IDictionary)Field("_sheets");
             var stateType = typeof(MainWindow).GetNestedType("SheetState", BindingFlags.NonPublic)!;
             foreach (var name in new[] { "Sheet1", "Sheet2" })
@@ -405,6 +410,9 @@ public sealed partial class EditorSaveCommitTests(EditorSaveCommitSta sta)
             }
             foreach (var sheet in Sheets)
                 sheet.Store.ClearDirty(); // Fixture disposal is not another user close attempt.
+            var stateType = typeof(MainWindow).GetNestedType("SheetState", BindingFlags.NonPublic)!;
+            foreach (var state in ((IDictionary)Field("_sheets")).Values)
+                ((ColumnStore)stateType.GetProperty("Store")!.GetValue(state)!).ClearDirty();
             DirtyFiles.Clear();
             // Constructor only subscribes; App.OnStartup/ThemeService.LoadMode is never run.
             var theme = typeof(MainWindow).Assembly.GetType("NumDesTools.XlsxEditor.ThemeService")!;

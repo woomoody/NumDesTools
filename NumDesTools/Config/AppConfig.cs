@@ -24,11 +24,7 @@ public class LlmConfig(GlobalVariable store)
 {
     public string ApiKey
     {
-        get =>
-            store.Value.GetValueOrDefault(
-                "LiteLLMApiKey",
-                store.DefaultValue.GetValueOrDefault("LiteLLMApiKey", "")
-            );
+        get => store.RuntimeLlmApiKey;
         set => store.Value["LiteLLMApiKey"] = value;
     }
 

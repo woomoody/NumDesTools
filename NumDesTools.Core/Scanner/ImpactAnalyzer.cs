@@ -28,6 +28,16 @@ internal static class ImpactAnalyzer
 
     internal static int Run(string[] args, string? indexPath)
     {
+        try { return RunCore(args, indexPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AnsiConsole.MarkupLine($"[red]索引读取失败，已停止影响面分析：[/] {Markup.Escape(ex.Message)}");
+            return 1;
+        }
+    }
+
+    private static int RunCore(string[] args, string? indexPath)
+    {
         int idx = Array.IndexOf(args, "--impact");
         if (idx < 0 || idx + 1 >= args.Length || args[idx + 1].StartsWith("--"))
         {
@@ -54,12 +64,21 @@ internal static class ImpactAnalyzer
             return 1;
         }
 
+        IndexCachePending.EnsureClean(indexPath);
+        if (!index.MatchesRoot(excelsRoot))
+        {
+            AnsiConsole.MarkupLine("[red]索引所属项目与指定根目录不匹配，请重新构建索引。[/]");
+            return 1;
+        }
+
         if (!index.IsComplete)
         {
             AnsiConsole.MarkupLine(IndexBuilder.IncompleteIndexMessage(index));
             AnsiConsole.MarkupLine("[red]已停止影响面分析，不能据此判断命中或无匹配。[/]");
             return 1;
         }
+
+        IndexCacheFreshness.EnsureCurrent(index);
 
         var root = index.ExcelsRoot.TrimEnd(Path.DirectorySeparatorChar)
             + Path.DirectorySeparatorChar;

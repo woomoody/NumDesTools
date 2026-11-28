@@ -55,7 +55,6 @@ public sealed class ActivityWriterPerformanceTests : IDisposable
             {
                 ["id"] = long.Parse(to),
                 ["amount"] = 2.75,
-                ["missing"] = "warning",
             },
             StringReplacements =
             [
@@ -205,7 +204,7 @@ public sealed class ActivityWriterPerformanceTests : IDisposable
     }
 
     [Fact]
-    public void PersistedNumericIdRounding_MatchesReopenPerOperationOracle()
+    public void PersistedNumericIdRounding_OldOracleRoundsButWriterNowRejectsBeforeSaving()
     {
         var oldPath = Fixture("round-old.xlsx", 2);
         var newPath = Path.Combine(_root, "round-new.xlsx");
@@ -219,20 +218,19 @@ public sealed class ActivityWriterPerformanceTests : IDisposable
                     Op(path, "9007199254740992", "100"),
                 ],
             };
+        var before = File.ReadAllBytes(newPath);
+        // The frozen implementation demonstrably rounds the first persisted numeric ID;
+        // the safety contract intentionally rejects it instead of preserving this defect.
         ActivityWriterPerformanceOracle.Run(Plan(oldPath));
         var lines = new List<string>();
         ActivityWriter.Run(Plan(newPath), new(), p => p.Save(), lines.Add);
         using var oldDisk = new ExcelPackage(new FileInfo(oldPath));
+        Assert.Equal(9007199254740992d, Assert.IsType<double>(oldDisk.Workbook.Worksheets[0].Cells[7, 2].Value));
+        Assert.Equal(100d, Assert.IsType<double>(oldDisk.Workbook.Worksheets[0].Cells[8, 2].Value));
+        Assert.Equal(before, File.ReadAllBytes(newPath));
+        Assert.Equal(2, lines.Count(line => line.Contains("[FAIL]")));
         using var newDisk = new ExcelPackage(new FileInfo(newPath));
-        Assert.Equal(
-            oldDisk.Workbook.Worksheets[0].Dimension.Address,
-            newDisk.Workbook.Worksheets[0].Dimension.Address
-        );
-        for (int r = 5; r <= oldDisk.Workbook.Worksheets[0].Dimension.End.Row; r++)
-            Assert.Equal(
-                oldDisk.Workbook.Worksheets[0].Cells[r, 2].Value,
-                newDisk.Workbook.Worksheets[0].Cells[r, 2].Value
-            );
+        Assert.Equal(6, newDisk.Workbook.Worksheets[0].Dimension.End.Row);
     }
 
     [Fact]

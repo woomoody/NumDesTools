@@ -28,10 +28,7 @@ public partial class ExcelUdf
     {
         if (address is ExcelReference cellRef)
         {
-            var sheet = AppServices.App.ActiveSheet;
-            var rangeRow = cellRef.RowFirst + 1;
-            var rangeCol = cellRef.ColumnFirst + 1;
-            var range = sheet.Cells[rangeRow, rangeCol];
+            var range = ResolveReferenceCell(cellRef);
             var color = range.Interior.Color;
             var red = (int)(color % 256);
             var green = (int)(color / 256 % 256);
@@ -54,9 +51,7 @@ public partial class ExcelUdf
     )
     {
         var cellRef = (ExcelReference)XlCall.Excel(XlCall.xlfCaller);
-        var address = (string)XlCall.Excel(XlCall.xlfReftext, cellRef, true);
-        var sheet = AppServices.App.ActiveSheet;
-        var range = sheet.Range[address];
+        var range = ResolveReferenceRange(cellRef);
         var canConvertToInt = int.TryParse(inputValue, out var intValue);
         if (!canConvertToInt)
             return "error";

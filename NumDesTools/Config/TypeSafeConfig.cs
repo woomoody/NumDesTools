@@ -19,7 +19,7 @@ public static class TypeSafeConfig
             return store.Value.GetValueOrDefault("TypeSafeApiKey", "") is { Length: > 0 } k
                 ? k
                 : AppServices.Config?.Llm.ApiKey
-                    ?? store.Value.GetValueOrDefault("LiteLLMApiKey", "");
+                    ?? store.RuntimeLlmApiKey;
         }
     }
 

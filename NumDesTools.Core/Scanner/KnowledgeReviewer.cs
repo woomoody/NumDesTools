@@ -1,4 +1,5 @@
 using Newtonsoft.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace NumDesTools.Scanner;
@@ -11,6 +12,7 @@ public class KnowledgeReviewer
 {
     private readonly string _knowledgePath;
     private readonly string _reviewedPath;
+    private readonly ScannerStateTransaction _state;
     private static readonly Regex RxImage = new(@"\[图片\]\s*", RegexOptions.Compiled);
     private static readonly Regex RxTypeFromComment = new(@"type=(\d+)", RegexOptions.Compiled);
 
@@ -18,29 +20,32 @@ public class KnowledgeReviewer
     {
         _knowledgePath = Path.Combine(configDir, "knowledge_base.json");
         _reviewedPath  = Path.Combine(configDir, "reviewed_state.json");
+        _state = new ScannerStateTransaction(Path.Combine(configDir, ".scanner-review.lock"),
+            Path.Combine(configDir, ".scanner-review.journal"), _knowledgePath, _reviewedPath);
     }
 
     // ── 持久化 ───────────────────────────────────────────────────────────────
 
     public KnowledgeBase LoadKnowledge()
-    {
-        if (!File.Exists(_knowledgePath)) return new KnowledgeBase();
-        try { return JsonConvert.DeserializeObject<KnowledgeBase>(File.ReadAllText(_knowledgePath)) ?? new(); }
-        catch { return new KnowledgeBase(); }
-    }
+        => ScannerStateTransaction.Decode(_state.Read()[0], static () => new KnowledgeBase(), _knowledgePath);
 
     public void SaveKnowledge(KnowledgeBase kb)
-        => File.WriteAllText(_knowledgePath, JsonConvert.SerializeObject(kb, Formatting.Indented));
-
-    public ReviewedState LoadReviewed()
     {
-        if (!File.Exists(_reviewedPath)) return new ReviewedState();
-        try { return JsonConvert.DeserializeObject<ReviewedState>(File.ReadAllText(_reviewedPath)) ?? new(); }
-        catch { return new ReviewedState(); }
+        var before = _state.Read();
+        _state.Write(before, [Serialize(kb), before[1]]);
     }
 
+    public ReviewedState LoadReviewed()
+        => ScannerStateTransaction.Decode(_state.Read()[1], static () => new ReviewedState(), _reviewedPath);
+
     public void SaveReviewed(ReviewedState reviewed)
-        => File.WriteAllText(_reviewedPath, JsonConvert.SerializeObject(reviewed, Formatting.Indented));
+    {
+        var before = _state.Read();
+        _state.Write(before, [before[0], Serialize(reviewed)]);
+    }
+
+    private static byte[] Serialize(object value)
+        => Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(value, Formatting.Indented));
 
     // ── 单条回读 ─────────────────────────────────────────────────────────────
 
@@ -113,8 +118,9 @@ public class KnowledgeReviewer
         ActivityTableRules rules, ActivityTypeIndex typeIndex)
     {
         Console.WriteLine($"\n[{Now()}] 开始知识回读（已有AI分析的条目）...");
-        var kb       = LoadKnowledge();
-        var reviewed = LoadReviewed();
+        var before   = _state.Read();
+        var kb       = ScannerStateTransaction.Decode(before[0], static () => new KnowledgeBase(), _knowledgePath);
+        var reviewed = ScannerStateTransaction.Decode(before[1], static () => new ReviewedState(), _reviewedPath);
         int total    = 0;
 
         var stories = await FeishuWorkItemFetcher.FetchStoriesAsync(fetchAll: true);
@@ -143,8 +149,7 @@ public class KnowledgeReviewer
             }
         }
 
-        SaveKnowledge(kb);
-        SaveReviewed(reviewed);
+        _state.Write(before, [Serialize(kb), Serialize(reviewed)]);
         Console.WriteLine($"[{Now()}] 知识回读完成，本次新学 {total} 条。");
     }
 

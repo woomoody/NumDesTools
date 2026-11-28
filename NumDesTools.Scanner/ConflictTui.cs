@@ -11,10 +11,11 @@ namespace NumDesTools.Scanner;
 /// 用法：NumDesTools.Scanner --conflict &lt;ours.xlsx&gt; &lt;theirs.xlsx&gt; [base.xlsx]
 ///       NumDesTools.Scanner --conflict-add &lt;git-repo-root&gt;  （一键 git add 无冲突 xlsx）
 ///
-/// 所有非 Same 行都进入交互队列：
-///   Modified     → ↑↓光标移动，o/t 选格，O/T 整行，Enter 用默认值跳过，s/q 跳过/放弃
-///   OnlyOurs     → Enter/s 用默认保留，o=保留，t=接受对方删除，q 放弃
-///   OnlyTheirs   → Enter/s 用默认接受，t=接受，o=拒绝，q 放弃
+/// 所有未解决的行进入交互队列：
+///   Modified     → 逐格选择我方或对方
+///   OnlyOurs     → 选择保留我方行或接受对方删除
+///   OnlyTheirs   → 选择我方删除或保留对方行
+/// 全部选定后才能确认，q 放弃。
 /// </summary>
 internal static class ConflictTui
 {
@@ -178,15 +179,13 @@ internal static class ConflictTui
                     + $"  [dim]{Markup.Escape(oursTag + theirsTag)}[/]"
             );
             AnsiConsole.MarkupLine(
-                $"  [dim][[{KeyOurs}]]我方  [[{KeyTheirs}]]对方  [[{KeyAllOurs}]]整行我方  [[{KeyAllTheirs}]]整行对方"
-                    + $"  Enter/[[{KeySelect}]]跳过(用默认)  [[{KeyQuit}]]放弃[/]"
+                $"  [dim]↑↓←→移动  [[{KeySelect}]]选当前列  [[{KeyAllOurs}]]全部我方  [[{KeyAllTheirs}]]全部对方"
+                    + $"  全部选定后 Enter 确认  [[{KeyQuit}]]放弃[/]"
             );
         }
         AnsiConsole.WriteLine();
 
-        // 整表一屏：把所有需要人工判断的冲突格拍平成一张表，集中显示，不用一个个选。
-        // 鼠标精确点单元格选版本受终端字符网格精度限制（需真实终端逐格校准坐标），
-        // 本版先做键盘：↑↓移光标，o/t 选版本（反色高亮），Enter 确认（未选用默认我方），q 放弃。
+        // 整表一屏显示未解决的单元格和删改行；全部选定后才能进入最终写回确认。
         // 混合架构：有 Rust TUI exe 时走 Rust（ratatui），没有则回退 Spectre 版
         var rustTuiPath = RustTuiLauncher.FindRustTuiExe();
         if (rustTuiPath is not null)
@@ -629,8 +628,23 @@ internal static class ConflictTui
         string TheirsDisplay,
         string Remark,
         List<(string Text, int Kind)> DiffSegs,
-        CellConflict Cell
-    );
+        RowConflict Row,
+        CellConflict? Cell
+    )
+    {
+        public bool IsExplicit => Cell?.IsExplicit ?? Row.IsResolved;
+        public ConflictChoice Choice => Cell?.Choice ?? Row.RowChoice;
+        public void Select(ConflictChoice choice)
+        {
+            if (Cell == null)
+                Row.RowChoice = choice;
+            else
+            {
+                Cell.Choice = choice;
+                Cell.IsExplicit = true;
+            }
+        }
+    }
 
     /// <summary>把 needsAttention 里每行的"未选格"拍平成一维列表——已三方预选的格不列（简略），只留真需人工的。</summary>
     private static List<AllConflictEntry> FlattenUnresolved(List<RowConflict> needsAttention)
@@ -638,8 +652,19 @@ internal static class ConflictTui
         var list = new List<AllConflictEntry>();
         foreach (var row in needsAttention)
         {
+            if (row.DiffType is RowDiffType.OnlyOurs or RowDiffType.OnlyTheirs)
+            {
+                if (!row.IsResolved)
+                {
+                    var ours = row.DiffType == RowDiffType.OnlyOurs ? "保留我方行" : "我方删除";
+                    var theirs = row.DiffType == RowDiffType.OnlyTheirs ? "保留对方行" : "对方删除";
+                    list.Add(new AllConflictEntry(row.RowKey, "整行", ours, theirs, row.DisplayName,
+                        CharDiff(ours, theirs), row, null));
+                }
+                continue;
+            }
             if (row.DiffType != RowDiffType.Modified)
-                continue; // OnlyOurs/OnlyTheirs 默认已解决，不在 needsAttention 里
+                continue;
             foreach (var cell in row.Cells.Where(c => !c.IsExplicit))
                 list.Add(
                     new AllConflictEntry(
@@ -651,6 +676,7 @@ internal static class ConflictTui
                             ? $"⚠合入侧曾改离 base={cell.BaseDisplay} 后返回；参考{(cell.Choice == ConflictChoice.Ours ? "我方" : "对方")}（须明确选） {row.DisplayName}"
                             : row.DisplayName,
                         CharDiff(cell.OursDisplay, cell.TheirsDisplay),
+                        row,
                         cell
                     )
                 );
@@ -666,10 +692,10 @@ internal static class ConflictTui
         string? theirsLabel
     )
     {
-        var pending = entries.Count(e => !e.Cell.IsExplicit);
+        var pending = entries.Count(e => !e.IsExplicit);
         var title =
-            $"[yellow]{pending}/{entries.Count} 个冲突格待选[/]"
-            + (pending == 0 ? "  [green]全部已选，Enter 确认写回[/]" : "");
+            $"[yellow]{pending}/{entries.Count} 个冲突项待选[/]"
+            + (pending == 0 ? "  [green]全部已选，Enter 继续确认[/]" : "");
 
         var table = new Table()
             .Border(TableBorder.Rounded)
@@ -685,13 +711,13 @@ internal static class ConflictTui
         for (int i = 0; i < entries.Count; i++)
         {
             var e = entries[i];
-            bool selected = e.Cell.IsExplicit;
+            bool selected = e.IsExplicit;
             bool cursorHere = i == cursorRow;
 
             // 内容统一用 DiffSnippetMarkup（未选/光标格看差异）；已选格已定值用 TruncateCell+✓。
             // 光标格 reverse 包裹高亮，但内容=未选时的 diff 区间，不变（之前光标格用 TruncateCell 导致内容跳变）
             string oursVal;
-            if (selected && e.Cell.Choice == ConflictChoice.Ours)
+            if (selected && e.Choice == ConflictChoice.Ours)
                 oursVal =
                     $"[bold black on blue] {Markup.Escape(TruncateCell(e.OursDisplay, 30))} ✓[/]";
             else
@@ -700,7 +726,7 @@ internal static class ConflictTui
                 oursVal = $"»{oursVal}«";
 
             string theirsVal;
-            if (selected && e.Cell.Choice == ConflictChoice.Theirs)
+            if (selected && e.Choice == ConflictChoice.Theirs)
                 theirsVal =
                     $"[bold black on yellow] {Markup.Escape(TruncateCell(e.TheirsDisplay, 30))} ✓[/]";
             else
@@ -709,7 +735,7 @@ internal static class ConflictTui
                 theirsVal = $"»{theirsVal}«";
             string choiceStr = !selected
                 ? "[yellow]⚠待选[/]"
-                : (e.Cell.Choice == ConflictChoice.Ours ? "[blue]我方[/]" : "[yellow]对方[/]");
+                : (e.Choice == ConflictChoice.Ours ? "[blue]我方[/]" : "[yellow]对方[/]");
             string prefix = cursorHere ? "[bold green]▶[/] " : "  ";
             var remarkShort = e.Remark.Length > 22 ? e.Remark[..22] + "…" : e.Remark;
             table.AddRow(
@@ -789,67 +815,15 @@ internal static class ConflictTui
                 while (true)
                 {
                     var key = Console.ReadKey(intercept: true);
-                    bool done = false;
-
-                    if (key.Key == ConsoleKey.UpArrow)
+                    if (key.KeyChar == 'v')
                     {
-                        cursorRow = (cursorRow - 1 + entries.Count) % entries.Count;
+                        PrintCellDetail(entries[cursorRow], oursLabel, theirsLabel);
+                        Console.ReadKey(intercept: true);
                     }
-                    else if (key.Key == ConsoleKey.DownArrow)
-                    {
-                        cursorRow = (cursorRow + 1) % entries.Count;
-                    }
-                    else if (key.Key == ConsoleKey.LeftArrow)
-                    {
-                        cursorCol = (cursorCol - 1 + 2) % 2;
-                    }
-                    else if (key.Key == ConsoleKey.RightArrow)
-                    {
-                        cursorCol = (cursorCol + 1) % 2;
-                    }
-                    else if (key.Key == ConsoleKey.Enter)
-                    {
-                        if (entries.Any(e => !e.Cell.IsExplicit))
-                            continue;
-                        result = 0;
-                        done = true;
-                    }
-                    else
-                    {
-                        switch (key.KeyChar.ToString())
-                        {
-                            // s = 选当前光标所在列的版本：cursorCol=0→我方，1→对方；选后自动下移到下一格
-                            case KeySelect:
-                                entries[cursorRow].Cell.Choice =
-                                    cursorCol == 0 ? ConflictChoice.Ours : ConflictChoice.Theirs;
-                                entries[cursorRow].Cell.IsExplicit = true;
-                                if (cursorRow < entries.Count - 1)
-                                    cursorRow++;
-                                break;
-                            case KeyAllOurs:
-                                foreach (var e in entries)
-                                {
-                                    e.Cell.Choice = ConflictChoice.Ours;
-                                    e.Cell.IsExplicit = true;
-                                }
-                                break;
-                            case KeyAllTheirs:
-                                foreach (var e in entries)
-                                {
-                                    e.Cell.Choice = ConflictChoice.Theirs;
-                                    e.Cell.IsExplicit = true;
-                                }
-                                break;
-                            case "v":
-                                PrintCellDetail(entries[cursorRow], oursLabel, theirsLabel);
-                                Console.ReadKey(intercept: true);
-                                break;
-                            case KeyQuit:
-                                result = -1;
-                                done = true;
-                                break;
-                        }
-                    }
+                    var decision = HandleAllConflictKey(entries, ref cursorRow, ref cursorCol, key);
+                    bool done = decision.HasValue;
+                    if (done)
+                        result = decision == true ? 0 : -1;
 
                     ctx.UpdateTarget(
                         BuildAllConflictsView(entries, cursorRow, cursorCol, oursLabel, theirsLabel)
@@ -861,6 +835,29 @@ internal static class ConflictTui
             });
 
         return result == 0;
+    }
+
+    // null=继续，true=确认，false=放弃。生产循环与无终端测试共用同一按键处理。
+    private static bool? HandleAllConflictKey(
+        List<AllConflictEntry> entries, ref int cursorRow, ref int cursorCol, ConsoleKeyInfo key
+    )
+    {
+        if (key.Key == ConsoleKey.UpArrow) cursorRow = (cursorRow - 1 + entries.Count) % entries.Count;
+        else if (key.Key == ConsoleKey.DownArrow) cursorRow = (cursorRow + 1) % entries.Count;
+        else if (key.Key == ConsoleKey.LeftArrow || key.Key == ConsoleKey.RightArrow) cursorCol = 1 - cursorCol;
+        else if (key.Key == ConsoleKey.Enter) return entries.All(e => e.IsExplicit) ? true : null;
+        else if (key.KeyChar.ToString() == KeyQuit) return false;
+        else if (key.KeyChar.ToString() == KeySelect)
+        {
+            entries[cursorRow].Select(cursorCol == 0 ? ConflictChoice.Ours : ConflictChoice.Theirs);
+            if (cursorRow < entries.Count - 1) cursorRow++;
+        }
+        else if (key.KeyChar.ToString() is KeyAllOurs or KeyAllTheirs)
+        {
+            var choice = key.KeyChar.ToString() == KeyAllOurs ? ConflictChoice.Ours : ConflictChoice.Theirs;
+            foreach (var entry in entries) entry.Select(choice);
+        }
+        return null;
     }
 
     /// <summary>超长单元格值截断（表格列里只显示前 N 字 + …，完整值用 v 进详情视图看）。</summary>
