@@ -56,6 +56,8 @@ if kind == "cargo":
         print(json.dumps({"reason": "build-finished", "success": True}))
 elif kind == "dotnet":
     if os.environ.get("NDT_TEST_DOTNET_FAIL"):
+        print("explicit fixture compiler error stdout", flush=True)
+        print("explicit fixture compiler error stderr", file=sys.stderr, flush=True)
         sys.exit(24)
     config = args[args.index("-c") + 1]
     if os.environ.get("NDT_TEST_UTF8_OUTPUT") == "1":
@@ -184,6 +186,17 @@ try {
         calls = self.calls()
         self.assertEqual(["cargo", "cargo", "dotnet"], [c["kind"] for c in calls])
         self.assertIn("-p:EnablePackaging=true", calls[-1]["args"])
+
+    def test_release_dotnet_failure_keeps_diagnostic_log_with_both_streams(self):
+        self.env["NDT_TEST_DOTNET_FAIL"] = "1"
+        result = self.invoke("-Configuration", "Release")
+        self.assertNotEqual(0, result.returncode)
+        logs = list((self.root / "local" / "NumDesTools" / "build").glob("csharp-failure-*.log"))
+        self.assertEqual(1, len(logs), result.stdout + result.stderr)
+        text = logs[0].read_text(encoding="utf-8-sig")
+        self.assertIn("explicit fixture compiler error stdout", text)
+        self.assertIn("explicit fixture compiler error stderr", text)
+        self.assertIn(str(logs[0]), result.stdout + result.stderr)
 
     @contextmanager
     def loaded_output(self, relative_path):

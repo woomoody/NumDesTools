@@ -176,8 +176,23 @@ function Invoke-NumDesToolsBuild {
             $buildArgs += @('-p:EnablePackaging=false', '-p:RunExcelDnaPack=false',
                 '-p:RunPostBuildEvent=Never', '-p:ConflictMenuPackagingInnerBuild=true')
         }
-        & dotnet @buildArgs | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "C# build failed: $buildTarget (exit $LASTEXITCODE)" }
+        # Preserve the native error above MSBuild's summary when the WT tab is
+        # too short to show it. Successful builds leave no persistent log.
+        & dotnet @buildArgs 2>&1 | Tee-Object -Variable csharpBuildOutput | Out-Host
+        $dotnetExitCode = $LASTEXITCODE
+        if ($dotnetExitCode -ne 0) {
+            $logDescription = ''
+            try {
+                $logDirectory = Join-Path $env:LOCALAPPDATA 'NumDesTools/build'
+                [IO.Directory]::CreateDirectory($logDirectory) | Out-Null
+                $logPath = Join-Path $logDirectory ("csharp-failure-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $PID)
+                [IO.File]::WriteAllLines($logPath, [string[]]$csharpBuildOutput, [Text.UTF8Encoding]::new($false))
+                $logDescription = "`n构建日志: $logPath"
+            } catch {
+                $logDescription = "`n无法保存构建日志: $($_.Exception.Message)"
+            }
+            throw "C# build failed: $buildTarget (exit $dotnetExitCode)$logDescription"
+        }
         if ($fullBuild) {
             Write-Host "Build complete: C# solution + $($rustResults.Count) Rust projects." -ForegroundColor Green
             Write-Host 'Rust binaries: tools/<project>/target/release. PATH installation is not changed.'

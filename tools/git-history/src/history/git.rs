@@ -38,12 +38,7 @@ pub(super) fn resolve_file(file: &Path) -> io::Result<(PathBuf, PathBuf)> {
 }
 
 pub(super) fn load_commits(repo_root: &Path, file: &Path, author: &str) -> io::Result<Vec<Commit>> {
-    let recent = run_git_log(repo_root, file, author, Some("1 month ago"), Some(30), None)?;
-    if recent.is_empty() {
-        run_git_log(repo_root, file, author, None, Some(30), None)
-    } else {
-        Ok(recent)
-    }
+    run_git_log(repo_root, file, author, None, Some(30), None)
 }
 
 pub(super) fn load_more_commits(
@@ -74,10 +69,12 @@ fn run_git_log(
         command.arg(format!("--since={value}"));
     }
     if let Some(value) = limit {
-        command.arg(format!("-{value}"));
-    }
-    if let Some(value) = skip {
-        command.arg(format!("--skip={value}"));
+        // With --follow, Git's --skip may skip unrelated commits before the
+        // path filter, producing overlapping pages. Skip matched rows here.
+        let fetch = value
+            .checked_add(skip.unwrap_or(0))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "历史分页偏移过大"))?;
+        command.arg(format!("-{fetch}"));
     }
     if !author.is_empty() {
         command.arg(format!("--author={author}"));
@@ -89,6 +86,7 @@ fn run_git_log(
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(parse_log_line)
+        .skip(skip.unwrap_or(0))
         .collect())
 }
 
@@ -225,7 +223,68 @@ fn command_error(context: &str, stderr: &[u8]) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_by_message, parse_log_line};
+    use super::{filter_by_message, load_commits, parse_log_line};
+    use std::{
+        fs,
+        path::Path,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn first_page_includes_old_commits_even_when_recent_history_exists() {
+        let scratch = std::env::temp_dir();
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            Path::new(&scratch).join(format!("git-history-test-{}-{unique}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let output = Command::new("git")
+            .current_dir(&dir)
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git init failed");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for (index, timestamp) in [now - 90 * 24 * 60 * 60, now].into_iter().enumerate() {
+            fs::write(dir.join("history.txt"), format!("{index}\n")).unwrap();
+            assert!(Command::new("git")
+                .current_dir(&dir)
+                .args(["add", "history.txt"])
+                .status()
+                .unwrap()
+                .success());
+            let date = format!("@{timestamp} +0000");
+            assert!(Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "-qm",
+                    "fixture"
+                ])
+                .status()
+                .unwrap()
+                .success());
+        }
+        let commits = load_commits(&dir, Path::new("history.txt"), "").unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            commits.len(),
+            2,
+            "old commits must not disappear just because a recent commit exists"
+        );
+    }
 
     #[test]
     fn parses_message_containing_separator_when_git_log_line_is_valid() {

@@ -23,7 +23,7 @@ if not exist "%SRC64%" (
 )
 
 rem Copy to a same-volume stage, verify, then atomically replace; never delete the usable package first.
-pwsh -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $stage=$env:XLL64+'.stage-'+[Guid]::NewGuid().ToString('N'); try { Copy-Item -LiteralPath $env:SRC64 -Destination $stage; if ((Get-FileHash -LiteralPath $env:SRC64).Hash -ne (Get-FileHash -LiteralPath $stage).Hash) { throw 'Package hash mismatch' }; if (Test-Path -LiteralPath $env:XLL64) { [IO.File]::Replace($stage,$env:XLL64,[NullString]::Value) } else { [IO.File]::Move($stage,$env:XLL64) } } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force } }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; function GetHash([string]$p) { $s=[IO.File]::OpenRead($p); $h=[Security.Cryptography.SHA256]::Create(); try { [Convert]::ToBase64String($h.ComputeHash($s)) } finally { $s.Dispose(); $h.Dispose() } }; $stage=$env:XLL64+'.stage-'+[Guid]::NewGuid().ToString('N'); try { [IO.File]::Copy($env:SRC64,$stage); if ((GetHash $env:SRC64) -ne (GetHash $stage)) { throw 'Package hash mismatch' }; if ([IO.File]::Exists($env:XLL64)) { [IO.File]::Replace($stage,$env:XLL64,[NullString]::Value) } else { [IO.File]::Move($stage,$env:XLL64) } } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }"
 if errorlevel 1 exit /b 1
 echo [64bit] %XLL64% generated.
 endlocal & exit /b 0

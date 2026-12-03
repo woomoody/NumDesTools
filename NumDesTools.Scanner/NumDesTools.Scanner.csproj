@@ -61,6 +61,9 @@
   <PropertyGroup>
     <EnablePackaging Condition="'$(EnablePackaging)' == ''">false</EnablePackaging>
     <ConflictMenuMsiVersion>1.0.2</ConflictMenuMsiVersion>
+    <!-- The parent dotnet CLI provides its resolved host; nested CMD may not share its PATH. -->
+    <_ConflictMenuDotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_ConflictMenuDotnetHost>
+    <_ConflictMenuDotnetHost Condition="'$(_ConflictMenuDotnetHost)' == ''">dotnet</_ConflictMenuDotnetHost>
   </PropertyGroup>
 
   <!-- dotnet build -c Release -p:EnablePackaging=true：发布自包含 Scanner，再打 MSI。 -->
@@ -75,9 +78,9 @@
     </PropertyGroup>
     <RemoveDir Directories="$(_ConflictMenuPublishDir)" />
     <Message Importance="high" Text="[ConflictMenu] Publishing self-contained Scanner for MSI..." />
-    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=false -p:BuildProjectReferences=false -p:ConflictMenuPackagingInnerBuild=true -o &quot;$(_ConflictMenuPublishDir)&quot;" />
+    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="&quot;$(_ConflictMenuDotnetHost)&quot; publish &quot;$(MSBuildProjectFullPath)&quot; -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=false -p:BuildProjectReferences=false -p:ConflictMenuPackagingInnerBuild=true -o &quot;$(_ConflictMenuPublishDir)&quot;" />
     <Message Importance="high" Text="[ConflictMenu] Building MSI into $(_ConflictMenuPackageDir)..." />
-    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="dotnet build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDir)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
+    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="&quot;$(_ConflictMenuDotnetHost)&quot; build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDir)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
   </Target>
 
   <!-- dotnet publish / packFromBin\PublishScanner.bat：复用其现成的 PublishDir。 -->
@@ -89,6 +92,6 @@
       <_ConflictMenuPackageDir>$(MSBuildProjectDirectory)\..\packFromBin</_ConflictMenuPackageDir>
     </PropertyGroup>
     <Message Importance="high" Text="[ConflictMenu] Building MSI from $(PublishDir)..." />
-    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="dotnet build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDirForWix)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
+    <Exec UseUtf8Encoding="Always" StdOutEncoding="utf-8" StdErrEncoding="utf-8" Command="&quot;$(_ConflictMenuDotnetHost)&quot; build &quot;$(MSBuildProjectDirectory)\Packaging\NumDesTools.ConflictMenu.wixproj&quot; -t:Rebuild -c Release -p:ScannerPublishDir=&quot;$(_ConflictMenuPublishDirForWix)&quot; -p:PackageOutputDir=&quot;$(_ConflictMenuPackageDir)&quot; -p:MsiVersion=$(ConflictMenuMsiVersion)" />
   </Target>
 </Project>

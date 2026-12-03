@@ -18,19 +18,34 @@ fn run() -> io::Result<()> {
         .as_deref()
     {
         Some("history") => {
-            let file = args.next().map(PathBuf::from).ok_or_else(|| {
+            let first = args.next().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "用法: git-history history <file>",
                 )
             })?;
+            let dump = first == "--dump";
+            let file = if dump {
+                PathBuf::from(args.next().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "用法: git-history history --dump <file>",
+                    )
+                })?)
+            } else {
+                PathBuf::from(first)
+            };
             if args.next().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "history 只接受一个文件路径",
                 ));
             }
-            history::run(&file)
+            if dump {
+                history::dump(&file)
+            } else {
+                history::run(&file)
+            }
         }
         Some(command) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,

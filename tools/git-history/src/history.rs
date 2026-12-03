@@ -64,6 +64,25 @@ struct App {
     loading_more: bool,
 }
 
+/// 无头验收：展示前两页的提交标识，不进入终端交互。
+pub fn dump(file: &Path) -> io::Result<()> {
+    let (repo, relative_file) = resolve_file(file)?;
+    let first = load_commits(&repo, &relative_file, "")?;
+    let next = if first.len() == 30 {
+        git::load_more_commits(&repo, &relative_file, "", first.len())?
+    } else {
+        Vec::new()
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "first_page": first.iter().map(|commit| &commit.sha).collect::<Vec<_>>(),
+            "next_page": next.iter().map(|commit| &commit.sha).collect::<Vec<_>>()
+        })
+    );
+    Ok(())
+}
+
 pub fn run(file: &Path) -> io::Result<()> {
     let (repo_root, relative_file) = resolve_file(file)?;
     let commits = load_commits(&repo_root, &relative_file, "")?;

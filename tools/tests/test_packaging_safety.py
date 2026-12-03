@@ -58,6 +58,8 @@ class PackagingSafetyTests(unittest.TestCase):
         execs = list(source.iter("Exec"))
         self.assertEqual(3, len(execs), "Cover nested publish and both MSI entry paths")
         sandbox = ET.Element("Project")
+        for group in source.findall("PropertyGroup"):
+            sandbox.append(copy.deepcopy(group))
         target = ET.SubElement(sandbox, "Target", {"Name": "Probe"})
         for node in execs:
             # Keep the actual commands and encoding options. Only the external
@@ -86,7 +88,7 @@ class PackagingSafetyTests(unittest.TestCase):
         command = ("$utf8=[Text.UTF8Encoding]::new($false);"
                    "[Console]::InputEncoding=$utf8;[Console]::OutputEncoding=$utf8;"
                    "$OutputEncoding=$utf8;"
-                   f"& '{dotnet}' msbuild '{project}' -nologo -t:Probe -m:1;"
+                   f"& '{dotnet}' msbuild '{project}' -nologo -t:Probe -m:1 '-p:DOTNET_HOST_PATH={mock / 'dotnet.cmd'}';"
                    "exit $LASTEXITCODE")
         result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
                                 env=env, cwd=self.root, capture_output=True, text=True,
@@ -94,6 +96,33 @@ class PackagingSafetyTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(len(execs), result.stdout.count(stdout), result.stdout + result.stderr)
         self.assertEqual(len(execs), result.stdout.count(stderr), result.stdout + result.stderr)
+
+    def test_nested_packaging_uses_dotnet_host_when_path_lacks_dotnet(self):
+        source = ET.parse(REPO / "NumDesTools.Scanner/NumDesTools.Scanner.csproj").getroot()
+        sandbox = ET.Element("Project")
+        for group in source.findall("PropertyGroup"):
+            sandbox.append(copy.deepcopy(group))
+        target = ET.SubElement(sandbox, "Target", {"Name": "Probe"})
+        execs = list(source.iter("Exec"))
+        self.assertEqual(3, len(execs))
+        for node in execs:
+            target.append(copy.deepcopy(node))
+        project = self.root / "nested probe.proj"
+        ET.ElementTree(sandbox).write(project, encoding="utf-8", xml_declaration=True)
+        host = self.root / "host with spaces" / "dotnet.cmd"
+        host.parent.mkdir()
+        log = self.root / "host-calls.log"
+        host.write_text('@echo %1 >> "%NDT_NESTED_LOG%"\n@exit /b 0\n', encoding="ascii")
+        real_dotnet = shutil.which("dotnet")
+        self.assertIsNotNone(real_dotnet)
+        system32 = str(Path(os.environ["SystemRoot"]) / "System32")
+        self.assertIsNone(shutil.which("dotnet", path=system32))
+        env = dict(self.env, PATH=system32, NDT_NESTED_LOG=str(log))
+        result = subprocess.run([real_dotnet, "msbuild", str(project), "-nologo", "-t:Probe",
+                                 f"-p:DOTNET_HOST_PATH={host}"], cwd=self.root, env=env,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(["publish", "build", "build"], [line.strip() for line in log.read_text().splitlines()])
 
     def test_regular_release_build_does_not_package_addin(self):
         props = self.plugin_properties()
@@ -149,6 +178,31 @@ class PackagingSafetyTests(unittest.TestCase):
         source.write_text("new package fixture")
         result = subprocess.run(["cmd.exe", "/d", "/c", str(script), str(source), str(destination)],
                                 cwd=self.root, env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(0, result.returncode, (result.stdout + result.stderr).decode(errors="replace"))
+        self.assertEqual(source.read_bytes(), destination.read_bytes())
+
+    def test_rename_works_when_pwsh_is_missing_from_path(self):
+        pack = self.root / "带空格 pack"
+        pack.mkdir()
+        script = pack / "ReNamePack.bat"
+        script.write_bytes((REPO / "packFromBin/ReNamePack.bat").read_bytes())
+        source = self.root / "带空格 source.xll"
+        destination = self.root / "带空格 destination.xll"
+        source.write_bytes(b"new package fixture")
+        destination.write_bytes(b"prior package fixture")
+        system32 = str(Path(os.environ["SystemRoot"]) / "System32")
+        self.assertIsNone(shutil.which("pwsh", path=system32))
+        # The actual WT/MSBuild chain inherits PowerShell 7's modules first;
+        # those utility modules are not necessarily loadable by Windows PS 5.1.
+        ps7 = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", "$PSHOME"],
+                             capture_output=True, text=True, encoding="utf-8", timeout=10, check=True)
+        ps7_modules = Path(ps7.stdout.strip()) / "Modules"
+        self.assertTrue((ps7_modules / "Microsoft.PowerShell.Utility").exists())
+        env = dict(self.env, PATH=system32,
+                   PSModulePath=str(ps7_modules) + os.pathsep + str(Path(system32) / "WindowsPowerShell/v1.0/Modules"))
+        command = f'"{Path(system32) / "cmd.exe"}" /d /s /c ""{script}" "{source}" "{destination}""'
+        result = subprocess.run(command, cwd=self.root, env=env,
+                                capture_output=True, timeout=30)
         self.assertEqual(0, result.returncode, (result.stdout + result.stderr).decode(errors="replace"))
         self.assertEqual(source.read_bytes(), destination.read_bytes())
 
