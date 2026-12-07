@@ -131,7 +131,8 @@ public partial class ExcelDataAutoInsertNumChanges
                 for (var i = 0; i < keyIndexRowCount; i++)
                 {
                     var keyIndexValue = eachExcelData.Value.Item2[i][0]?.ToString();
-                    var keyTargetValue = eachExcelData.Value.Item2[i][j]?.ToString();
+                    var sourceValue = eachExcelData.Value.Item2[i][j];
+                    var keyTargetValue = sourceValue?.ToString();
 
                     if (keyIndexValue != null && keyTargetValue != null && keyIndexValue != "")
                     {
@@ -153,7 +154,7 @@ public partial class ExcelDataAutoInsertNumChanges
                             object value = keyTargetValue;
                             if (!textField && double.TryParse(keyTargetValue, out double number))
                             {
-                                if (NumChangesDeclaredType.IsNumber(declaredType) && NumChangesDeclaredType.LosesExcelPrecision(keyTargetValue, number))
+                                if (NumChangesDeclaredType.IsNumber(declaredType) && NumChangesDeclaredType.LosesExcelPrecision(keyTargetValue, number, sourceValue is double))
                                     throw WriteFailure($"{workBookName} 字段 {keyTarget} 的 Id {keyIndexValue} 数值 {keyTargetValue} 超出 Excel 精度，未保存此文件");
                                 value = number;
                             }

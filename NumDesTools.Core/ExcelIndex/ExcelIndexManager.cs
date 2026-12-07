@@ -74,6 +74,9 @@ internal sealed partial class ExcelIndexManager
     private int _generation;
     private object _watcherMarkerGate = new();
     private int _watcherMarkerWrites;
+    // At most one recovery scan per manager, including retired generations.
+    private bool _recoveryRunning;
+    private DateTime _nextRecoveryUtc;
 
     // All reference operations are protected by _stateLock. The manager owns one
     // reference and every scheduled/running worker owns another until its finally.
@@ -264,15 +267,19 @@ internal sealed partial class ExcelIndexManager
             return null;
 
         _knownCachePath = jsonPath;
-        RecordPendingMarker(jsonPath, _excelsRoot);
-
-        var stale = CheckCachedSnapshot(disk);
-        if (stale != null)
-            _incrementalFailures[CacheFailureKey(_excelsRoot)] = stale;
+        var markerClean = RecordPendingMarker(jsonPath, _excelsRoot);
 
         PluginLog.Verbose("[ExcelIndex] loaded from disk cache on search request");
         disk.BuildSortedKeys();
         _index = disk;
+        if (disk.IsComplete)
+        {
+            // A cold snapshot is not authoritative until its source fingerprints
+            // have been checked off the querying thread.
+            _incrementalFailures.TryAdd(MarkerFailureKey(_excelsRoot), new IndexFileFailure(
+                true, "IndexValidating", "正在后台验证索引缓存。", DateTime.UtcNow));
+            if (markerClean) ScheduleRecoveryUnderLock(jsonPath, _excelsRoot, disk);
+        }
         return disk;
     }
 
@@ -401,14 +408,88 @@ internal sealed partial class ExcelIndexManager
     private static string MarkerFailureKey(string root) => "缓存事务: " + root;
 
     // Caller holds _stateLock. Marker/read errors are incomplete, never an empty hit.
-    private void RecordPendingMarker(string path, string root)
+    private bool RecordPendingMarker(string path, string root)
     {
-        try { IndexCachePending.EnsureClean(path); }
+        try
+        {
+            IndexCachePending.EnsureClean(path);
+            if (_incrementalFailures.ContainsKey(MarkerFailureKey(root)) && _index != null)
+                ScheduleRecoveryUnderLock(path, root, _index);
+            return true;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _incrementalFailures[MarkerFailureKey(root)] = new IndexFileFailure(
                 true, ex.GetType().Name, ex.Message, DateTime.UtcNow);
+            return false;
         }
+    }
+
+    // Caller holds _stateLock. No source enumeration or hashing occurs here.
+    private void ScheduleRecoveryUnderLock(string path, string root, ExcelSearchIndex snapshot)
+    {
+        var key = MarkerFailureKey(root);
+        if (_recoveryRunning || DateTime.UtcNow < _nextRecoveryUtc || !snapshot.IsComplete ||
+            !_pendingRebuild.IsEmpty || _watcherMarkerWrites != 0 ||
+            !_incrementalFailures.TryGetValue(key, out var originalFailure)) return;
+        var generation = _generation;
+        var ct = _cts.Token;
+        var gate = _buildGate;
+        _recoveryRunning = true;
+        var worker = Task.Run(() =>
+        {
+            var acquired = false;
+            try
+            {
+                gate.Wait(ct);
+                acquired = true;
+                lock (_stateLock)
+                    if (!IsCurrentBuild(ct, generation, root) || !ReferenceEquals(_index, snapshot) ||
+                        _pendingRebuild.Count != 0 || _watcherMarkerWrites != 0 ||
+                        !_incrementalFailures.TryGetValue(key, out var beforeScan) ||
+                        !ReferenceEquals(beforeScan, originalFailure)) return;
+                using var room = WaitForRoom(ct);
+                if (room == null) return;
+                var token = room.Token;
+                token.ThrowIfCancellationRequested();
+                using var recoveryLock = IndexCachePending.AcquireBuildLock(path);
+                IndexCachePending.EnsureClean(path);
+                IndexCacheFreshness.EnsureCurrent(snapshot, token);
+                token.ThrowIfCancellationRequested();
+                IndexCachePending.EnsureClean(path);
+                lock (_stateLock)
+                {
+                    if (IsCurrentBuild(ct, generation, root) && !token.IsCancellationRequested &&
+                        ReferenceEquals(_index, snapshot) && _knownCachePath == path &&
+                        _watcherMarkerWrites == 0 && _pendingRebuild.IsEmpty &&
+                        _incrementalFailures.TryGetValue(key, out var current) &&
+                        ReferenceEquals(current, originalFailure))
+                        _incrementalFailures.Remove(key);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                lock (_stateLock)
+                {
+                    if (IsCurrentBuild(ct, generation, root) && ReferenceEquals(_index, snapshot) &&
+                        _incrementalFailures.TryGetValue(key, out var current) && ReferenceEquals(current, originalFailure))
+                        _incrementalFailures[key] = new IndexFileFailure(true, ex.GetType().Name, ex.Message, DateTime.UtcNow);
+                }
+                _reportFailure($"[ExcelIndex] recovery validation failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    _recoveryRunning = false;
+                    // Do not turn repeated searches into repeated full scans.
+                    _nextRecoveryUtc = DateTime.UtcNow + RetryDelay;
+                }
+                if (acquired) gate.Release();
+            }
+        });
+        WorkerTasksForTest?.Enqueue(worker);
     }
 
     private static IndexFileFailure? CheckCachedSnapshot(ExcelSearchIndex index)

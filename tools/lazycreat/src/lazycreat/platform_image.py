@@ -30,7 +30,8 @@ DEFAULT_SIZE = "2304x1728"  # 4:3 aspect ratio; rendered at Nano Pro 2K
 PLATFORM_IMAGE_SIZE = "2K"
 PLATFORM_OUTPUT_MIME_TYPE = "image/png"
 PLATFORM_GENERATION_TIMEOUT_SECONDS = 15 * 60
-PLATFORM_POLL_INTERVAL_SECONDS = 2
+PLATFORM_POLL_INTERVAL_SECONDS = 60
+PLATFORM_MAX_POLL_INTERVAL_SECONDS = 86400
 MAX_IMAGE_BYTES = 512 * 1024 * 1024
 _IMAGE_SUFFIXES = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
 _SUPPORTED_ASPECT_RATIOS = {"1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"}
@@ -87,6 +88,9 @@ def _aspect_ratio(size: str) -> str:
 def _response_json(response: requests.Response, stage: str) -> dict:
     if response.status_code == 401:
         raise GenerationError(f"{stage}返回 401（{TOKEN_EXPIRED_HINT}）")
+    if response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "unspecified")[:128]
+        raise GenerationError(f"{stage}返回 429；Retry-After: {retry_after!r}；已停止")
     try:
         response.raise_for_status()
         payload = response.json()
@@ -99,16 +103,46 @@ def _response_json(response: requests.Response, stage: str) -> dict:
     return payload
 
 
-def _content_image_url(content_ids: list[object], headers: dict[str, str]) -> str:
+def _status_interval_seconds() -> int:
+    raw = os.environ.get("LAZYCREAT_STATUS_INTERVAL_SECONDS", str(PLATFORM_POLL_INTERVAL_SECONDS))
+    try:
+        interval = int(raw)
+    except ValueError as error:
+        raise GenerationError(
+            "LAZYCREAT_STATUS_INTERVAL_SECONDS 必须是 60..86400 的整数"
+        ) from error
+    if not PLATFORM_POLL_INTERVAL_SECONDS <= interval <= PLATFORM_MAX_POLL_INTERVAL_SECONDS:
+        raise GenerationError("LAZYCREAT_STATUS_INTERVAL_SECONDS 必须是 60..86400 的整数")
+    return interval
+
+
+def _content_image_url(
+    content_ids: list[object], headers: dict[str, str], poll_interval_seconds: int | None = None
+) -> str:
+    interval = (
+        _status_interval_seconds() if poll_interval_seconds is None else poll_interval_seconds
+    )
     pending = {str(content_id) for content_id in content_ids if str(content_id)}
     if not pending:
         raise GenerationError("平台响应缺少 image_url/content_ids")
 
     deadline = time.monotonic() + PLATFORM_GENERATION_TIMEOUT_SECONDS
+    next_status_time = None
     completed: list[str] = []
     last_error = ""
     while pending and time.monotonic() < deadline:
         for content_id in tuple(pending):
+            while next_status_time is not None:
+                wait = next_status_time - time.monotonic()
+                if wait <= 0:
+                    break
+                if next_status_time >= deadline:
+                    break
+                time.sleep(wait)
+            if time.monotonic() >= deadline or (
+                next_status_time is not None and next_status_time >= deadline
+            ):
+                break
             try:
                 response = requests.get(
                     f"{PLATFORM_ORIGIN}/api/content/status/{content_id}",
@@ -118,6 +152,8 @@ def _content_image_url(content_ids: list[object], headers: dict[str, str]) -> st
             except requests.RequestException as error:
                 last_error = str(error)
                 continue
+            finally:
+                next_status_time = time.monotonic() + interval
             status = _response_json(response, "查询 Nano Pro 生成状态")
             if status.get("status") == "completed":
                 pending.remove(content_id)
@@ -125,8 +161,8 @@ def _content_image_url(content_ids: list[object], headers: dict[str, str]) -> st
             elif status.get("status") == "failed":
                 pending.remove(content_id)
                 last_error = str(status.get("error") or "Nano Pro 图片生成失败")
-        if pending:
-            time.sleep(PLATFORM_POLL_INTERVAL_SECONDS)
+        if pending and next_status_time is not None and next_status_time >= deadline:
+            break
 
     if pending:
         detail = f"：{last_error}" if last_error else ""
@@ -160,6 +196,7 @@ def generate_platform_image(
     if album_id <= 0:
         raise GenerationError("album_id 必须是正整数")
 
+    interval = _status_interval_seconds()
     token = _read_platform_token(token_file)
     headers = {"Authorization": f"Bearer {token}"}
     body = {
@@ -187,7 +224,7 @@ def generate_platform_image(
         content_ids = payload.get("content_ids")
         if not isinstance(content_ids, list):
             raise GenerationError("平台响应缺少 image_url/content_ids")
-        image_url = _content_image_url(content_ids, headers)
+        image_url = _content_image_url(content_ids, headers, interval)
     image_url = urljoin(f"{PLATFORM_ORIGIN}/", image_url)
 
     download_headers = None

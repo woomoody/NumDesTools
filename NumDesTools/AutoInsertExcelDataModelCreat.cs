@@ -69,7 +69,9 @@ public static class AutoInsertExcelDataModelCreat
                 var rowData = new List<object>();
                 foreach (Range cell in row.Cells)
                 {
-                    var cellValue = cell.Value?.ToString();
+                    var sourceValue = cell.Value;
+                    var originalText = sourceValue?.ToString();
+                    var cellValue = originalText;
 
                     foreach (var exportWildcard in exportWildcardData)
                     {
@@ -80,7 +82,11 @@ public static class AutoInsertExcelDataModelCreat
                             );
                     }
 
-                    rowData.Add(cellValue);
+                    // Keep the source identity only when wildcard substitution did not
+                    // transform it; transformed values and literal strings stay text.
+                    rowData.Add(sourceValue is double && string.Equals(originalText, cellValue, StringComparison.Ordinal)
+                        ? sourceValue
+                        : cellValue);
                 }
                 rows.Add(rowData);
             }

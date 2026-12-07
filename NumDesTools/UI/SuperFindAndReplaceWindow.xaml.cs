@@ -40,9 +40,32 @@ namespace NumDesTools.UI
 
         private void Document_Changing(object? sender, DocumentChangeEventArgs e)
         {
-            if (!_resetting && (e.RemovedText.Text.IndexOfAny(new[] { '\r', '\n' }) >= 0 ||
-                                e.InsertedText.Text.IndexOfAny(new[] { '\r', '\n' }) >= 0))
-                _boundariesChanged = true;
+            var stack = TextEditor.Document.UndoStack;
+            if (_resetting || !stack.AcceptChanges ||
+                (e.RemovedText.Text.IndexOfAny(new[] { (char)13, (char)10 }) < 0 &&
+                 e.InsertedText.Text.IndexOfAny(new[] { (char)13, (char)10 }) < 0))
+                return;
+
+            // Changing runs inside AvalonEdit's document update undo group, before
+            // its document operation is pushed. Playback restores the exact
+            // previous safety state, not a guess from text or line positions.
+            stack.PushOptional(new BoundaryUndoOperation(this, _boundariesChanged));
+            _boundariesChanged = true;
+        }
+
+        private sealed class BoundaryUndoOperation : IUndoableOperation
+        {
+            private readonly SuperFindAndReplaceWindow _window;
+            private readonly bool _before;
+
+            public BoundaryUndoOperation(SuperFindAndReplaceWindow window, bool before)
+            {
+                _window = window;
+                _before = before;
+            }
+
+            public void Undo() => _window._boundariesChanged = _before;
+            public void Redo() => _window._boundariesChanged = true;
         }
 
         private void TextArea_SelectionChanged(object sender, EventArgs e)
@@ -142,7 +165,7 @@ namespace NumDesTools.UI
         {
             if (_boundariesChanged)
             {
-                MatchCountTextBlock.Text = "单元格边界被修改，请重置后重试；禁止增删换行。";
+                MatchCountTextBlock.Text = "单元格边界被修改，请撤销相关修改或重置后重试；禁止增删换行。";
                 return;
             }
             UpdatedTexts = new List<string>(TextEditor.Text.Split('\n'));

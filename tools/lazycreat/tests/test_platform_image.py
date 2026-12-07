@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from lazycreat.errors import GenerationError
-from lazycreat.platform_image import generate_platform_image, run_request
+from lazycreat.platform_image import _content_image_url, generate_platform_image, run_request
 
 
 class FakeResponse:
@@ -28,6 +28,128 @@ def tiny_png() -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (2, 2), color="black").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def test_status_requests_for_multiple_ids_are_spaced_after_each_response(monkeypatch):
+    clock = [100.0]
+    calls = []
+    visits = {}
+
+    def fake_get(url, headers=None, timeout=None):
+        if "/status/" not in url:
+            return FakeResponse({"url": "/media/result.png"})
+        content_id = url.rsplit("/", 1)[-1]
+        calls.append((content_id, clock[0]))
+        visits[content_id] = visits.get(content_id, 0) + 1
+        clock[0] += 5
+        return FakeResponse({"status": "processing" if visits[content_id] == 1 else "completed"})
+
+    monkeypatch.delenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr("lazycreat.platform_image.requests.get", fake_get)
+    monkeypatch.setattr("lazycreat.platform_image.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        "lazycreat.platform_image.time.sleep",
+        lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+    )
+
+    assert _content_image_url(["a", "b"], {}) == "/media/result.png"
+    assert sorted(visits.values()) == [2, 2]
+    assert [when for _, when in calls] == [100, 165, 230, 295]
+
+
+def test_status_interval_can_be_increased(monkeypatch):
+    clock = [0.0]
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None):
+        if "/status/" in url:
+            calls.append(clock[0])
+            return FakeResponse({"status": "processing" if len(calls) == 1 else "completed"})
+        return FakeResponse({"url": "/media/result.png"})
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", "90")
+    monkeypatch.setattr("lazycreat.platform_image.requests.get", fake_get)
+    monkeypatch.setattr("lazycreat.platform_image.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("lazycreat.platform_image.time.sleep", sleep)
+
+    assert _content_image_url(["a"], {}) == "/media/result.png"
+    assert calls == [0, 90]
+
+
+def test_status_wait_rechecks_clock_after_early_sleep(monkeypatch):
+    clock = [0.0]
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None):
+        if "/status/" not in url:
+            return FakeResponse({"url": "/media/result.png"})
+        calls.append(clock[0])
+        return FakeResponse({"status": "processing" if len(calls) == 1 else "completed"})
+
+    def early_sleep(seconds):
+        clock[0] += min(seconds, 30)
+
+    monkeypatch.delenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr("lazycreat.platform_image.requests.get", fake_get)
+    monkeypatch.setattr("lazycreat.platform_image.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("lazycreat.platform_image.time.sleep", early_sleep)
+    assert _content_image_url(["a"], {}) == "/media/result.png"
+    assert calls == [0, 60]
+
+
+def test_status_429_stops_and_reports_retry_after(monkeypatch):
+    calls = []
+    response = FakeResponse(status_code=429)
+    response.headers = {"Retry-After": "180"}
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(url)
+        return response
+
+    monkeypatch.setattr("lazycreat.platform_image.requests.get", fake_get)
+    with pytest.raises(GenerationError, match=r"429.*180"):
+        _content_image_url(["a", "b"], {})
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("value", ["59", "0", "-1", "nan", "1.5", "9" * 400])
+def test_invalid_interval_is_rejected_before_token_or_paid_post(monkeypatch, tmp_path, value):
+    calls = []
+    monkeypatch.setenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", value)
+    monkeypatch.setattr(
+        "lazycreat.platform_image._read_platform_token", lambda *_: calls.append("token")
+    )
+    monkeypatch.setattr(
+        "lazycreat.platform_image.requests.post", lambda *a, **kw: calls.append("post")
+    )
+    with pytest.raises(GenerationError, match="LAZYCREAT_STATUS_INTERVAL_SECONDS"):
+        generate_platform_image("prompt", tmp_path)
+    assert calls == []
+
+
+def test_paid_submission_is_not_repeated_on_status_429(monkeypatch, tmp_path):
+    calls = []
+    limited = FakeResponse(status_code=429)
+    limited.headers = {"Retry-After": "120"}
+
+    def post(*args, **kwargs):
+        calls.append("post")
+        return FakeResponse({"content_ids": ["one"]})
+
+    def get(*args, **kwargs):
+        calls.append("get")
+        return limited
+
+    monkeypatch.delenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", raising=False)
+    monkeypatch.setattr("lazycreat.platform_image._read_platform_token", lambda *_: "fixture")
+    monkeypatch.setattr("lazycreat.platform_image.requests.post", post)
+    monkeypatch.setattr("lazycreat.platform_image.requests.get", get)
+    with pytest.raises(GenerationError, match="429"):
+        generate_platform_image("prompt", tmp_path)
+    assert calls == ["post", "get"]
 
 
 def test_platform_api_writes_image_to_requested_album(monkeypatch, tmp_path):

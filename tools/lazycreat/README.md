@@ -255,6 +255,24 @@ uv run --project tools/lazycreat python -m lazycreat.cli platform-image `
 
 此 API 模式只读取 `~/.solotopia_token`；可用 `LAZYCREAT_PLATFORM_TOKEN_FILE` 指定其他 token 文件。token 过期时需在平台重新登录，并按错误提示更新该文件。token 不会写入日志或命令行参数。
 
+### 状态查询间隔
+
+`platform-image` 的状态 GET 和浏览器 backend 自己发出的视频状态 GET 默认间隔
+60 秒，可用环境变量 `LAZYCREAT_STATUS_INTERVAL_SECONDS` 设置为 60–86400 的整数：
+
+```powershell
+$env:LAZYCREAT_STATUS_INTERVAL_SECONDS = '90'
+```
+
+60 秒是本工具的保守默认值，**不是平台公布的限额**。首次状态查询可立即发出；后续
+查询在前次查询返回后等待该间隔，图片 API 的多个 content ID 也共用此间隔。配置错误在
+图片 API 或视频提交之前报错。图片 API 原有查询截止时间为 15 分钟；间隔过大可能使其
+来不及进行第二次查询。遇到 HTTP 429 时停止并显示 Retry-After，不自动重提生成请求。
+
+这是单次调用内部的节流，不是跨进程共享锁或持久冷却，也不控制其他程序或网页自身
+的网络行为。图片的 DOM 元素读取不是业务 GET，本工具未对纯 DOM 读取额外等待；网页
+自己的轮询仍由网页实现决定，不应假定已受本设置控制。
+
 ## 限制
 
 - 浏览器 `backend` 只连接由本工具 profile 和 CDP 端口标识的 Chromium，不连接普通 Chrome 用户 profile。

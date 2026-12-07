@@ -14,9 +14,10 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .config import Config
-from .errors import DownloadError, GenerationError, LazycreatError
+from .errors import DownloadError, GenerationError, LazycreatError, RateLimitedDownloadError
 from .models import AssetKind, GenerateRequest
 from .output import make_run_dir
+from .platform_image import _status_interval_seconds
 
 _IMAGE_SIZE_LABELS = {
     "2K": "2K 横向 (2304x1728)",
@@ -105,6 +106,11 @@ async def _save_response(
     response: APIResponse, destination: Path, kind: AssetKind, max_bytes: int
 ) -> Path:
     if not response.ok:
+        if response.status == 429:
+            retry_after = response.headers.get("retry-after", "unspecified")[:128]
+            raise RateLimitedDownloadError(
+                f"下载 {kind.value} 失败：HTTP 429；Retry-After: {retry_after}"
+            )
         raise DownloadError(f"下载 {kind.value} 失败：HTTP {response.status}")
     content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
     allowed = {
@@ -158,6 +164,8 @@ async def download_image(page: Page, output_dir: Path, max_bytes: int, index: in
                         AssetKind.IMAGE,
                         max_bytes,
                     )
+                except RateLimitedDownloadError:
+                    raise
                 except DownloadError:
                     if attempt == 2:
                         raise
@@ -180,8 +188,12 @@ def video_task_ids(payload: object) -> list[str]:
 
 
 async def download_video(
-    page: Page, response: APIResponse, output_dir: Path, max_bytes: int, index: int, timeout: int
+    page: Page, response: APIResponse, output_dir: Path, max_bytes: int, index: int, timeout: int,
+    poll_interval_seconds: int | None = None,
 ) -> Path:
+    interval = (
+        _status_interval_seconds() if poll_interval_seconds is None else poll_interval_seconds
+    )
     if not response.ok:
         raise LazycreatError(f"视频任务提交失败：HTTP {response.status}")
     payload = await response.json()
@@ -195,6 +207,11 @@ async def download_video(
                 f"https://ai.solotopiax.com/api/content/status/{task_id}"
             )
             if not status_response.ok:
+                if status_response.status == 429:
+                    retry_after = status_response.headers.get("retry-after", "unspecified")[:128]
+                    raise LazycreatError(
+                        f"视频状态查询失败：HTTP 429；Retry-After: {retry_after!r}；已停止"
+                    )
                 raise LazycreatError(f"视频状态查询失败：HTTP {status_response.status}")
             status_payload = await status_response.json()
             if not isinstance(status_payload, dict):
@@ -210,7 +227,7 @@ async def download_video(
                     AssetKind.VIDEO,
                     max_bytes,
                 )
-            await anyio.sleep(2)
+            await anyio.sleep(interval)
 
 
 async def download_voice(page: Page, output_dir: Path, max_bytes: int, index: int) -> Path:
@@ -258,6 +275,7 @@ async def generate_one(
             await button.click()
             return await download_image(page, output_dir, config.download_max_bytes, index)
         case AssetKind.VIDEO:
+            interval = _status_interval_seconds()
             async with page.expect_response(
                 lambda response: "/api/video/generate" in response.url
             ) as event:
@@ -269,6 +287,7 @@ async def generate_one(
                 config.download_max_bytes,
                 index,
                 config.generation_timeout_sec,
+                interval,
             )
         case AssetKind.VOICE:
             await button.click()

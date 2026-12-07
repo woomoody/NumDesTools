@@ -212,15 +212,25 @@ if ($isText) {
   # 超时/失败：空输出，不落缓存，下轮重试（缓存不缓存失败结果）
   if ([string]::IsNullOrEmpty($gitOut)) { return }
 
+  # LazyGit may inherit an older PATH than an interactive shell. Prefer the
+  # stable WinGet link, then fall back to PATH for other installations.
+  $deltaExe = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\delta.exe'
+  if (-not (Test-Path -LiteralPath $deltaExe -PathType Leaf)) {
+    $deltaCommand = Get-Command delta -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $deltaCommand) {
+      [Console]::Error.WriteLine('lazygit-pager: delta not found in WinGet Links or PATH')
+      exit 1
+    }
+    $deltaExe = $deltaCommand.Source
+  }
   if ($isText) {
-    $cacheOut = (($gitOut | delta --pager=never --width=$cols --word-diff-regex='.') -join "`n")
-    [Console]::Out.Write($cacheOut)
+    $cacheOut = (($gitOut | & $deltaExe --pager=never --width=$cols --word-diff-regex='.') -join "`n")
   } else {
     $body = $gitOut.Replace($diffOld, $path).Replace($diffNew, $path)
-    $out = $body | delta --pager=never --width=$cols
-    $cacheOut = ($out -join "`n")
-    [Console]::Out.Write($cacheOut)
+    $cacheOut = (($body | & $deltaExe --pager=never --width=$cols) -join "`n")
   }
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  [Console]::Out.Write($cacheOut)
   [System.IO.File]::WriteAllText($cFile, $cacheOut, (New-Object System.Text.UTF8Encoding $false))
 }
 finally {

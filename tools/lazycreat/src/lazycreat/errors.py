@@ -16,3 +16,7 @@ class GenerationError(LazycreatError):
 
 class DownloadError(LazycreatError):
     """A usable media URL could not be downloaded or validated."""
+
+
+class RateLimitedDownloadError(DownloadError):
+    """The server requested a stop rather than an immediate retry."""

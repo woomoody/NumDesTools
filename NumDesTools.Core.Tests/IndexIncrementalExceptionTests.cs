@@ -14,6 +14,404 @@ public sealed class IndexIncrementalExceptionTests : IDisposable
     private sealed class Ticket : IDisposable { public void Dispose() { } }
 
     [Fact]
+    public async Task ManagerRecovery_QueriesAndStopDoNotWaitForBlockedValidation()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        Write(Path.Combine(_root, "second.xlsx"), "second");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hashes = 0;
+        Task<IndexQueryResult>? query = null;
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            File.Delete(marker);
+            IndexCacheFreshness.FileHashing = _ =>
+            {
+                Interlocked.Increment(ref hashes);
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            };
+            query = Task.Run(() => manager.SearchWithStatus("current"));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.Equal(IndexQueryStatus.Incomplete, (await query.WaitAsync(TimeSpan.FromSeconds(2))).Status);
+            var queries = Enumerable.Range(0, 8).Select(_ => Task.Run(() => manager.SearchWithStatus("current")));
+            var results = await Task.WhenAll(queries).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.All(results, result => Assert.Equal(IndexQueryStatus.Incomplete, result.Status));
+            _ = Assert.Single(workers);
+            Assert.Equal(1, Volatile.Read(ref hashes));
+            await Task.Run(manager.Stop).WaitAsync(TimeSpan.FromSeconds(2));
+            release.Set();
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, Volatile.Read(ref hashes)); // Cancellation prevents the second file.
+            Assert.False(manager.IsReady);
+            // Even a canceled/retired attempt sets the manager-wide retry deadline.
+            Assert.True((DateTime)Get(manager, "_nextRecoveryUtc") > DateTime.UtcNow);
+        }
+        finally
+        {
+            release.Set();
+            if (query != null) await query.WaitAsync(TimeSpan.FromSeconds(10));
+            manager.Stop();
+            foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10));
+            IndexCacheFreshness.FileHashing = null;
+        }
+    }
+
+    [Fact]
+    public async Task ManagerProbeFailure_RecoversWhenMarkerIsGoneAndSnapshotStillCurrent()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx");
+        Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            Assert.Equal(IndexQueryStatus.Complete, manager.SearchWithStatus("current").Status);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            File.Delete(marker); // Simulate a completed external transaction with unchanged data.
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            var result = manager.SearchWithStatus("current");
+            Assert.Equal(IndexQueryStatus.Complete, result.Status);
+            Assert.Single(result.Matches);
+        }
+        finally { manager.Stop(); foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
+    public async Task ManagerProbeFailure_RecoversAfterTransientFlushError()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            IndexCachePending.ReaderProbeFlushed = () => throw new IOException("Controlled probe failure");
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            IndexCachePending.ReaderProbeFlushed = null;
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            var recovered = manager.SearchWithStatus("current");
+            Assert.Equal(IndexQueryStatus.Complete, recovered.Status);
+            Assert.Single(recovered.Matches);
+        }
+        finally { IndexCachePending.ReaderProbeFlushed = null; manager.Stop(); foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
+    public void ManagerFullBuild_LeavesUnownedPendingMarkerAndRefusesCompleteResult()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var marker = IndexCachePending.Begin(cache, _root);
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        Set(manager, "_excelsRoot", _root);
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            Assert.True(manager.Index!.IsComplete);
+            Assert.True(File.Exists(marker));
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+        }
+        finally { manager.Stop(); File.Delete(marker); }
+    }
+
+    [Fact]
+    public async Task ManagerProbeRecovery_RefusesWhileAnotherBuilderHoldsTheCacheLock()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            File.Delete(marker);
+            using (IndexCachePending.AcquireBuildLock(cache))
+            {
+                Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+                await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+                _ = Assert.Single(workers); // Failure backoff must suppress repeated scans.
+            }
+            Set(manager, "_nextRecoveryUtc", DateTime.MinValue); // Advance the retry window in this fixture.
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            await workers.Last().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(IndexQueryStatus.Complete, manager.SearchWithStatus("current").Status);
+        }
+        finally { manager.Stop(); foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
+    public async Task ManagerProbeRecovery_RejectsChangedSource()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "old");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("old").Status);
+            Write(file, "new");
+            File.Delete(marker);
+            var result = manager.SearchWithStatus("old");
+            Assert.Equal(IndexQueryStatus.Incomplete, result.Status);
+            Assert.Single(result.Matches);
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("old").Status);
+        }
+        finally { manager.Stop(); foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
+    public async Task ManagerProbeRecovery_RejectsMarkerCreatedDuringFreshnessValidation()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket());
+        var workers = new ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
+        Set(manager, "_excelsRoot", _root);
+        string? laterMarker = null;
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            File.Delete(marker);
+            IndexCacheFreshness.FileHashing = _ => laterMarker ??= IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.NotNull(laterMarker);
+            Assert.True(File.Exists(laterMarker));
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+        }
+        finally
+        {
+            manager.Stop();
+            foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10));
+            IndexCacheFreshness.FileHashing = null;
+            if (laterMarker != null) File.Delete(laterMarker);
+        }
+    }
+
+    [Theory]
+    [InlineData("root")]
+    [InlineData("index")]
+    [InlineData("generation")]
+    [InlineData("pending")]
+    public async Task ManagerRecovery_DoesNotPublishForChangedState(string change)
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var file = Path.Combine(_root, "data.xlsx"); Write(file, "current");
+        var cache = Path.Combine(Path.GetDirectoryName(_root)!, "cache.gz");
+        var workers = new ConcurrentQueue<Task>();
+        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new Ticket()) { WorkerTasksForTest = workers };
+        Set(manager, "_excelsRoot", _root);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Invoke(manager, "BuildIndex", CancellationToken.None, 0, _root);
+            var marker = IndexCachePending.Begin(cache, _root);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            File.Delete(marker);
+            IndexCacheFreshness.FileHashing = _ =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            };
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var nextRoot = change == "root" ? Path.Combine(Path.GetDirectoryName(_root)!, "new", "Excels") : _root;
+            Directory.CreateDirectory(nextRoot);
+            var replacement = change is "root" or "index" ? new ExcelIndexBuilder(nextRoot).Build() : null;
+            lock (Get(manager, "_stateLock"))
+            {
+                if (change == "root")
+                {
+                    Set(manager, "_excelsRoot", nextRoot);
+                    Set(manager, "_generation", 1);
+                    ((Dictionary<string, IndexFileFailure>)Get(manager, "_incrementalFailures"))["缓存事务: " + nextRoot] =
+                        new IndexFileFailure(true, "Test", "unvalidated replacement", DateTime.UtcNow);
+                }
+                if (replacement != null) Set(manager, "_index", replacement);
+                if (change == "generation") Set(manager, "_generation", 1);
+                if (change == "pending") ((ConcurrentDictionary<string, byte>)Get(manager, "_pendingRebuild"))[file] = 0;
+            }
+            release.Set();
+            await Assert.Single(workers).WaitAsync(TimeSpan.FromSeconds(10));
+            var failures = (Dictionary<string, IndexFileFailure>)Get(manager, "_incrementalFailures");
+            Assert.Contains("缓存事务: " + nextRoot, failures.Keys);
+            Assert.Equal(IndexQueryStatus.Incomplete, manager.SearchWithStatus("current").Status);
+        }
+        finally
+        {
+            release.Set(); manager.Stop();
+            foreach (var worker in workers) await worker.WaitAsync(TimeSpan.FromSeconds(10));
+            IndexCacheFreshness.FileHashing = null;
+        }
+    }
+
+    [Theory]
+    [InlineData("TablesTools", false)]
+    [InlineData("TablesTools", true)]
+    [InlineData("nEtWoRkS", false)]
+    [InlineData("nEtWoRkS", true)]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void BoundedFreshness_SkipsExcludedTreeContainingDeniedDirectory(string excludedName, bool denyRoot)
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var ordinary = Path.Combine(_root, "ordinary", "nested");
+        var excludedRoot = Path.Combine(_root, "normal-parent", excludedName);
+        var deniedPath = Path.Combine(excludedRoot, "denied");
+        var deniedTarget = denyRoot ? excludedRoot : deniedPath;
+        Directory.CreateDirectory(ordinary);
+        Directory.CreateDirectory(deniedPath);
+        Write(Path.Combine(ordinary, "included.xlsx"), "included");
+        Write(Path.Combine(deniedPath, "excluded.xlsx"), "excluded");
+        var index = new ExcelIndexBuilder(_root).Build();
+        Assert.Single(index.FileMd5);
+        var deniedDirectory = new DirectoryInfo(deniedTarget);
+        var original = deniedDirectory.GetAccessControl();
+        try
+        {
+            var denied = deniedDirectory.GetAccessControl();
+            using var identity = WindowsIdentity.GetCurrent();
+            denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny));
+            deniedDirectory.SetAccessControl(denied);
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(deniedTarget));
+            // The legacy collector enters excluded directories before filtering results.
+            Assert.Throws<UnauthorizedAccessException>(() => new SelfExcelFileCollector(_root).GetAllExcelFilesPath());
+            IndexCacheFreshness.EnsureCurrent(index, CancellationToken.None);
+        }
+        finally
+        {
+            var restored = new DirectorySecurity();
+            restored.SetSecurityDescriptorSddlForm(original.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
+            deniedDirectory.SetAccessControl(restored);
+        }
+        Assert.Single(Directory.GetFiles(deniedPath, "*.xlsx"));
+    }
+
+    [Fact]
+    public void BoundedFreshness_VisitsExactlyTheCollectorFileSet()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        string[] included = ["root.xlsx", "normal/deep/included.xlsx", "TablesTools-extra/keep.xlsx",
+            "Networks-backup/keep.xlsx", "#directory/keep.xlsx", "~directory/keep.xlsx"];
+        string[] excluded = ["#ignored.xlsx", "~temp.xlsx", "normal/TablesTools/deep/drop.xlsx",
+            "normal/nEtWoRkS/deep/drop.xlsx"];
+        foreach (var relative in included.Concat(excluded))
+        {
+            var path = Path.Combine(_root, relative.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Write(path, relative);
+        }
+        var expected = new SelfExcelFileCollector(_root).GetAllExcelFilesPath()
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(included.Select(path => Path.Combine(_root, path.Replace('/', Path.DirectorySeparatorChar)))
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray(), expected);
+        var index = new ExcelIndexBuilder(_root).Build();
+        var visited = new List<string>();
+        try
+        {
+            IndexCacheFreshness.FileHashing = visited.Add;
+            IndexCacheFreshness.EnsureCurrent(index, CancellationToken.None);
+        }
+        finally { IndexCacheFreshness.FileHashing = null; }
+        Assert.Equal(expected, visited.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void BoundedFreshness_RejectsDeniedOrdinarySubtree()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        var ordinary = Path.Combine(_root, "ordinary", "denied");
+        Directory.CreateDirectory(ordinary);
+        Write(Path.Combine(ordinary, "included.xlsx"), "included");
+        var index = new ExcelIndexBuilder(_root).Build();
+        Assert.Single(index.FileMd5);
+        var deniedDirectory = new DirectoryInfo(ordinary);
+        var original = deniedDirectory.GetAccessControl();
+        try
+        {
+            var denied = deniedDirectory.GetAccessControl();
+            using var identity = WindowsIdentity.GetCurrent();
+            denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny));
+            deniedDirectory.SetAccessControl(denied);
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(ordinary));
+            Assert.Throws<UnauthorizedAccessException>(() => new SelfExcelFileCollector(_root).GetAllExcelFilesPath());
+            Assert.Throws<UnauthorizedAccessException>(() => IndexCacheFreshness.EnsureCurrent(index, CancellationToken.None));
+        }
+        finally
+        {
+            var restored = new DirectorySecurity();
+            restored.SetSecurityDescriptorSddlForm(original.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
+            deniedDirectory.SetAccessControl(restored);
+        }
+        Assert.Single(Directory.GetFiles(ordinary, "*.xlsx"));
+    }
+
+    [Fact]
+    public void BoundedFreshness_PreservesCollectorExclusionsAndHonorsCancellation()
+    {
+        Directory.CreateDirectory(_root);
+        ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
+        Write(Path.Combine(_root, "valid.xlsx"), "valid");
+        Write(Path.Combine(_root, "#ignored.xlsx"), "ignored");
+        Write(Path.Combine(_root, "~temp.xlsx"), "ignored");
+        var excluded = Path.Combine(_root, "TablesTools", "nested");
+        Directory.CreateDirectory(excluded);
+        Write(Path.Combine(excluded, "ignored.xlsx"), "ignored");
+        var index = new ExcelIndexBuilder(_root).Build();
+        Assert.Single(index.FileMd5);
+        IndexCacheFreshness.EnsureCurrent(index);
+        IndexCacheFreshness.EnsureCurrent(index, CancellationToken.None);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => IndexCacheFreshness.EnsureCurrent(index, canceled.Token));
+    }
+
+    [Fact]
     public async Task ScannerBuild_ChangeArrivingAfterRecoveryCapture_CannotReportSuccess()
     {
         Directory.CreateDirectory(_root);

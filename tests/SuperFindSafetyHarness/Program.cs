@@ -44,14 +44,17 @@ public sealed class Range : IEnumerable<Range>
             }
             else
             {
-                Formula = value is string formula && formula.StartsWith('=') ? formula : null;
-                // Model Excel's general-format coercion, not just setter invocation.
-                _value = NumberFormat.Equals("General") && value is string text && double.TryParse(text, out var n) ? n : value;
+                // Model Excel's apostrophe-prefixed literal input and General coercion.
+                var literal = !NumberFormat.Equals("@") && value is string s && s.StartsWith('\'');
+                var assigned = literal ? ((string)value!)[1..] : value;
+                Formula = !literal && assigned is string formula && formula.StartsWith('=') ? formula : null;
+                _value = !literal && NumberFormat.Equals("General") && assigned is string text && double.TryParse(text, out var n) ? n : assigned;
                 if (Writes == 1) AfterFirstWrite?.Invoke();
                 if (FailAfterWrite || (Writes == 1 && FailFirstAfter)) throw new InvalidOperationException("synthetic COM failure after write");
             }
         }
     }
+    public void ClearContents() => Value2 = null;
     public IEnumerator<Range> GetEnumerator() => (IsScalar ? new[] { this }.AsEnumerable() : Cells).GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }
@@ -84,8 +87,11 @@ public sealed class SuperFindAndReplaceWindow
         if (Scenario == "formula" || Scenario == "single-number") UpdatedTexts[0] = "3";
         if (Scenario is "single-stale" or "single-workbook" or "single-array" or "single-spill") UpdatedTexts[0] = "new";
         if (Scenario == "single-coerce") UpdatedTexts[0] = "123";
+        if (Scenario == "single-empty") UpdatedTexts[0] = "";
+        if (Scenario == "single-long") UpdatedTexts[0] = UpdatedTexts[0].Replace("abc", "xyz");
         if (Scenario is "single-text" or "single-formula" or "bulk-edit" or "bulk-two" or "single-writefail") UpdatedTexts[0] = "new";
         if (Scenario.StartsWith("tx-")) { UpdatedTexts[0] = "new"; UpdatedTexts[1] = "newer"; }
+        if (Scenario is "tx-clear" or "tx-clear-fail") UpdatedTexts[0] = "";
         if (Scenario == "bulk-two") UpdatedTexts[1] = "newer";
         if (Scenario == "single-inject") UpdatedTexts[0] = "=1+1";
         if (Scenario == "newline") UpdatedTexts = new List<string> { "A", "changed" };
@@ -115,7 +121,7 @@ public static class Program
             var range = new Range();
             var a = new Range { Text = "old", Row = 1, Worksheet = range.Worksheet, FailRestore = scenario == "tx-restorefail" };
             var b = new Range { Text = "second", Row = 2, Worksheet = range.Worksheet,
-                FailFirstBefore = scenario == "tx-before", FailFirstAfter = scenario is "tx-after" or "tx-restorefail",
+                FailFirstBefore = scenario is "tx-before" or "tx-clear-fail", FailFirstAfter = scenario is "tx-after" or "tx-restorefail",
                 FailAfterWrite = scenario == "tx-restorethrows", NumberFormat = scenario == "tx-format" ? "General" : "@", MergeCells = scenario == "tx-merged" };
             var formula = new Range { Text = "2", Row = 3, Worksheet = range.Worksheet, Formula = "=1+1" };
             var number = new Range { Text = "date", Row = 4, Worksheet = range.Worksheet };
@@ -133,7 +139,9 @@ public static class Program
                 "tx-restorethrows" => Equals(a.Value2,"old") && Equals(b.Value2,"second") && a.Writes==2 && b.Writes==2 && msg.Contains("R2C1 已恢复"),
                 "tx-stale" => Equals(a.Value2,"old") && Equals(b.Value2,"external") && a.Writes==2 && b.Writes==0 && msg.Contains("R2C1") && msg.Contains("未覆盖"),
                 "tx-cancel" => Equals(a.Value2,"old") && Equals(b.Value2,"second") && a.Writes==0 && b.Writes==0 && MessageBox.Last is null,
-                "tx-format" => Equals(a.Value2,"old") && Equals(b.Value2,"second") && a.Writes==0 && b.Writes==0 && msg.Contains("文本格式"),
+                "tx-format" => Equals(a.Value2,"new") && Equals(b.Value2,"newer") && a.Writes==1 && b.Writes==1 && Equals(b.NumberFormat,"General") && MessageBox.Last is null,
+                "tx-clear" => a.Value2 is null && Equals(b.Value2,"newer") && a.Writes==1 && b.Writes==1 && MessageBox.Last is null,
+                "tx-clear-fail" => Equals(a.Value2,"old") && Equals(b.Value2,"second") && a.Writes==2 && b.Writes==1 && msg.Contains("已恢复"),
                 "tx-merged" => Equals(a.Value2,"old") && Equals(b.Value2,"second") && a.Writes==0 && b.Writes==0 && msg.Contains("合并"),
                 _ => false,
             };
@@ -165,13 +173,19 @@ public static class Program
             Console.WriteLine($"{scenario}: text writes={text.Writes}, second writes={formula.Writes}, date writes={date.Writes}: {(ok ? "PASS" : "FAIL")}");
             return ok ? 0 : 1;
         }
-        if (scenario is "single-text" or "single-unchanged" or "single-formula")
+        if (scenario is "single-text" or "single-unchanged" or "single-formula" or "single-long" or "single-empty")
         {
-            var cell = new Range { Text = "old", IsScalar = true, FakeCount = 1, Formula = scenario == "single-formula" ? "=X()" : null };
-            cell.Seed("old");
+            var cell = new Range { Text = scenario == "single-long" ? "abc..." : "old", IsScalar = true, FakeCount = 1, Formula = scenario == "single-formula" ? "=X()" : null };
+            cell.Seed(scenario == "single-long" ? "abcdefghij" : "old");
             NumDesAddIn.App.Selection = cell;
             NumDesAddIn.SuperFindAndReplace();
-            var ok = scenario == "single-text" ? cell.Writes == 1 && Equals(cell.Value2, "new") && cell.Formula is null : cell.Writes == 0 && Equals(cell.Value2, "old");
+            var ok = scenario switch
+            {
+                "single-text" => cell.Writes == 1 && Equals(cell.Value2, "new") && cell.Formula is null,
+                "single-long" => cell.Writes == 1 && Equals(cell.Value2, "xyzdefghij"),
+                "single-empty" => cell.Writes == 1 && cell.Value2 is null && cell.Formula is null,
+                _ => cell.Writes == 0 && Equals(cell.Value2, "old"),
+            };
             Console.WriteLine($"{scenario}: writes={cell.Writes}, value={cell.Value2}: {(ok ? "PASS" : "FAIL")}");
             return ok ? 0 : 1;
         }
@@ -181,7 +195,9 @@ public static class Program
             cell.Seed("old");
             NumDesAddIn.App.Selection = cell;
             NumDesAddIn.SuperFindAndReplace();
-            var ok = cell.Writes == 0 && Equals(cell.Value2, scenario == "single-stale" ? "external" : "old");
+            var ok = scenario == "single-coerce"
+                ? cell.Writes == 1 && Equals(cell.Value2, "123") && Equals(cell.NumberFormat, "General") && cell.Formula is null
+                : cell.Writes == 0 && Equals(cell.Value2, scenario == "single-stale" ? "external" : "old");
             Console.WriteLine($"{scenario}: writes={cell.Writes}, value={cell.Value2}: {(ok ? "PASS" : "FAIL")}");
             return ok ? 0 : 1;
         }

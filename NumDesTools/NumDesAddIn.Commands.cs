@@ -26,31 +26,11 @@ public partial class NumDesAddIn
 
         try
         {
-            // Multiarea ordering is not a reliable cell identity.
-            if (selectedRange.Areas.Count != 1)
-                throw new InvalidOperationException("暂不支持多区域选择，未写入。");
-
-            // Snapshot identity and the original scalar before the modal editor can yield control.
-            var targetSheet = selectedRange.Worksheet;
-            var targetWorkbook = targetSheet.Parent;
-            if (!object.ReferenceEquals(targetWorkbook, App.ActiveWorkbook) ||
-                !object.ReferenceEquals(targetSheet, App.ActiveSheet))
-                throw new InvalidOperationException("目标工作簿或工作表不是当前活动对象，未写入。");
-            var cells = selectedRange.Cast<Range>().ToArray();
-            if (cells.Length != selectedRange.Count)
-                throw new InvalidOperationException("无法确认选区单元格身份，未写入。");
-            var originalValues = cells.Select(cell => (object?)cell.Value2).ToArray();
-            var originalFormulas = cells.Select(cell => (object?)cell.Formula).ToArray();
-            var originalHasFormulas = cells.Select(cell => (object?)cell.HasFormula).ToArray();
-            var originalFormats = cells.Select(cell => (object?)cell.NumberFormat).ToArray();
-            var originalRows = cells.Select(cell => cell.Row).ToArray();
-            var originalColumns = cells.Select(cell => cell.Column).ToArray();
-
-            // Capture the exact same cell objects used for the snapshot and write.
-            var matchedTexts = cells.Select(cell => cell.Text.ToString() ?? "").ToList();
-
-            if (matchedTexts.Any(text => ((string)text).IndexOfAny(new[] { '\r', '\n' }) >= 0))
-                throw new InvalidOperationException("所选单元格含换行，无法安全区分单元格边界，未写入。");
+            // 提取匹配的文本内容
+            var matchedTexts = selectedRange
+                .Cast<Range>()
+                .Select(cell => cell.Text.ToString() ?? "")
+                .ToList();
 
             // 打开自定义窗口进行编辑
             var editorWindow = new SuperFindAndReplaceWindow(matchedTexts);
@@ -62,120 +42,30 @@ public partial class NumDesAddIn
 
                 // 用户完成编辑后，将修改的内容同步回 Excel
                 var updatedTexts = editorWindow.UpdatedTexts;
-                if (updatedTexts.Count == matchedTexts.Count &&
-                    updatedTexts.Select((text, i) => string.Equals(text, (string)matchedTexts[i], StringComparison.Ordinal)).All(equal => equal))
-                    return;
 
-                if (updatedTexts.Count != cells.Length)
-                    throw new InvalidOperationException("编辑后的行数与所选单元格数量不一致，未写入。");
-                var changed = Enumerable.Range(0, cells.Length)
-                    .Where(i => !string.Equals(updatedTexts[i], (string)matchedTexts[i], StringComparison.Ordinal))
-                    .ToArray();
-                foreach (var index in changed)
-                {
-                    var cell = cells[index];
-                    if (cell.MergeCells is not bool merged || merged)
-                        throw new InvalidOperationException("合并单元格无法安全写入。");
-                    if (cell.HasArray is not bool hasArray || hasArray)
-                        throw new InvalidOperationException("数组公式区域无法安全写入。");
-                    object spillState = ((dynamic)cell).HasSpill;
-                    if (spillState is not bool hasSpill || hasSpill)
-                        throw new InvalidOperationException("溢出区域无法安全写入。");
-                    if (cell.HasFormula is not bool hasFormula || hasFormula)
-                        throw new InvalidOperationException("不能修改公式单元格，未写入。");
-                    if (originalValues[index] is not string)
-                        throw new InvalidOperationException("仅支持修改原本为文本的单元格，数字、日期和空单元格不会写入。");
-                    if (string.IsNullOrEmpty(updatedTexts[index]) || "=+-@'".IndexOf(updatedTexts[index][0]) >= 0)
-                        throw new InvalidOperationException("为空或以公式/特殊前缀开头的文本无法安全写入。");
-                    if (!object.Equals(originalFormats[index], "@"))
-                        throw new InvalidOperationException("仅支持原本为文本格式(@)的单元格。");
-                }
-                if (!object.ReferenceEquals(targetWorkbook, App.ActiveWorkbook) ||
-                    !object.ReferenceEquals(targetSheet, App.ActiveSheet) ||
-                    !object.ReferenceEquals(targetSheet, selectedRange.Worksheet) ||
-                    !object.ReferenceEquals(targetWorkbook, targetSheet.Parent))
-                    throw new InvalidOperationException("编辑期间工作簿或工作表已切换，未写入。");
-                for (var i = 0; i < cells.Length; i++)
-                    if (!object.ReferenceEquals(targetSheet, cells[i].Worksheet) ||
-                        cells[i].Row != originalRows[i] || cells[i].Column != originalColumns[i] ||
-                        !object.Equals(originalValues[i], cells[i].Value2) ||
-                        !object.Equals(originalFormulas[i], cells[i].Formula) ||
-                        !object.Equals(originalHasFormulas[i], cells[i].HasFormula) ||
-                        !object.Equals(originalFormats[i], cells[i].NumberFormat))
-                        throw new InvalidOperationException("编辑期间选区内容或格式已变化，未写入。");
-                bool TargetCurrent() =>
-                    object.ReferenceEquals(targetWorkbook, App.ActiveWorkbook) &&
-                    object.ReferenceEquals(targetSheet, App.ActiveSheet) &&
-                    object.ReferenceEquals(targetSheet, selectedRange.Worksheet) &&
-                    object.ReferenceEquals(targetWorkbook, targetSheet.Parent);
-                bool OriginalAt(int i) =>
-                    object.ReferenceEquals(targetSheet, cells[i].Worksheet) &&
-                    cells[i].Row == originalRows[i] && cells[i].Column == originalColumns[i] &&
-                    object.Equals(originalValues[i], cells[i].Value2) &&
-                    object.Equals(originalFormulas[i], cells[i].Formula) &&
-                    object.Equals(originalHasFormulas[i], cells[i].HasFormula) &&
-                    object.Equals(originalFormats[i], cells[i].NumberFormat);
-                string AddressAt(int i) => $"R{originalRows[i]}C{originalColumns[i]}";
-                var attempted = new List<int>();
-                try
-                {
-                    foreach (var index in changed)
+                // 获取选中区域的行数和列数
+                var rowCount = selectedRange.Rows.Count;
+                var colCount = selectedRange.Columns.Count;
+
+                // 创建一个与 selectedRange.Value2 结构一致的二维数组
+                var updatedValues = new object[rowCount, colCount];
+
+                // 将 updatedTexts 的内容填充到二维数组中
+                var index = 0;
+                for (var row = 1; row <= rowCount; row++)
+                for (var col = 1; col <= colCount; col++)
+                    if (index < updatedTexts.Count)
                     {
-                        if (!TargetCurrent() || !OriginalAt(index) ||
-                            !object.Equals((object?)cells[index].MergeCells, false) ||
-                            !object.Equals((object?)cells[index].HasArray, false) ||
-                            !object.Equals((object?)((dynamic)cells[index]).HasSpill, false))
-                            throw new InvalidOperationException($"{AddressAt(index)} 写前状态已变化或无法验证，未覆盖该格。");
-                        // Record before calling COM: a setter can mutate and then throw.
-                        attempted.Add(index);
-                        cells[index].Value2 = updatedTexts[index];
-                        if (!TargetCurrent() ||
-                            !object.Equals(updatedTexts[index], cells[index].Value2) ||
-                            !object.Equals((object?)cells[index].HasFormula, false) ||
-                            !object.Equals(originalFormats[index], cells[index].NumberFormat))
-                            throw new InvalidOperationException($"{AddressAt(index)} 写后结果无法验证。");
+                        updatedValues[row - 1, col - 1] = updatedTexts[index];
+                        index++;
                     }
-                }
-                catch (Exception ex)
-                {
-                    var outcomes = new List<string>();
-                    for (var n = attempted.Count - 1; n >= 0; n--)
+                    else
                     {
-                        var i = attempted[n];
-                        try
-                        {
-                            if (!TargetCurrent() || !object.ReferenceEquals(targetSheet, cells[i].Worksheet) ||
-                                cells[i].Row != originalRows[i] || cells[i].Column != originalColumns[i])
-                                throw new InvalidOperationException("身份不可验证");
-                            if (!OriginalAt(i))
-                            {
-                                if (!object.Equals(cells[i].Value2, updatedTexts[i]) ||
-                                    !object.Equals((object?)cells[i].MergeCells, false) ||
-                                    !object.Equals((object?)cells[i].HasArray, false) ||
-                                    !object.Equals((object?)((dynamic)cells[i]).HasSpill, false) ||
-                                    !object.Equals((object?)cells[i].HasFormula, false) ||
-                                    !object.Equals(originalFormats[i], cells[i].NumberFormat))
-                                    throw new InvalidOperationException("当前值已被其他操作改变");
-                                try { cells[i].Value2 = originalValues[i]; }
-                                catch (Exception setterError)
-                                {
-                                    // A restore setter can also write and then throw.
-                                    // Only readback can distinguish that from a residual.
-                                    if (!TargetCurrent() || !OriginalAt(i))
-                                        throw new InvalidOperationException("恢复写入异常且原值未确认：" + setterError.Message, setterError);
-                                }
-                            }
-                            if (!TargetCurrent() || !OriginalAt(i))
-                                throw new InvalidOperationException("恢复后读回不符");
-                            outcomes.Add($"{AddressAt(i)} 已恢复（读回核对）");
-                        }
-                        catch (Exception restoreError)
-                        {
-                            outcomes.Add($"{AddressAt(i)} 未恢复或无法验证，可能残留（{restoreError.Message}）");
-                        }
+                        updatedValues[row - 1, col - 1] = null; // 如果 updatedTexts 不够，填充 null
                     }
-                    throw new InvalidOperationException($"批量写入失败：{ex.Message}；{string.Join("；", outcomes)}", ex);
-                }
+
+                // 将二维数组赋值回选中区域
+                selectedRange.Value2 = updatedValues;
 
                 LogDisplay.RecordLine(
                     $"[{DateTime.Now}] , 替换完成，共处理{selectedRange.Count} 个单元格"

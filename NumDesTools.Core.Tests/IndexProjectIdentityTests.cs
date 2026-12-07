@@ -118,7 +118,7 @@ public sealed class IndexProjectIdentityTests : IDisposable
     }
 
     [Fact]
-    public void Manager_LoadsSameRootCacheWithTrailingSeparator()
+    public async Task Manager_LoadsSameRootCacheWithTrailingSeparator()
     {
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
         var root = Path.Combine(_base, "project", "Excels");
@@ -132,18 +132,36 @@ public sealed class IndexProjectIdentityTests : IDisposable
         var index = new ExcelIndexBuilder(root).Build();
         index.ExcelsRoot = root.ToUpperInvariant() + Path.DirectorySeparatorChar;
         index.SaveToDisk(cache);
-        var manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new DummyDisposable());
-        var field = typeof(ExcelIndexManager).GetField("_buildGate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        var gate = (SemaphoreSlim)field.GetValue(manager)!;
-        gate.Wait();
+        ExcelIndexManager? manager = null;
+        SemaphoreSlim? gate = null;
+        var held = false;
+        manager = new ExcelIndexManager(_ => cache, _ => { }, (_, _) => new DummyDisposable(),
+            createWatcher: path =>
+            {
+                var field = typeof(ExcelIndexManager).GetField("_buildGate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                gate = (SemaphoreSlim)field.GetValue(manager)!;
+                gate.Wait(); held = true;
+                return new FileSystemWatcher(path, "*.xlsx");
+            });
+        var workers = new System.Collections.Concurrent.ConcurrentQueue<Task>(); manager.WorkerTasksForTest = workers;
         try
         {
             manager.StartForPath(root);
             var result = manager.SearchWithStatus("cache-value");
-            Assert.Equal(IndexQueryStatus.Complete, result.Status);
+            Assert.Equal(IndexQueryStatus.Incomplete, result.Status);
             Assert.Single(result.Matches);
+            gate!.Release(); held = false;
+            await Task.WhenAll(workers.ToArray()).WaitAsync(TimeSpan.FromSeconds(10));
+            var recovered = manager.SearchWithStatus("cache-value");
+            Assert.Equal(IndexQueryStatus.Complete, recovered.Status);
+            Assert.Single(recovered.Matches);
         }
-        finally { manager.Stop(); gate.Release(); }
+        finally
+        {
+            manager.Stop();
+            if (held) gate!.Release();
+            await Task.WhenAll(workers.ToArray()).WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     private sealed class DummyDisposable : IDisposable { public void Dispose() { } }

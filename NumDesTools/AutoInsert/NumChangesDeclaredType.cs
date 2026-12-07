@@ -17,14 +17,17 @@ internal static class NumChangesDeclaredType
 
     // Excel's decimal precision is 15 significant digits. Compare the value to a
     // 15-digit round trip, not to the in-memory binary approximation (0.1 is valid).
+    // An existing binary double has no original decimal literal to compare. Still
+    // enforce the range/finite checks for it; other input retains the literal check.
     // Non-numeric input keeps the writer's pre-existing string behavior.
-    internal static bool LosesExcelPrecision(string input, double number)
+    internal static bool LosesExcelPrecision(string input, double number, bool existingDouble)
     {
         // Microsoft Excel's documented literal-number bounds (formula limits differ).
         const double max = 9.99999999999999E307;
         const double min = 2.2251E-308;
         var magnitude = Math.Abs(number);
         if (!double.IsFinite(number) || magnitude > max || (magnitude != 0 && magnitude < min)) return true;
+        if (existingDouble) return false;
         var culture = CultureInfo.CurrentCulture;
         return !TryCanonical(input, culture, out var left)
             || !TryCanonical(number.ToString("G15", culture), culture, out var right)

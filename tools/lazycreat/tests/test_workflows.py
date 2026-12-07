@@ -9,7 +9,13 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from lazycreat.config import Config
 from lazycreat.errors import DownloadError, GenerationError, LazycreatError
 from lazycreat.models import AssetKind, GenerateRequest
-from lazycreat.workflows import _save_response, download_image, fill_request, generate_one
+from lazycreat.workflows import (
+    _save_response,
+    download_image,
+    download_video,
+    fill_request,
+    generate_one,
+)
 
 _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -339,6 +345,88 @@ async def test_image_download_retries_after_media_url_is_available(tmp_path: Pat
 
     assert result.read_bytes() == _PNG_BYTES
     assert page.request.calls == 2
+
+
+@pytest.mark.anyio
+async def test_image_download_does_not_retry_http_429(tmp_path: Path) -> None:
+    class RateLimitedResponse(FakeResponse):
+        ok = False
+        status = 429
+        headers = {"retry-after": "180"}
+
+    page = FakeDownloadPage([RateLimitedResponse(b""), FakeResponse(_PNG_BYTES)])
+
+    with pytest.raises(DownloadError, match=r"429.*180"):
+        await download_image(page, tmp_path, 100, 1)
+
+    assert page.request.calls == 1
+    assert not (tmp_path / "image-01.png").exists()
+
+
+@pytest.mark.anyio
+async def test_video_status_network_queries_use_configured_interval(tmp_path, monkeypatch):
+    calls = []
+    sleeps = []
+
+    class Response:
+        ok = True
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def json(self):
+            return self.payload
+
+    class Request:
+        async def get(self, url):
+            calls.append(url)
+            status = "processing" if len(calls) == 1 else "completed"
+            return Response({"status": status, "url": "https://example.invalid/video.mp4"})
+
+    class Page:
+        request = Request()
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    async def fake_get_media(*args):
+        return tmp_path / "video-01.mp4"
+
+    monkeypatch.setenv("LAZYCREAT_STATUS_INTERVAL_SECONDS", "90")
+    monkeypatch.setattr("lazycreat.workflows.anyio.sleep", fake_sleep)
+    monkeypatch.setattr("lazycreat.workflows._get_media", fake_get_media)
+    result = await download_video(Page(), Response({"id": "id-1"}), tmp_path, 100, 1, 1800)
+    assert result == tmp_path / "video-01.mp4"
+    assert len(calls) == 2
+    assert sleeps == [90]
+
+
+@pytest.mark.anyio
+async def test_video_status_429_stops_without_retry(tmp_path):
+    class Response:
+        def __init__(self, ok, payload):
+            self.ok = ok
+            self.status = 200 if ok else 429
+            self.headers = {"retry-after": "180"}
+            self.payload = payload
+
+        async def json(self):
+            return self.payload
+
+    class Request:
+        def __init__(self):
+            self.calls = 0
+
+        async def get(self, url):
+            self.calls += 1
+            return Response(False, {})
+
+    class Page:
+        request = Request()
+
+    with pytest.raises(LazycreatError, match=r"429.*180"):
+        await download_video(Page(), Response(True, {"id": "id-1"}), tmp_path, 100, 1, 1800)
+    assert Page.request.calls == 1
 
 
 @pytest.mark.anyio

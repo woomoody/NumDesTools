@@ -147,6 +147,79 @@ public sealed class NumChangesTypeSafetyTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExistingExcelDouble_ComputedFraction_SavesWithoutPrecisionError(bool periods)
+    {
+        var path = Fixture(("amount", "double", 0d));
+        var computed = 0.1d + 0.2d;
+        Write(periods, ["id", "amount"], ["1", computed]);
+        using var disk = new ExcelPackage(new FileInfo(path));
+        Assert.Equal(computed, Assert.IsType<double>(disk.Workbook.Worksheets[0].Cells[5, 3].Value));
+    }
+
+    [Theory]
+    [InlineData("", "double")]
+    [InlineData("de-DE", "float")]
+    [InlineData("tr-TR", "number")]
+    public void Value2Read_ComputedDouble_RetainsBinaryValueThroughWriter(string culture, string declaration)
+    {
+        CultureInfo.CurrentCulture = culture.Length == 0 ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(culture);
+        var computed = 0.1d + 0.2d;
+        var path = Fixture(("amount", declaration, 0d));
+        var body = (object[,])Array.CreateInstance(typeof(object), [1, 2], [1, 1]);
+        var headers = (object[,])Array.CreateInstance(typeof(object), [1, 2], [1, 1]);
+        body[1, 1] = "1";
+        body[1, 2] = computed;
+        headers[1, 1] = "id";
+        headers[1, 2] = "amount";
+        var bodyRange = Proxy<Excel.Range>((m, _) => m.Name == "get_Value2" ? body : null);
+        var headerRange = Proxy<Excel.Range>((m, _) => m.Name == "get_Value2" ? headers : null);
+        var data = new ExcelDataByVsto().Read(bodyRange, headerRange, 1);
+        new ExcelDataAutoInsertNumChanges(_root, _ => { }, _ => { }, new())
+            .SetNumChangesData(new() { ["target.xlsx"] = data });
+        using var disk = new ExcelPackage(new FileInfo(path));
+        Assert.Equal(computed, Assert.IsType<double>(disk.Workbook.Worksheets[0].Cells[5, 3].Value));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(1e308)]
+    [InlineData(1e-309)]
+    public void ExistingDouble_NonFiniteOrOutOfRange_StillRefused(double input)
+    {
+        var path = Fixture(("amount", "double", 0d));
+        var before = File.ReadAllBytes(path);
+        var error = Assert.ThrowsAny<Exception>(() => Write(false, ["id", "amount"], ["1", input]));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("0.30000000000000004")]
+    [InlineData("9007199254740993")]
+    public void DecimalText_StillRefusesPrecisionLoss(string input)
+    {
+        var path = Fixture(("amount", "double", 0d));
+        var before = File.ReadAllBytes(path);
+        var error = Assert.ThrowsAny<Exception>(() => Write(false, ["id", "amount"], ["1", input]));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void NonDoubleNumericObject_DoesNotBypassLiteralPrecisionCheck()
+    {
+        var path = Fixture(("amount", "long", 0d));
+        var before = File.ReadAllBytes(path);
+        var error = Assert.ThrowsAny<Exception>(() => Write(false, ["id", "amount"], ["1", 9007199254740993L]));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Theory]
     [InlineData("0.1", 0.1)]
     [InlineData("123.45", 123.45)]
     [InlineData("1.25e3", 1250.0)]
@@ -288,6 +361,139 @@ public sealed class NumChangesTypeSafetyTests : IDisposable
             using var disk = new ExcelPackage(new FileInfo(path));
             Assert.Equal("00123", Assert.IsType<string>(disk.Workbook.Worksheets[0].Cells[5, 3].Value));
         }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("de-DE")]
+    [InlineData("tr-TR")]
+    public void SpecialEntry_ExistingComputedDouble_SavesAsSameNumber(string culture)
+    {
+        CultureInfo.CurrentCulture = culture.Length == 0 ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(culture);
+        var path = Fixture(("amount", "double", 0d));
+        var computed = 0.1d + 0.2d;
+        SpecialWrite(["id", "amount"], ["1", computed], [("unused", "replacement")]);
+        using var disk = new ExcelPackage(new FileInfo(path));
+        Assert.Equal(computed, Assert.IsType<double>(disk.Workbook.Worksheets[0].Cells[5, 3].Value));
+    }
+
+    [Theory]
+    [InlineData("0.30000000000000004", false)]
+    [InlineData("9007199254740993", false)]
+    [InlineData("1e308", false)]
+    [InlineData("1e-309", false)]
+    [InlineData("#unsafe#", true)]
+    public void SpecialEntry_UnsafeLiteralOrSubstitution_RefusesWithoutSaving(string input, bool substitute)
+    {
+        var path = Fixture(("amount", "double", 0d));
+        var before = File.ReadAllBytes(path);
+        var wildcards = substitute ? new[] { ("unsafe", "9007199254740993") } : Array.Empty<(string, string)>();
+        var error = Assert.ThrowsAny<Exception>(() => SpecialWrite(["id", "amount"], ["1", input], wildcards));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void SpecialEntry_NullNofixTextAndWildcard_RetainExistingSemantics()
+    {
+        var path = Fixture(("nullValue", "string", "keep-null"), ("nofixValue", "string", "keep-nofix"),
+            ("text", "string", "old"), ("number", "double", 0d), ("doubleAsText", "string", "old"));
+        var computed = 0.1d + 0.2d;
+        SpecialWrite(["id", "nullValue", "nofixValue", "text", "number", "doubleAsText"],
+            ["1", null, "nofix", "#label#", "1.25", computed], [("label", "00123")]);
+        using var disk = new ExcelPackage(new FileInfo(path));
+        var sheet = disk.Workbook.Worksheets[0];
+        Assert.Equal("keep-null", Assert.IsType<string>(sheet.Cells[5, 3].Value));
+        Assert.Equal("keep-nofix", Assert.IsType<string>(sheet.Cells[5, 4].Value));
+        Assert.Equal("00123", Assert.IsType<string>(sheet.Cells[5, 5].Value));
+        Assert.Equal(1.25d, Assert.IsType<double>(sheet.Cells[5, 6].Value));
+        Assert.Equal(computed.ToString(CultureInfo.CurrentCulture), Assert.IsType<string>(sheet.Cells[5, 7].Value));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(1e308)]
+    [InlineData(1e-309)]
+    public void SpecialEntry_NonFiniteOrOutOfRangeDouble_RefusesWithoutSaving(double input)
+    {
+        var path = Fixture(("amount", "double", 0d));
+        var before = File.ReadAllBytes(path);
+        var error = Assert.ThrowsAny<Exception>(() => SpecialWrite(["id", "amount"], ["1", input]));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void SpecialEntry_EmptyTextAndCellNumberFormat_ArePreserved()
+    {
+        var path = Fixture(("text", "string", "old"), ("number", "double", 0d));
+        using (var p = new ExcelPackage(new FileInfo(path)))
+        {
+            p.Workbook.Worksheets[0].Cells[5, 3].Style.Numberformat.Format = "@";
+            p.Workbook.Worksheets[0].Cells[5, 4].Style.Numberformat.Format = "0.0000";
+            p.Save();
+        }
+        var computed = 0.1d + 0.2d;
+        SpecialWrite(["id", "text", "number"], ["1", "", computed]);
+        using var disk = new ExcelPackage(new FileInfo(path));
+        var sheet = disk.Workbook.Worksheets[0];
+        Assert.Equal("", Assert.IsType<string>(sheet.Cells[5, 3].Value));
+        Assert.Equal(computed, Assert.IsType<double>(sheet.Cells[5, 4].Value));
+        Assert.Equal("@", sheet.Cells[5, 3].Style.Numberformat.Format);
+        Assert.Equal("0.0000", sheet.Cells[5, 4].Style.Numberformat.Format);
+    }
+
+    [Fact]
+    public void SpecialEntry_TransformedDouble_IsValidatedAsText()
+    {
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.NegativeSign = "#neg#";
+        CultureInfo.CurrentCulture = culture;
+        var path = Fixture(("amount", "double", 0d));
+        var before = File.ReadAllBytes(path);
+        var computed = -(0.1d + 0.2d);
+        var error = Assert.ThrowsAny<Exception>(() => SpecialWrite(["id", "amount"], ["1", computed], [("neg", "+")]));
+        Assert.Contains("精度", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    private void SpecialWrite(string[] fields, object?[] values, (string Key, string Value)[]? wildcards = null)
+    {
+        wildcards ??= [];
+        var usedValues = (object[,])Array.CreateInstance(typeof(object), [wildcards.Length + 1, 2], [1, 1]);
+        usedValues[1, 1] = "header";
+        for (var i = 0; i < wildcards.Length; i++)
+        {
+            usedValues[i + 2, 1] = wildcards[i].Key;
+            usedValues[i + 2, 2] = wildcards[i].Value;
+        }
+        var usedRange = Proxy<Excel.Range>((m, _) => m.Name == "get_Value" ? usedValues : null);
+        Excel.Range Cell(object? value) => Proxy<Excel.Range>((m, _) => m.Name == "get_Value" ? value : null);
+        Excel.Range Collection(params Excel.Range[] ranges) => Proxy<Excel.Range>((m, _) => m.Name switch
+        {
+            "GetEnumerator" => ((IEnumerable)ranges).GetEnumerator(),
+            "get_Cells" => Collection(ranges),
+            "get_Rows" => Collection(ranges),
+            _ => throw new InvalidOperationException("Unexpected range operation " + m.Name),
+        });
+        var header = Collection(fields.Select(Cell).ToArray());
+        var body = Collection(Collection(values.Select(Cell).ToArray()));
+        var list = Proxy<Excel.ListObject>((m, _) => m.Name switch
+        {
+            "get_Name" => "target.xlsx",
+            "get_HeaderRowRange" => header,
+            "get_DataBodyRange" => body,
+            _ => throw new InvalidOperationException("Unexpected list operation " + m.Name),
+        });
+        var sheet = new ControlledSheet { UsedRange = usedRange, ListObjects = new[] { list } };
+        var workbook = new ControlledWorkbook { ActiveSheet = sheet };
+        var active = Proxy<Excel.Workbook>((m, _) => m.Name == "get_Path" ? _root : null);
+        var app = Proxy<Excel.Application>((m, _) => m.Name == "get_ActiveWorkbook" ? active : null);
+        var appField = typeof(AppServices).GetField("<App>k__BackingField", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var old = appField.GetValue(null);
+        try { appField.SetValue(null, app); AutoInsertExcelDataModelCreat.InsertModelData(workbook); }
+        finally { appField.SetValue(null, old); }
     }
 
     public sealed class ControlledWorkbook { public object ActiveSheet { get; init; } = null!; }
