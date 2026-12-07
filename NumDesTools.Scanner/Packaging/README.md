@@ -4,13 +4,13 @@ This packaging project creates a per-machine MSI for the NumDesTools Scanner con
 
 ## Output and automation
 
-The MSI is written to `NumDesTools\packFromBin\NumDesTools-ConflictManager-ContextMenu-1.0.2.msi`.
+The MSI is written to `NumDesTools\packFromBin\NumDesTools-ConflictManager-ContextMenu.msi`.
 
-- `dotnet build NumDesTools.Scanner.csproj -c Release` publishes a self-contained win-x64 Scanner into the project's ignored `obj` staging directory, then builds the MSI.
-- `dotnet publish ... -p:PublishSingleFile=true` builds the MSI from that publish output. The existing `packFromBin\PublishScanner.bat` therefore also produces the MSI.
+- `dotnet build NumDesTools.Scanner.csproj -c Release -p:EnablePackaging=true` publishes a self-contained win-x64 Scanner into the project's ignored `obj` staging directory, then builds the MSI.
+- `dotnet publish ... -p:PublishSingleFile=true -p:EnablePackaging=true` builds the MSI from that publish output. The existing `packFromBin\PublishScanner.bat` therefore also produces the MSI.
 - Debug builds do not package.
 
-`ConflictMenuMsiVersion` in `NumDesTools.Scanner.csproj` is the MSI version. Increase it for each release; the stable UpgradeCode in the WiX source lets a higher-version MSI upgrade the prior installation. The MSI filename includes the version, so releases can remain together in `packFromBin`.
+`ConflictMenuMsiVersion` in `NumDesTools.Scanner.csproj` is the MSI's internal version. Increase it for each release; the stable UpgradeCode in the WiX source lets a higher-version MSI upgrade the prior installation. The filename does not include the version, so a new package replaces the previous one at the same path.
 
 ## Installed behavior
 

@@ -11,7 +11,7 @@
     <PackageOutputDir Condition="'$(PackageOutputDir)' == ''">$(MSBuildThisFileDirectory)..\..\packFromBin\</PackageOutputDir>
     <PackageOutputDirNormalized>$([MSBuild]::EnsureTrailingSlash('$(PackageOutputDir)'))</PackageOutputDirNormalized>
     <OutputPath>$(PackageOutputDirNormalized)</OutputPath>
-    <OutputName>NumDesTools-ConflictManager-ContextMenu-$(MsiVersion)</OutputName>
+    <OutputName>NumDesTools-ConflictManager-ContextMenu</OutputName>
     <DefineConstants>ScannerPublishDirNormalized=$(ScannerPublishDirNormalized);MsiVersion=$(MsiVersion);IncludeConflictTui=$(IncludeConflictTui)</DefineConstants>
   </PropertyGroup>
 </Project>
