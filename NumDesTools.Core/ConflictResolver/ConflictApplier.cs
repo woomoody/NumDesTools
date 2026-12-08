@@ -369,8 +369,7 @@ public static class ConflictApplier
     {
         var end = sheet.Dimension.End.Column;
         for (int col = 1; col <= end; col++)
-            if (sheet.Cells[2, col].Value?.ToString() is { } header
-                && ExcelConflictDiffer.CanonicalHeader(header) == colName)
+            if (sheet.Cells[2, col].Value?.ToString() == colName)
                 return col;
 
         // 找插入位置：在 allColumns 中找到此列左侧最近的已存在列
@@ -386,8 +385,7 @@ public static class ConflictApplier
                     var anchor = allColumns[i];
                     for (int c = 1; c <= end; c++)
                     {
-                        if (sheet.Cells[2, c].Value?.ToString() is { } header
-                            && ExcelConflictDiffer.CanonicalHeader(header) == anchor)
+                        if (sheet.Cells[2, c].Value?.ToString() == anchor)
                         {
                             insertAfterCol = c;
                             goto found;

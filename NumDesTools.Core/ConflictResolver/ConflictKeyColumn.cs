@@ -21,9 +21,6 @@ internal static class ConflictKeyColumn
                 idIndex = index;
         }
 
-        if (keyIndex >= 0 && string.IsNullOrWhiteSpace(columns[keyIndex].name))
-            keyIndex = -1;
-
         return idIndex >= 0 && (keyIndex < 0 || IsComment(columns[keyIndex].name))
             ? idIndex
             : keyIndex;

@@ -41,28 +41,10 @@ internal static class SearchTui
 
     public static int Run(string[] args) => Run(args, null, null);
 
-    internal static int Run(string[] args, string? startDirectory, string? indexDirectory) =>
-        Run(args, startDirectory, indexDirectory, () => Console.ReadKey(intercept: true));
-
-    internal static int Run(string[] args, string? startDirectory, string? indexDirectory,
-        Func<ConsoleKeyInfo> readKey,
-        Action<string, List<SearchResult>, int, bool, string?, bool>? render = null,
-        Action? clear = null)
-    {
-        try { return RunCore(args, startDirectory, indexDirectory, readKey, render ?? Render, clear ?? AnsiConsole.Clear); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            AnsiConsole.MarkupLine($"[red]索引读取或保存失败，已停止搜索：[/] {Markup.Escape(ex.Message)}");
-            return 1;
-        }
-    }
-
-    private static int RunCore(string[] args, string? startDirectory, string? indexDirectory,
-        Func<ConsoleKeyInfo> readKey, Action<string, List<SearchResult>, int, bool, string?, bool> render, Action clear)
+    internal static int Run(string[] args, string? startDirectory, string? indexDirectory)
     {
         // ── 参数解析 ─────────────────────────────────────────────────────────
         string? indexPath = null;
-        string? expectedRoot = null;
         int idxFlag = Array.IndexOf(args, "--index");
         if (idxFlag >= 0 && idxFlag + 1 < args.Length)
             indexPath = args[idxFlag + 1];
@@ -84,27 +66,12 @@ internal static class SearchTui
             var excelsRoot = FindExcelsRoot(startDirectory ?? Environment.CurrentDirectory);
             if (excelsRoot != null)
             {
-                expectedRoot = excelsRoot;
                 var autoIndexPath = ExcelSearchIndex.GetIndexPath(excelsRoot);
                 if (indexDirectory != null)
                     autoIndexPath = Path.Combine(indexDirectory, Path.GetFileName(autoIndexPath));
                 var existing = ExcelSearchIndex.LoadFromDisk(autoIndexPath);
-                if (existing is { IsComplete: true })
-                    IndexCachePending.EnsureClean(autoIndexPath);
-                if (existing != null && !existing.MatchesRoot(excelsRoot))
+                if (existing == null || string.IsNullOrEmpty(existing.ExcelsRoot))
                 {
-                    AnsiConsole.MarkupLine("[red]索引所属项目与当前根目录不匹配，请重新构建索引。[/]");
-                    return 1;
-                }
-                if (existing == null)
-                {
-                    using var buildLock = IndexCachePending.AcquireBuildLock(autoIndexPath);
-                    if (IndexCachePending.CaptureForRecovery(autoIndexPath, excelsRoot).Length != 0)
-                        throw new IOException("索引不完整：存在未完成事务，请显式运行 --build-index 恢复。");
-                    var ownMarker = IndexCachePending.Begin(autoIndexPath, excelsRoot);
-                    AnsiConsole.MarkupLine(
-                        "[yellow]旧版索引可能跨项目碰撞；如存在旧缓存，将保留但不自动使用，现为当前项目重建。[/]"
-                    );
                     AnsiConsole.MarkupLine(
                         $"[yellow]首次使用，正在构建索引...[/] ({Markup.Escape(excelsRoot)})"
                     );
@@ -128,11 +95,7 @@ internal static class SearchTui
                             task.Value = 100;
                         });
                     built!.BuildSortedKeys();
-                    if (!built.SaveToDisk(autoIndexPath, null))
-                    {
-                        AnsiConsole.MarkupLine("[red]索引保存失败，已停止搜索。[/]");
-                        return 1;
-                    }
+                    built.SaveToDisk(autoIndexPath);
                     if (!built.IsComplete)
                     {
                         AnsiConsole.MarkupLine(IndexBuilder.IncompleteIndexMessage(built));
@@ -141,7 +104,6 @@ internal static class SearchTui
                         );
                         return 1;
                     }
-                    File.Delete(ownMarker);
                     AnsiConsole.MarkupLine(
                         $"[green]✓ 索引构建完成[/]  {built.Exact.Count} 个值  {built.Files.Count} 个文件"
                     );
@@ -174,7 +136,6 @@ internal static class SearchTui
         // ── 加载索引 ──────────────────────────────────────────────────────────
         ExcelSearchIndex? idx = null;
         string? loadError = null;
-        var validationSources = new List<ExcelSearchIndex>();
         AnsiConsole
             .Status()
             .Start(
@@ -182,15 +143,9 @@ internal static class SearchTui
                 ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    var loaded = indexFiles.Select(f => (Path: f, Index: ExcelSearchIndex.LoadFromDisk(f))).ToArray();
-                    foreach (var (path, index) in loaded)
-                        if (index is { IsComplete: true })
-                        {
-                            IndexCachePending.EnsureClean(path);
-                            IndexCacheFreshness.EnsureCurrent(index);
-                            validationSources.Add(index);
-                        }
-                    (idx, loadError) = MergeIndexes(loaded, expectedRoot);
+                    (idx, loadError) = MergeIndexes(
+                        indexFiles.Select(f => (f, ExcelSearchIndex.LoadFromDisk(f)))
+                    );
                 }
             );
 
@@ -219,25 +174,21 @@ internal static class SearchTui
 
         while (true)
         {
-            render(query, results, selectedIdx, usePrefix, statusMsg, dirty);
+            Render(query, results, selectedIdx, usePrefix, statusMsg, dirty);
             statusMsg = null;
 
-            var key = readKey();
+            var key = Console.ReadKey(intercept: true);
 
             switch (key.Key)
             {
                 case ConsoleKey.Escape:
-                    clear();
+                    AnsiConsole.Clear();
                     AnsiConsole.MarkupLine("[dim]已退出搜索。[/]");
                     return 0;
 
                 case ConsoleKey.Enter:
                     if (dirty)
                     {
-                        foreach (var path in indexFiles)
-                            IndexCachePending.EnsureClean(path);
-                        foreach (var source in validationSources)
-                            IndexCacheFreshness.EnsureCurrent(source);
                         selectedIdx = 0;
                         results = DoSearch(idx, query, usePrefix);
                         dirty = false;
@@ -250,20 +201,10 @@ internal static class SearchTui
 
                 case ConsoleKey.O:
                     if (!dirty && results.Count > 0 && selectedIdx < results.Count)
-                    {
-                        foreach (var path in indexFiles)
-                            IndexCachePending.EnsureClean(path);
-                        foreach (var source in validationSources)
-                            IndexCacheFreshness.EnsureCurrent(source);
                         statusMsg = OpenFile(idx, results[selectedIdx]);
-                    }
                     continue;
 
                 case ConsoleKey.Tab:
-                    foreach (var path in indexFiles)
-                        IndexCachePending.EnsureClean(path);
-                    foreach (var source in validationSources)
-                        IndexCacheFreshness.EnsureCurrent(source);
                     usePrefix = !usePrefix;
                     selectedIdx = 0;
                     results = DoSearch(idx, query, usePrefix);
@@ -309,22 +250,14 @@ internal static class SearchTui
 
     // 加载后的验证/合并不涉及控制台输入，便于在进入 ReadKey 前验证失败路径。
     internal static (ExcelSearchIndex? Index, string? Error) MergeIndexes(
-        IEnumerable<(string Path, ExcelSearchIndex? Index)> indexes,
-        string? expectedRoot = null
+        IEnumerable<(string Path, ExcelSearchIndex? Index)> indexes
     )
     {
-        var candidates = indexes.ToArray();
-        var first = candidates.Select(x => x.Index).FirstOrDefault(x => x != null);
-        if (first != null && candidates.Count(x => x.Index != null) > 1
-            && candidates.Any(x => x.Index != null && !x.Index.MatchesRoot(first.ExcelsRoot)))
-            return (null, "[red]发现多个不同项目的索引，请用 --index 指定一个索引。[/]");
         ExcelSearchIndex? idx = null;
-        foreach (var (path, loaded) in candidates)
+        foreach (var (path, loaded) in indexes)
         {
             if (loaded == null)
                 continue;
-            if (expectedRoot != null && !loaded.MatchesRoot(expectedRoot))
-                return (null, "[red]索引所属项目与当前根目录不匹配，请重新构建索引。[/]");
             if (!loaded.IsComplete)
                 return (
                     null,

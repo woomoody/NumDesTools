@@ -18,27 +18,15 @@ public partial class GitConflictPickerWindow : FluentWindow
 
     private string? _gitRoot;
     private List<string> _currentFiles = [];
-    internal System.Action<string, string> BatchMessagePresenter { get; set; } =
-        (message, title) => MessageBox.Show(message, title);
 
     public GitConflictPickerWindow(
         IReadOnlyList<string> files,
         bool skipHash,
         string? gitRoot = null
     )
-        : this(files, skipHash, gitRoot, skipHostInitialization: false)
     {
-    }
-
-    internal GitConflictPickerWindow(
-        IReadOnlyList<string> files, bool skipHash, string? gitRoot, bool skipHostInitialization
-    )
-    {
-        if (!skipHostInitialization)
-        {
-            MahAppsHelper.EnsureInitialized();
-            MahAppsHelper.SetExcelOwner(this);
-        }
+        MahAppsHelper.EnsureInitialized();
+        MahAppsHelper.SetExcelOwner(this);
         InitializeComponent();
 
         _gitRoot = gitRoot;
@@ -143,7 +131,8 @@ public partial class GitConflictPickerWindow : FluentWindow
         BatchAutoBtn.Content = "⏳ 扫描中…";
 
         var files = _currentFiles.ToList();
-        ExcelConflictEntry.BatchAutoResolveResult? result = null;
+        List<string> manual = [];
+        List<string> errors = [];
 
         var progress = new Progress<(int done, int total, string file)>(p =>
         {
@@ -153,14 +142,13 @@ public partial class GitConflictPickerWindow : FluentWindow
 
         try
         {
-            result = await Task.Run(() =>
-                ExcelConflictEntry.BatchAutoResolveDetailed(_gitRoot!, files, progress)
+            (manual, errors) = await Task.Run(() =>
+                ExcelConflictEntry.BatchAutoResolve(_gitRoot!, files, progress)
             );
         }
         catch (Exception ex)
         {
-            BatchMessagePresenter($"批量自动解决失败：{ex.Message}", "错误");
-            return;
+            MessageBox.Show($"批量自动解决失败：{ex.Message}", "错误");
         }
         finally
         {
@@ -170,9 +158,7 @@ public partial class GitConflictPickerWindow : FluentWindow
             BatchAutoBtn.Content = "⚡ 一键自动解决（扫描可预选文件）";
         }
 
-        var manual = result!.Manual;
-        var errors = result.Errors;
-        var autoCount = result.Resolved.Count;
+        var autoCount = files.Count - manual.Count;
         RefreshList(manual, null);
 
         if (manual.Count == 0 && errors.Count == 0)
@@ -185,9 +171,7 @@ public partial class GitConflictPickerWindow : FluentWindow
         if (autoCount > 0)
             sb.AppendLine($"已自动解决 {autoCount} 个文件。");
         if (manual.Count > 0)
-            sb.AppendLine($"剩余 {manual.Count} 个文件需处理（包含需要人工判断或处理失败的文件）。");
-        if (result.Skipped.Count > 0)
-            sb.AppendLine($"跳过 {result.Skipped.Count} 个已不在冲突列表中的文件。");
+            sb.AppendLine($"剩余 {manual.Count} 个文件需手动处理（双方均有改动）。");
         if (errors.Count > 0)
             sb.AppendLine(
                 $"\n⚠ {errors.Count} 个文件处理出错（已保留在列表）：\n{string.Join("\n", errors)}"
@@ -195,7 +179,7 @@ public partial class GitConflictPickerWindow : FluentWindow
         if (autoCount == 0 && errors.Count == 0)
             sb.AppendLine("所有文件均有需人工判断的冲突格，无法自动解决。");
 
-        BatchMessagePresenter(sb.ToString().Trim(), autoCount > 0 ? "批量自动解决完成" : "提示");
+        MessageBox.Show(sb.ToString().Trim(), autoCount > 0 ? "批量自动解决完成" : "提示");
     }
 
     private void Window_KeyDown(object sender, KeyEventArgs e)

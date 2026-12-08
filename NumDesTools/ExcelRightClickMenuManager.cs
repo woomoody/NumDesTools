@@ -14,15 +14,6 @@ public partial class ExcelRightClickMenuManager(Application excelApp) : IDisposa
     private readonly Application _excelApp =
         excelApp ?? throw new ArgumentNullException(nameof(excelApp));
 
-    // Per-manager override allows controlled, non-window failure tests.
-    internal System.Action<Exception, bool> ErrorPresenter { get; set; } = (ex, invalidCast) =>
-        MessageBox.Show(
-            invalidCast ? $"类型转换错误: {ex.Message}\n\n请检查对象类型是否匹配" : $"操作失败: {ex.Message}\n\n{ex.StackTrace}",
-            invalidCast ? "类型错误" : "错误",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Error
-        );
-
     // 按钮 Tag 各自独立防抖，不能用一个全局时间戳——那样点任意一个按钮都会刷新时间戳，
     // 导致 500ms 内点别的按钮也被无声吞掉（cancel=true 没有任何提示），表现就是"点好几次才响应"。
     private readonly ConcurrentDictionary<string, DateTime> _lastClickTimeByTag = new();
@@ -454,14 +445,19 @@ public partial class ExcelRightClickMenuManager(Application excelApp) : IDisposa
     )
     {
         var stopwatch = Stopwatch.StartNew();
-        NumDesAddIn.ExcelStateScope? state = null;
-        Exception? failure = null;
+        XlCalculation originalCalculation = XlCalculation.xlCalculationAutomatic;
+        bool originalScreenUpdating = true;
 
         try
         {
             // 公共前置操作
             _excelApp.StatusBar = false;
-            state = new NumDesAddIn.ExcelStateScope(_excelApp);
+            originalCalculation = _excelApp.Calculation;
+            originalScreenUpdating = _excelApp.ScreenUpdating;
+
+            _excelApp.Calculation = XlCalculation.xlCalculationManual;
+            _excelApp.ScreenUpdating = false;
+            _excelApp.EnableEvents = false;
 
             // 执行原事件
             handler(button, ref cancel);
@@ -473,36 +469,38 @@ public partial class ExcelRightClickMenuManager(Application excelApp) : IDisposa
                 (_, old) => (old + stopwatch.ElapsedMilliseconds) / 2
             );
         }
+        catch (InvalidCastException ex)
+        {
+            cancel = true;
+            PluginLog.Verbose($"[{button.Tag}] 类型转换错误: {ex.Message}");
+            MessageBox.Show(
+                $"类型转换错误: {ex.Message}\n\n请检查对象类型是否匹配",
+                "类型错误",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error
+            );
+        }
         catch (Exception ex)
         {
             cancel = true;
-            failure = ex;
-            try { PluginLog.Verbose($"[右键菜单] 执行错误: {ex}"); } catch { }
+            PluginLog.Verbose($"[{button.Tag}] 执行错误: {ex.Message}");
+            MessageBox.Show(
+                $"操作失败: {ex.Message}\n\n{ex.StackTrace}",
+                "错误",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error
+            );
         }
         finally
         {
-            state?.Dispose();
+            // 恢复设置
+            _excelApp.ScreenUpdating = originalScreenUpdating;
+            _excelApp.Calculation = originalCalculation;
+            _excelApp.EnableEvents = true;
             stopwatch.Stop();
-            try
-            {
-                _excelApp.StatusBar =
-                    $"[执行完成] {button.Tag} 耗时： {(double)stopwatch.ElapsedMilliseconds / 1000}s";
-            }
-            catch (Exception ex)
-            {
-                try { PluginLog.Write($"[右键菜单] 状态栏更新失败: {ex.Message}"); } catch { }
-            }
-            try { PluginLog.Verbose($"[执行完成] {button.Tag} 耗时： {stopwatch.ElapsedMilliseconds}ms"); } catch { }
-        }
-
-        // Never keep the host's events/screen disabled while a modal error is shown.
-        if (failure != null)
-        {
-            try { ErrorPresenter(failure, failure is InvalidCastException); }
-            catch (Exception presentationError)
-            {
-                try { PluginLog.Write($"[右键菜单] 错误提示失败: {presentationError}"); } catch { }
-            }
+            _excelApp.StatusBar =
+                $"[执行完成] {button.Tag} 耗时： {(double)stopwatch.ElapsedMilliseconds / 1000}s";
+            PluginLog.Verbose($"[执行完成] {button.Tag} 耗时： {stopwatch.ElapsedMilliseconds}ms");
         }
     }
 

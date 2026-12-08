@@ -21,7 +21,6 @@ namespace NumDesTools.Scanner;
 /// </summary>
 internal static class AutoResolve
 {
-    internal static Func<string[], int>? ConflictGuiPresenter { get; set; }
     public static int Run(string[] args)
     {
         int idx = Array.IndexOf(args, "--auto-resolve");
@@ -51,19 +50,16 @@ internal static class AutoResolve
             Console.WriteLine($"[auto-resolve] 发现 {conflictFiles.Count} 个 xlsx 冲突，开始一键自动解决…");
         PluginLog.Write($"[AutoResolve] {conflictFiles.Count} 个 xlsx 冲突待处理");
 
-        var result = ExcelConflictEntry.BatchAutoResolveDetailed(
+        var (manual, errors) = ExcelConflictEntry.BatchAutoResolve(
             repoRoot,
             conflictFiles,
             progress: quiet ? null : new Progress<(int done, int total, string file)>(p =>
                 Console.WriteLine($"[auto-resolve] {p.done}/{p.total} {p.file}"))
         );
 
-        var manual = result.Manual;
-        var errors = result.Errors;
-        var autoCount = result.Resolved.Count;
+        var autoCount = conflictFiles.Count - manual.Count - errors.Count;
         Console.WriteLine(
-            $"[auto-resolve] 自动解决 {autoCount}，剩余待处理 {manual.Count}（其中失败 {errors.Count}）"
-                + (result.Skipped.Count > 0 ? $"，已跳过 {result.Skipped.Count}" : "")
+            $"[auto-resolve] 自动解决 {autoCount}，人工待处理 {manual.Count}，失败 {errors.Count}"
         );
         foreach (var e in errors)
             Console.Error.WriteLine($"  error: {e}");
@@ -123,7 +119,7 @@ internal static class AutoResolve
                           Path.Combine(repoRoot, norm.Replace('/', Path.DirectorySeparatorChar)) }
                 : new[] { "--conflict-gui", oursPath, theirsPath, "--merged",
                           Path.Combine(repoRoot, norm.Replace('/', Path.DirectorySeparatorChar)) };
-            return ConflictGuiPresenter?.Invoke(guiArgs) ?? ConflictGui.Run(guiArgs);
+            return ConflictGui.Run(guiArgs);
         }
         catch (Exception ex)
         {

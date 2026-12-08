@@ -37,7 +37,7 @@ public class ExcelIndexBuilderIncrementalTests : IDisposable
     /// 构造一个已有索引，包含指定文件的命中记录和 MD5。
     /// md5 传 null 时自动计算真实文件 MD5。
     /// </summary>
-    private ExcelSearchIndex MakeExisting(
+    private static ExcelSearchIndex MakeExisting(
         string relPath,
         string sheetName,
         string cellValue,
@@ -46,7 +46,7 @@ public class ExcelIndexBuilderIncrementalTests : IDisposable
         string md5
     )
     {
-        var idx = new ExcelSearchIndex { ExcelsRoot = _root };
+        var idx = new ExcelSearchIndex();
         idx.Files.Add(relPath);
         idx.Sheets.Add(sheetName);
         idx.AllSheets.Add((0, 0));
@@ -174,7 +174,7 @@ public class ExcelIndexBuilderIncrementalTests : IDisposable
         var absFile = MakeFile("Tables/New.xlsx");
 
         // existing 为空（没有此文件的记录）
-        var existing = new ExcelSearchIndex { ExcelsRoot = _root };
+        var existing = new ExcelSearchIndex();
 
         var builder = MakeBuilder(
             (absPath, bag) =>
@@ -201,7 +201,7 @@ public class ExcelIndexBuilderIncrementalTests : IDisposable
         var relB = "Tables/B.xlsx";
 
         // existing：A 的 md5 与真实文件一致（未变化），B 的 md5 过时（已变化）
-        var existing = new ExcelSearchIndex { ExcelsRoot = _root };
+        var existing = new ExcelSearchIndex();
         existing.Files.AddRange([relA, relB]);
         existing.Sheets.Add("Sheet1");
         existing.AllSheets.AddRange([(0, 0), (1, 0)]);

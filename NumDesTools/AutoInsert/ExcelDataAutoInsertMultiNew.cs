@@ -40,8 +40,6 @@ public static class ExcelDataAutoInsertMultiNew
     private static dynamic _commentValue;
     private static dynamic _specialReplaceValue;
     private static dynamic _errorExcelList;
-    private static System.Action<string, string> _saveFailurePresenter =
-        (message, caption) => System.Windows.MessageBox.Show(message, caption);
 
     //初始化参数
     private static void InitializeVariables()
@@ -205,31 +203,20 @@ public static class ExcelDataAutoInsertMultiNew
     public static List<(string, string, string)> CopyData(string excelName)
     {
         var errorExcelLog = "";
-        var targetPath = PubMetToExcel.ResolveLteTarget((string)_excelPath, excelName).Path;
-        NumDesTools.ConflictResolver.FileVersionSnapshot targetVersion;
-        ExcelWorksheet sheet;
-        ExcelPackage excel;
-        List<(string, string, string)> errorList;
-        try
-        {
-            targetVersion = NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(targetPath);
-            errorList = PubMetToExcel.SetExcelObjectEpPlus(_excelPath, excelName, out sheet, out excel);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return [(excelName, $"{excelName}#打开或读取目标失败：{ex.Message}", excelName)];
-        }
+        List<(string, string, string)> errorList = PubMetToExcel.SetExcelObjectEpPlus(
+            _excelPath,
+            excelName,
+            out ExcelWorksheet sheet,
+            out ExcelPackage excel
+        );
 
         ExcelPackage excelNew = null;
-        var generatedIds = new Dictionary<int, string>();
 
         if (excel == null)
         {
             LogDisplay.RecordLine($"[{DateTime.Now}] , {excelName}不存在，看看是否重命名了");
         }
 
-        try
-        {
         if (excel != null)
         {
             var excelRealName = excel.File.Name;
@@ -252,26 +239,11 @@ public static class ExcelDataAutoInsertMultiNew
             var writeIdList = GetElementIdGroup(excelName, sheet, _modelIdNew, true);
 
             var writeRow = writeIdList.Item2;
-            if (writeRow == -9528)
-            {
-                errorExcelLog = excelName + "#【实际模板(上一期)】#区间不完整: " + writeIdList.Item1[0];
-                errorList.Add((excelName, errorExcelLog, excelName));
-                return errorList;
-            }
             if (writeRow == -9527)
             {
                 errorExcelLog = excelName + "#重复值#" + writeIdList.Item1[0];
                 errorList.Add((excelName, errorExcelLog, excelName));
                 return errorList;
-            }
-
-            // Deletions are still private to this package. Track every remaining target ID,
-            // then include each generated ID before permitting the eventual atomic save.
-            var occupiedIds = new HashSet<string>(StringComparer.Ordinal);
-            for (int row = 5; row <= sheet.Dimension.End.Row; row++)
-            {
-                var key = KeyText(sheet.Cells[row, 2].Value);
-                if (!string.IsNullOrEmpty(key)) occupiedIds.Add(key);
             }
 
             //多语言表不需要复制全部列
@@ -281,17 +253,6 @@ public static class ExcelDataAutoInsertMultiNew
                 colCount = 7;
             }
 
-            // Validate source endpoint cells before the dynamic lookup can dereference them.
-            for (int i = 0; i < _modelId[excelName].Count; i++)
-            {
-                string first = _modelId[excelName][i].Item1[0, 0]?.ToString();
-                string last = _modelId[excelName][i].Item1[1, 0]?.ToString();
-                if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(last))
-                {
-                    errorList.Add((excelName, $"{excelName}#【初始模板】#第{i + 1}组起始或结束值为空", excelName));
-                    return errorList;
-                }
-            }
             //获取老ID所在行列信息，准备复制
             writeIdList = GetElementIdGroup(excelName, sheet, _modelId);
 
@@ -361,18 +322,6 @@ public static class ExcelDataAutoInsertMultiNew
                     return errorList;
                 }
 
-                int startMatches = 0, endMatches = 0;
-                for (int row = 2; row <= sheetModel.Dimension.End.Row; row++)
-                {
-                    string key = KeyText(sheetModel.Cells[row, 2].Value);
-                    if (key == startValue) startMatches++;
-                    if (key == endValue) endMatches++;
-                }
-                if (startMatches > 1 || endMatches > 1)
-                {
-                    errorList.Add((excelName, $"{excelName}#【初始模板】#端点重复：{startValue}#{endValue}", excelName));
-                    return errorList;
-                }
                 var startRowSource = PubMetToExcel.FindSourceRow(sheetModel, 2, startValue);
                 if (startRowSource == -1)
                 {
@@ -422,7 +371,6 @@ public static class ExcelDataAutoInsertMultiNew
                 var fixItem = _fixKey[excelName][excelMulti].Item1;
                 //专属替换
                 var specialValue = _specialReplaceValue[excelName][excelMulti].Item1;
-                int errorCount = errorList.Count;
                 errorList = FixData(
                     excelName,
                     fixItem,
@@ -434,84 +382,42 @@ public static class ExcelDataAutoInsertMultiNew
                     specialValue,
                     sheetModel
                 );
-                if (errorList.Count != errorCount)
-                    return errorList;
-                for (int row = 1; row <= count; row++)
-                {
-                    string key = KeyText(sheet.Cells[writeRow + row, 2].Value);
-                    if (string.IsNullOrWhiteSpace(key) || !occupiedIds.Add(key))
-                    {
-                        errorList.Add((key ?? "空值", $"{excelName}#生成ID为空或重复：{key}（行 {writeRow + row}）", excelName));
-                        return errorList;
-                    }
-                    generatedIds.Add(writeRow + row, key);
-                }
                 writeRow += count;
             }
         }
 
         if (excel != null)
         {
-            string sheetName = sheet.Name;
-            var save = LargeTableSave.SaveAtomicAndNotify(
-                excel, targetPath, targetVersion, "自选文件写入",
-                temp => ValidateSavedKeys(temp, sheetName, generatedIds));
-            if (!save.Succeeded)
+            if (!XlsxCrossSync.SaveWithFriendlyError(excel, excel.File.FullName, "自选文件写入"))
             {
-                errorList.Add((excelName, "保存失败（原文件未替换）: " + save.Error?.Message, excelName));
-                if (save.Error?.GetBaseException() is IOException)
-                {
-                    try
-                    {
-                        _saveFailurePresenter($"{Path.GetFileName(targetPath)} 保存失败，可能被其他程序占用或无法写入：{save.Error.GetBaseException().Message}", "自选文件写入");
-                    }
-                    catch (Exception ex)
-                    {
-                        errorList.Add((excelName, "显示保存失败提示时出错：" + ex.Message, excelName));
-                    }
-                }
+                excel?.Dispose();
+                excelNew?.Dispose();
+                errorList.Add((excelName, "保存失败（文件被占用，请关闭后重试）", excelName));
                 return errorList;
             }
         }
 
+        excel?.Dispose();
+        excelNew?.Dispose();
+
         errorList.Add(("-1", errorExcelLog, excelName));
         return errorList;
-        }
-        finally
-        {
-            excel?.Dispose();
-            excelNew?.Dispose();
-        }
     }
 
     private static List<(string, string, string)> FixData(
-        string excelName,
-        object[,] fixItem,
+        dynamic excelName,
+        dynamic fixItem,
         ExcelWorksheet wkSheet,
         dynamic count,
         dynamic startRowSource,
         int writeRow,
-        List<(string, string, string)> errorList,
+        dynamic errorList,
         dynamic specialValue,
         ExcelWorksheet wkSheetModel
     )
     {
         // 获取工作表的行数和列数
         var colCount = wkSheet.Dimension.Columns;
-        var ruleFields = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = 0; i < fixItem.GetLength(1); i++)
-        {
-            string field = fixItem[0, i]?.ToString();
-            if (string.IsNullOrWhiteSpace(field)) continue;
-            int matches = 0;
-            for (int col = 2; col <= colCount; col++)
-                if (wkSheet.Cells[2, col].Value?.ToString() == field) matches++;
-            if (!ruleFields.Add(field) || matches != 1)
-            {
-                errorList.Add((field, $"{excelName}#【修改字段】#[{field}]不存在或重复", excelName));
-                return errorList;
-            }
-        }
 
         //遍历目标表字段（区分自定义还是批量替换字段）
         for (var cellCol = 2; cellCol <= colCount; cellCol++)
@@ -539,8 +445,6 @@ public static class ExcelDataAutoInsertMultiNew
                     var cellValue = replaceCell.Value?.ToString() ?? "";
 
                     int partCount = 0;
-                    try
-                    {
                     foreach (var item in baseParts)
                     {
                         var parts = item.Split("-");
@@ -558,13 +462,6 @@ public static class ExcelDataAutoInsertMultiNew
                                 cellValue = Regex.Replace(cellValue, pattern, replaceValue);
                         }
                         partCount++;
-                    }
-                    }
-                    catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException or RegexMatchTimeoutException)
-                    {
-                        string sourceId = KeyText(wkSheetModel.Cells[(int)startRowSource + i, 2].Value) ?? "空值";
-                        errorList.Add((cellKey, $"{excelName}#{sourceId}#【替换规则】#[{cellKey}]错误：{ex.Message}", excelName));
-                        return errorList;
                     }
                     // 通用批量替换列没做任何类型判断,regex替换后原样写回,数字列会被固化成字符串。
                     CellValueNormalizer.ApplyTo(replaceCell, cellValue);
@@ -592,19 +489,18 @@ public static class ExcelDataAutoInsertMultiNew
                     //自增值
                     else
                     {
-                        try
-                        {
-                            var fixValueList = ExcelDataAutoInsert.CellFixValueKeyList(excelKeyFun);
-                            if (cellSource.Value == null || cellSource.Value.ToString() == "" || cellSource.Value.ToString() == "0")
-                                continue;
-                            cellFixValue = ExcelDataAutoInsert.StringRegPlace(
-                                cellSource.Value.ToString(), fixValueList, _addValue);
-                        }
-                        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException or IndexOutOfRangeException)
-                        {
-                            errorList.Add((cellKey, $"{excelName}#{rowId.Value}#【修改模式】#[{cellKey}]字段方法写错：{ex.Message}", excelName));
-                            return errorList;
-                        }
+                        if (cellSource.Value == null)
+                            continue;
+
+                        if (cellSource.Value.ToString() == "" || cellSource.Value.ToString() == "0")
+                            continue;
+
+                        var fixValueList = ExcelDataAutoInsert.CellFixValueKeyList(excelKeyFun);
+                        cellFixValue = ExcelDataAutoInsert.StringRegPlace(
+                            cellSource.Value.ToString(),
+                            fixValueList,
+                            _addValue
+                        );
                     }
 
                     if (cellFixValue == "^error^")
@@ -617,7 +513,6 @@ public static class ExcelDataAutoInsertMultiNew
                             + cellKey
                             + "]字段方法写错";
                         errorList.Add((cellKey, errorExcelLog, excelName));
-                        return errorList;
                     }
 
                     // 往返校验版归一化：见 ExcelDataAutoInsertMulti.SingleWrite 里同款替换的注释。
@@ -659,32 +554,6 @@ public static class ExcelDataAutoInsertMultiNew
         return errorList;
     }
 
-    private static void ValidateSavedKeys(string path, string sheetName, IReadOnlyDictionary<int, string> generatedIds)
-    {
-        using var check = new ExcelPackage(new FileInfo(path));
-        var sheet = check.Workbook.Worksheets[sheetName]
-            ?? throw new InvalidOperationException($"保存后缺少工作表 {sheetName}");
-        var occupied = new HashSet<string>(StringComparer.Ordinal);
-        for (int row = 5; row <= sheet.Dimension.End.Row; row++)
-        {
-            if (generatedIds.ContainsKey(row)) continue;
-            var key = KeyText(sheet.Cells[row, 2].Value);
-            if (!string.IsNullOrEmpty(key)) occupied.Add(key);
-        }
-        foreach (var pair in generatedIds)
-        {
-            var key = KeyText(sheet.Cells[pair.Key, 2].Value);
-            if (string.IsNullOrWhiteSpace(key) || !occupied.Add(key))
-                throw new InvalidOperationException($"保存后生成ID为空或重复：{key}（行 {pair.Key}）");
-            if (!StringComparer.Ordinal.Equals(key, pair.Value))
-                throw new InvalidOperationException($"保存后生成ID改变：{pair.Value} → {key}（行 {pair.Key}）");
-        }
-    }
-
-    private static string KeyText(object value) => value is double number
-        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        : value?.ToString();
-
     private static (List<string>, int) GetElementIdGroup(
         dynamic excelName,
         ExcelWorksheet wkSheet,
@@ -693,54 +562,6 @@ public static class ExcelDataAutoInsertMultiNew
     )
     {
         var lastRow = -1;
-        if (isDelete)
-        {
-            var ranges = new List<(int Start, int End)>();
-            var idRows = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-            for (int row = 2; row <= wkSheet.Dimension.End.Row; row++)
-            {
-                var key = KeyText(wkSheet.Cells[row, 2].Value);
-                if (string.IsNullOrEmpty(key)) continue;
-                if (!idRows.TryGetValue(key, out var rows)) idRows[key] = rows = new List<int>();
-                rows.Add(row);
-            }
-            string missing = null;
-            for (var i = 0; i < modelIdnew[excelName].Count; i++)
-            {
-                string start = modelIdnew[excelName][i].Item1[0, 0]?.ToString();
-                string end = modelIdnew[excelName][i].Item1[1, 0]?.ToString();
-                if (string.IsNullOrWhiteSpace(start) || string.IsNullOrWhiteSpace(end))
-                    return (["起始或结束值为空"], -9528);
-                idRows.TryGetValue(start, out var startRows);
-                idRows.TryGetValue(end, out var endRows);
-                if ((startRows?.Count ?? 0) > 1 || (endRows?.Count ?? 0) > 1)
-                    return ([$"{start}#{end}-端点重复"], -9527);
-                int first = startRows?.FirstOrDefault() ?? -1;
-                int last = endRows?.FirstOrDefault() ?? -1;
-                if (first == -1 && last == -1)
-                {
-                    missing ??= start + "#" + end;
-                    continue;
-                }
-                if (first == -1 || last == -1)
-                    return ([start + "#" + end], -9528);
-                if (last < first)
-                    return ([$"{end}-有重复值"], -9527);
-                ranges.Add((first, last));
-            }
-            if (missing != null)
-                return ranges.Count == 0 ? ([missing], -1) : ([missing], -9528);
-            ranges.Sort((a, b) => b.Start.CompareTo(a.Start));
-            for (int i = 1; i < ranges.Count; i++)
-                if (ranges[i].End >= ranges[i - 1].Start)
-                    return (["旧区间重叠"], -9528);
-            foreach (var pair in idRows)
-                if (pair.Value.Count > 1 && pair.Value.Any(row => ranges.Any(range => row >= range.Start && row <= range.End)))
-                    return ([$"{pair.Key}-区间内键重复"], -9527);
-            foreach (var range in ranges)
-                wkSheet.DeleteRow(range.Start, range.End - range.Start + 1);
-            return (["查询完毕：正确"], ranges.Count == 0 ? -1 : ranges[0].End);
-        }
         for (var excelMulti = 0; excelMulti < modelIdnew[excelName].Count; excelMulti++)
         {
             var startValue = modelIdnew[excelName][excelMulti].Item1[0, 0].ToString();

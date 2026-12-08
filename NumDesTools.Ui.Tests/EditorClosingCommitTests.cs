@@ -1,5 +1,4 @@
 extern alias EditorHost;
-extern alias EditorCore;
 
 using System.Collections;
 using System.Globalization;
@@ -552,8 +551,6 @@ public sealed partial class EditorSaveCommitTests
                 "other-clean.xlsx"
             );
             File.Copy(Host.Path, path);
-            ((IDictionary)type.GetField("_fileVersions", Instance)!.GetValue(Host.Window)!)[path] =
-                EditorCore::NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(path);
             var state = states[moved.Tab]!;
             state.GetType().GetProperty("FilePath")!.SetValue(state, path);
             var originalTabs = (TabControl)((Border)Workbook.Content).Child;

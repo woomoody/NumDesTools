@@ -26,7 +26,7 @@ public sealed class ActivityDataUpdateTests
     }
 
     [Fact]
-    public void ActivityEnumDefaults_SupportExcelOneBasedRangeArraysAndPreserveNumericTypes()
+    public void ActivityEnumDefaults_SupportExcelOneBasedRangeArrays()
     {
         var headers = (object[,])Array.CreateInstance(
             typeof(object),
@@ -51,7 +51,7 @@ public sealed class ActivityDataUpdateTests
 
         var result = ActivityDataUpdateHelper.BuildActivityEnumDefaults(headers, values);
 
-        Assert.Equal(new object[] { -1, 7, "\"{}\"", 1 }, result["34"]);
+        Assert.Equal(new[] { "-1", "7", "\"{}\"", "1" }, result["34"]);
     }
 
     [Theory]

@@ -4,7 +4,7 @@ internal static class ActivityDataUpdateHelper
 {
     internal const int ActivityGroupFlagIndex = 4;
 
-    internal static Dictionary<string, List<object>> BuildActivityEnumDefaults(
+    internal static Dictionary<string, List<string>> BuildActivityEnumDefaults(
         object[,] headers,
         object[,] values
     )
@@ -18,7 +18,7 @@ internal static class ActivityDataUpdateHelper
         var closeTimeColumn = FindColumn(headers, "活动关闭时间");
         var openConditionColumn = FindColumn(headers, "活动开启条件");
         var lifeTypeColumn = FindColumn(headers, "生命周期类型");
-        var result = new Dictionary<string, List<object>>(StringComparer.Ordinal);
+        var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var firstRow = values.GetLowerBound(0);
         var firstColumn = values.GetLowerBound(1);
 
@@ -33,10 +33,10 @@ internal static class ActivityDataUpdateHelper
 
             result[activityType] =
             [
-                values.GetValue(row, firstColumn + pushTimeColumn)!,
-                values.GetValue(row, firstColumn + closeTimeColumn)!,
-                values.GetValue(row, firstColumn + openConditionColumn)!,
-                values.GetValue(row, firstColumn + lifeTypeColumn)!,
+                ToInvariantString(values.GetValue(row, firstColumn + pushTimeColumn))!,
+                ToInvariantString(values.GetValue(row, firstColumn + closeTimeColumn))!,
+                ToInvariantString(values.GetValue(row, firstColumn + openConditionColumn))!,
+                ToInvariantString(values.GetValue(row, firstColumn + lifeTypeColumn))!,
             ];
         }
 
@@ -46,8 +46,8 @@ internal static class ActivityDataUpdateHelper
     internal static string GetActivityGroupFlag(string activityId, IReadOnlySet<string> groupIds) =>
         groupIds.Contains(activityId) ? "1" : "2";
 
-    internal static List<object> InsertActivityGroupFlag(
-        IReadOnlyList<object> rowWithoutActivityGroupFlag,
+    internal static List<string> InsertActivityGroupFlag(
+        IReadOnlyList<string> rowWithoutActivityGroupFlag,
         string activityId,
         IReadOnlySet<string> groupIds
     )
@@ -60,7 +60,7 @@ internal static class ActivityDataUpdateHelper
             );
         }
 
-        var row = new List<object>(rowWithoutActivityGroupFlag.Count + 1);
+        var row = new List<string>(rowWithoutActivityGroupFlag.Count + 1);
         for (var index = 0; index < rowWithoutActivityGroupFlag.Count; index++)
         {
             if (index == ActivityGroupFlagIndex)

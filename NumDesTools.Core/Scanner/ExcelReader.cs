@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using OfficeOpenXml;
 
 namespace NumDesTools.Scanner;
@@ -19,19 +16,13 @@ public static class ExcelReader
     public const int HeaderRow = 2;
     public const int DataStartRow = 5;
 
-    // Detached values are reusable only for the same bytes and immutable formatting culture.
-    private static readonly ConditionalWeakTable<CultureInfo, object> CultureTokens = new();
-    // Only dictionary operations are synchronized; file I/O stays outside this lock.
-    private static readonly object CacheLock = new();
+    // ponytail: process-lifetime cache，CLI 单次运行，无 TTL 需求
     private static readonly Dictionary<
         (string Path, string? Sheet),
-        (object Culture, string Fingerprint, (List<string> Fields, List<(int Row, Dictionary<string, string> Data)> Rows) Value)
+        (DateTime LastWriteUtc, long Length, (List<string> Fields, List<(int Row, Dictionary<string, string> Data)> Rows) Value)
     > _cache = new();
 
-    public static void ClearCache()
-    {
-        lock (CacheLock) _cache.Clear();
-    }
+    public static void ClearCache() => _cache.Clear();
 
     /// <summary>
     /// 读取工作表，返回 (字段名列表, 数据行列表)。
@@ -40,20 +31,12 @@ public static class ExcelReader
     public static (List<string> Fields, List<(int Row, Dictionary<string, string> Data)> Rows)
         Read(string excelPath, string? sheetName = null)
     {
-        var culture = CultureInfo.CurrentCulture;
         var key = (Path.GetFullPath(excelPath), sheetName);
-        var cultureToken = CultureTokens.GetValue(culture, static _ => new object());
-        // A real open is required even on a hit: metadata does not detect locks or equal-size edits.
-        var fingerprint = Fingerprint(key.Item1);
-        if (culture.IsReadOnly)
-        {
-            lock (CacheLock)
-            {
-                if (_cache.TryGetValue(key, out var cached)
-                    && ReferenceEquals(cached.Culture, cultureToken) && cached.Fingerprint == fingerprint)
-                    return cached.Value;
-            }
-        }
+        var info = new FileInfo(key.Item1);
+        if (_cache.TryGetValue(key, out var cached)
+            && cached.LastWriteUtc == info.LastWriteTimeUtc
+            && cached.Length == info.Length)
+            return cached.Value;
 
         using var pkg = new ExcelPackage(new FileInfo(excelPath));
         var ws = sheetName != null
@@ -94,21 +77,8 @@ public static class ExcelReader
         }
 
         var result = (fields, rows);
-        if (Fingerprint(key.Item1) != fingerprint)
-            throw new IOException($"Workbook changed while reading: {excelPath}");
-        if (culture.IsReadOnly)
-        {
-            lock (CacheLock) _cache[key] = (cultureToken, fingerprint, result);
-        }
+        _cache[key] = (info.LastWriteTimeUtc, info.Length, result);
         return result;
-    }
-
-    private static string Fingerprint(string path)
-    {
-        // Excel may already hold a read/write handle that permits readers. Do not require
-        // write access, and allow its writer while preserving failure on an exclusive lock.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     /// <summary>

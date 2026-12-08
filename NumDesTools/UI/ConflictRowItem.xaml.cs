@@ -302,10 +302,6 @@ public partial class ConflictRowItem : UserControl
             RowChoiceTheirsRb.IsChecked = _currentRc.RowChoiceTheirs;
             _suppressChoiceHandlers = false;
         }
-        else if (e.PropertyName == nameof(RowConflict.DiffTypeBadge) && _currentRc != null)
-        {
-            DiffTypeBadge.Text = _currentRc.DiffTypeBadge;
-        }
         // 单元格选择变化 → 重绘整行
         else if (
             _currentRc != null

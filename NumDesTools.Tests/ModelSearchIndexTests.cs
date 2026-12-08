@@ -15,7 +15,7 @@ public class ModelSearchIndexTests
         string excelsRoot,
         IEnumerable<(string relPath, string sheet, string value, int row, int col)> entries)
     {
-        var idx = new ExcelSearchIndex { ExcelsRoot = excelsRoot };
+        var idx = new ExcelSearchIndex();
         idx.RebuildLookups();
         var knownPairs = new System.Collections.Generic.HashSet<(int, int)>();
 

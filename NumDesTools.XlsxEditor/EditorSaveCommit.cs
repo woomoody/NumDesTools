@@ -42,10 +42,6 @@ public partial class MainWindow
     // No-window STA regressions replace only presentation/logging, never the save pipeline.
     internal Action<Exception>? SaveFailureReporter { get; set; }
 
-    // Test-only synchronization at the real worker boundary; never set by the application.
-    internal Action? BeforeSaveWrite { get; set; }
-    private bool _isSaving;
-
     private void ReportSaveFailure(Exception ex)
     {
         if (SaveFailureReporter is { } report)

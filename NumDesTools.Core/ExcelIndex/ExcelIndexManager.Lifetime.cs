@@ -59,8 +59,7 @@ internal sealed partial class ExcelIndexManager
         }
 
         SetupWatcherForBuild(root, ct, generation);
-        var worker = Task.Run(() => BuildIndex(ct, generation, root), ct);
-        WorkerTasksForTest?.Enqueue(worker);
+        Task.Run(() => BuildIndex(ct, generation, root), ct);
     }
 
     // Caller holds _stateLock.
@@ -82,14 +81,6 @@ internal sealed partial class ExcelIndexManager
         _debounceTimer = null;
         lock (_pendingLock)
             _pendingRebuild.Clear();
-        _incrementalFailures.Clear();
-        _ownedPendingMarkers.Clear(); // Do not delete durable records of retired work.
-        _watcherMarkerWrites = 0;
-        _watcherMarkerGate = new object();
-        ReleaseCacheOwnerUnderLock();
-        // A retired worker uses its captured gate; the new project must not wait for it.
-        _buildGate = new SemaphoreSlim(1, 1);
-        _knownCachePath = null;
         _index = null;
         _excelsRoot = null;
     }

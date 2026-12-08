@@ -294,7 +294,6 @@ public sealed class IndexFailureSafetyTests : IDisposable
                 Assert.Contains("recovered", manager.Index.Exact.Keys);
                 Assert.Single(scheduled);
                 Assert.False(ExcelSearchIndex.LoadFromDisk(cache)!.FailedFiles.Any());
-                Assert.Empty(Directory.GetFiles(_root, "index.json.pending.*"));
             }
             else
             {

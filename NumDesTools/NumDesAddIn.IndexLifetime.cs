@@ -24,7 +24,6 @@ public partial class NumDesAddIn
         )
             return;
 
-        NoteSearchProjectActivation(path);
         // Only managed strings/tickets, with no calling ExecutionContext or RCW capture.
         if (!ThreadPool.UnsafeQueueUserWorkItem(StartOwnedIndexWork, (path, lifetime), false))
             PluginLog.Write("[ExcelIndex] background start was not accepted");
@@ -47,7 +46,6 @@ public partial class NumDesAddIn
 
     private void StopOwnedIndex()
     {
-        RetireDisplaySearches();
         var lifetime = Volatile.Read(ref _indexLifetime);
         if (lifetime == 0)
             return;

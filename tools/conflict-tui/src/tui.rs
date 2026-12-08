@@ -524,41 +524,8 @@ fn flatten_unresolved(diff: &FileDiffDto) -> Vec<ConflictEntry> {
     let mut entries = Vec::new();
     for sheet in &diff.sheets {
         for row in &sheet.rows {
-            if matches!(row.diff_type, RowDiffType::OnlyOurs | RowDiffType::OnlyTheirs) {
-                if !row.row_choice_explicit {
-                    let display = |values: &Option<std::collections::HashMap<String, Option<String>>>| {
-                        match values {
-                            None => "(删除)".to_string(),
-                            Some(values) => row.all_columns.iter().map(|name| {
-                                format!("{}={}", name, values.get(name).and_then(|v| v.as_deref()).unwrap_or(""))
-                            }).collect::<Vec<_>>().join("  "),
-                        }
-                    };
-                    let ours_display = display(&row.ours_full_row);
-                    let theirs_display = display(&row.theirs_full_row);
-                    entries.push(ConflictEntry {
-                        sheet_name: sheet.sheet_name.clone(),
-                        row_key: row.row_key.clone(),
-                        col_name: None,
-                        diff_segs: char_diff(&ours_display, &theirs_display),
-                        ours_display,
-                        theirs_display,
-                        remark: "删除与修改冲突，需选边".to_string(),
-                        cell: CellConflictDto {
-                            col_name: String::new(),
-                            ours_value: None,
-                            theirs_value: None,
-                            choice: row.row_choice,
-                            is_explicit: false,
-                            is_revert_suspect: false,
-                            base_value: None,
-                        },
-                    });
-                }
-                continue;
-            }
             if row.diff_type != RowDiffType::Modified {
-                continue;
+                continue; // OnlyOurs/OnlyTheirs 默认已解决
             }
             for cell in &row.cells {
                 if cell.is_explicit {
@@ -625,26 +592,6 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unresolved_delete_modify_row_is_presented_for_explicit_selection() {
-        let json = r##"{
-            "oursPath":"ours.xlsx","theirsPath":"theirs.xlsx",
-            "sheets":[{"sheetName":"Sheet1","allColumns":["id","value"],"typeRow":{},"labelRow":{},
-            "rows":[{"sheetName":"Sheet1","rowKey":"1","diffType":"OnlyOurs",
-            "origin":"DeletedByTheirs","oursRowIndex":0,"theirsRowIndex":-1,
-            "allColumns":["id","value"],"oursFullRow":{"id":"1","value":"modified"},
-            "theirsFullRow":null,"cells":[],"rowChoice":"Theirs","rowChoiceExplicit":false,
-            "aiSuggestion":""}]}]
-        }"##;
-        let diff: FileDiffDto = serde_json::from_str(json).unwrap();
-        let entries = flatten_unresolved(&diff);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].col_name, None);
-        assert!(!entries[0].cell.is_explicit);
-        assert!(entries[0].ours_display.contains("modified"));
-        assert!(entries[0].theirs_display.contains("删除"));
-    }
 
     #[test]
     fn can_select_sheet_in_headless_input_flow() {

@@ -52,7 +52,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private readonly Dictionary<TabItem, List<TabItem>> _workbookSheets = new();
 
     // filePath -> 工作簿 tab（LoadFile 复用 + 关工作簿反查路径）
-    private readonly Dictionary<string, TabItem> _workbookByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TabItem> _workbookByPath = new();
 
     private readonly HashSet<string> _dirtyFiles = new();
     private SheetState? _activeSheetState;
@@ -95,7 +95,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ApplyWorkbookTabStyle();
         InitThemeSelector();
         ThemeService.ModeChanged += OnAppThemeModeChanged;
-        Closed += (_, _) => _windowClosed = true;
     }
 
     private void InitThemeSelector()
@@ -202,11 +201,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
-        if (_isSaving)
-        {
-            e.Handled = true;
-            return;
-        }
         var editingText = IsTextInputFocused(Keyboard.FocusedElement);
 
         if (Keyboard.Modifiers == ModifierKeys.Control)
@@ -323,17 +317,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     internal async void LoadFile(string path)
     {
-        if (_windowClosed)
-            return;
-        path = Path.GetFullPath(path);
-        // Reopening must not mix newly loaded sheets with an existing preview.
-        if (_workbookByPath.TryGetValue(path, out var openTab))
-        {
-            Tabs.SelectedItem = openTab;
-            return;
-        }
-        if (_loadingFiles.Contains(path))
-            return;
         // P14：文件名带 #（如 #【A-LTE】配置模版【cent】.xlsx）的文件拒绝打开——这类文件
         // 通常含隐藏 sheet / 外链表，Sylvan 枚举不到会崩溃。给友好提示而不是抛未捕获异常。
         var fileNameForCheck = Path.GetFileName(path);
@@ -350,39 +333,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var sw = Stopwatch.StartNew();
         // P3.2: 一次性流式构建 ColumnStore（弃用旧的"首屏 200 行 + 后台逐行 Dispatcher.Invoke 灌 DataTable"路径）。
         List<(string, ColumnStore, Dictionary<(int Row, int Col), string>, int)> built;
-        NumDesTools.ConflictResolver.FileVersionSnapshot version;
-        _loadingFiles.Add(path);
         try
         {
-            (built, version) = await Task.Run(() =>
-            {
-                BeforeLoadRead?.Invoke();
-                var initial = NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(path);
-                if (!initial.Exists)
-                    throw new FileNotFoundException("工作簿不存在。", path);
-                var loaded = BuildStoresFromExcel(path);
-                initial.EnsureUnchanged("工作簿");
-                return (loaded, initial);
-            });
+            built = await Task.Run(() => BuildStoresFromExcel(path));
         }
         catch (Exception ex)
         {
-            if (_windowClosed)
-                return;
             // 不恢复的话窗口会卡在禁用+等待光标，只能强关
             Tabs.IsEnabled = true;
             Cursor = Cursors.Arrow;
             StatusText.Text = $"加载失败：{Path.GetFileName(path)}（{ex.Message}）";
             return;
         }
-        finally
-        {
-            _loadingFiles.Remove(path);
-        }
-        if (_windowClosed)
-            return;
-        _fileVersions[path] = version;
-        InvalidateSearchResults();
 
         var fileName = Path.GetFileName(path);
 
@@ -483,9 +445,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             firstNewTab ??= sheetTab;
 
             // 应用冻结配置：列冻结（原生 FrozenColumnCount）+ 行冻结（P4 重做，RowRangeView 双 grid）
-            var (fc, fr) = FreezeLookup is { } lookup
-                ? lookup(fileName, name)
-                : FreezeConfig.GetFreeze(fileName, name);
+            var (fc, fr) = FreezeConfig.GetFreeze(fileName, name);
             if (fc > 0 && fc <= grid.Columns.Count)
             {
                 grid.FrozenColumnCount = fc;
@@ -629,8 +589,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private async void OnWorkbookCloseClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving)
-            return;
         if (sender is not Button btn || btn.Tag is not TabItem wbTab)
             return;
         var filePath = _workbookByPath.FirstOrDefault(kv => kv.Value == wbTab).Key;
@@ -638,8 +596,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
 
         // Closing must publish/validate live editor text before treating this file as clean.
-        var closingSheets = _sheets.Values.Where(s => s.FilePath == filePath).ToList();
-        if (!TryCommitFullValueEdits(closingSheets) || !TryCommitClosingEdits(closingSheets))
+        if (!TryCommitClosingEdits(_sheets.Values.Where(s => s.FilePath == filePath)))
             return;
 
         if (_dirtyFiles.Contains(filePath))
@@ -656,8 +613,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     var ok = await SaveCurrentFileAsync();
                     if (!ok)
                         return; // 保存失败不关
-                    if (!TryCommitFullValueEdits(closingSheets) || _dirtyFiles.Contains(filePath))
-                        return; // The child may have changed again during the background save.
                     break;
                 }
                 case MessageBoxResult.Cancel:
@@ -673,13 +628,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _sheets[sheetTab].LoadCts?.Cancel();
             _sheets.Remove(sheetTab);
         }
-        RetireFullValueEdits(closingSheets);
         _workbookSheets.Remove(wbTab);
         _workbookByPath.Remove(filePath);
-        _fileVersions.Remove(filePath);
         _dirtyFiles.Remove(filePath);
         Tabs.Items.Remove(wbTab);
-        InvalidateSearchResults();
         UpdateTitle();
     }
 
@@ -1493,8 +1445,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnAddRowClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving)
-            return;
         if (CurrentSheetState is not { } state)
             return;
         var at = state.Store.RowCount;
@@ -1520,7 +1470,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void InsertRowBelow(DataGrid grid)
     {
-        if (_windowClosed || CurrentSheetState is not { } state || !ReferenceEquals(state.MainGrid, grid))
+        if (CurrentSheetState is not { } state)
             return;
         var insertAt = GetCurrentRowIndex(grid);
         if (insertAt < 0)
@@ -1545,7 +1495,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void DeleteCurrentRow(DataGrid grid)
     {
-        if (_windowClosed || CurrentSheetState is not { } state || !ReferenceEquals(state.MainGrid, grid))
+        if (CurrentSheetState is not { } state)
             return;
         var rowIndices = grid
             .SelectedItems.OfType<RowView>()
@@ -1608,7 +1558,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void InsertColumnRight(DataGrid grid)
     {
-        if (_windowClosed || CurrentSheetState is not { } state || !ReferenceEquals(state.MainGrid, grid))
+        if (CurrentSheetState is not { } state)
             return;
         var store = state.Store;
         var newCount = store.ColumnCount + 1;
@@ -1628,7 +1578,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void DeleteCurrentColumn(DataGrid grid)
     {
-        if (_windowClosed || CurrentSheetState is not { } state || !ReferenceEquals(state.MainGrid, grid))
+        if (CurrentSheetState is not { } state)
             return;
         _ = state;
         StatusText.Text = "删除列在 P3.2 列式存储下暂不支持（已知限制）";
@@ -1680,8 +1630,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private async Task<bool> SaveCurrentFileAsync()
     {
-        if (_isSaving)
-            return false;
         var curState = CurrentSheetState;
         if (curState is null)
             return false;
@@ -1693,7 +1641,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // P4: 在 UI 线程从 ColumnStore 组装写回计划（纯数据，不把 Store 传进后台线程）。
         // 无结构变更(StructureChanged=false) → 只写 DirtyCells（增量）；有结构变更 → 整表全量写回。
         var savedStores = _sheets.Values.Where(s => s.FilePath == filePath).ToList();
-        if (!TryCommitFullValueEdits(savedStores) || !TryCommitSaveEdits(savedStores))
+        if (!TryCommitSaveEdits(savedStores))
         {
             StatusText.Text = "无法保存：单元格或行编辑尚未通过验证，请更正后重试（文件未写入）";
             return false;
@@ -1722,80 +1670,55 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return new SheetWritePlan(s.SheetName, Full: false, rows, cols, null, dirty);
             })
             .ToList();
-        var structureRevisions = savedStores.Select(s => s.Store.StructureRevision).ToArray();
 
         var totalDirty = plans.Sum(p => p.Full ? p.RowCount * p.ColCount : p.DirtyCells.Count);
 
-        _isSaving = true;
-        var wasWindowEnabled = IsEnabled;
-        IsEnabled = false; // Disable toolbar, search, keyboard and titlebar, not only the tabs.
         Tabs.IsEnabled = false;
         Cursor = Cursors.Wait;
         StatusText.Text = $"正在保存：{Path.GetFileName(filePath)}…";
 
         try
         {
-            if (!_fileVersions.TryGetValue(filePath, out var expectedVersion))
-                throw new InvalidOperationException("缺少加载时文件版本，无法安全保存；请关闭并重新打开工作簿。");
-            var (elapsedMs, error, savedVersion) = await Task.Run(() =>
+            var (elapsedMs, error) = await Task.Run(() =>
             {
                 try
                 {
-                    BeforeSaveWrite?.Invoke();
-                    byte[]? writtenHash = null;
+                    // 原子写：先尝试流式增量 OOXML（仅压缩改动 sheet，其余 entry 透传压缩 payload），
+                    // 失败（结构变更/稀疏格不存在）fallback 到 EPPlus 全量写回（保留格式+剥离图表公式）。
+                    // 成功后 AtomicFileWriter 用 File.Replace 原子替换到原文件，不生成 .bak（git 管备份）。
                     var result = AtomicFileWriter.Write(
                         filePath,
                         tempPath =>
                         {
-                            if (!IncrementalOoxmlWriteBack.TryWrite(filePath, tempPath, plans))
-                                ExcelWriteBack.Write(filePath, tempPath, plans);
-                            using var stream = File.OpenRead(tempPath);
-                            writtenHash = System.Security.Cryptography.SHA256.HashData(stream);
-                        },
-                        expectedVersion
+                            if (IncrementalOoxmlWriteBack.TryWrite(filePath, tempPath, plans))
+                                return;
+                            ExcelWriteBack.Write(filePath, tempPath, plans);
+                        }
                     );
-                    if (result.Error is not null)
-                        return (sw.ElapsedMilliseconds, result.Error, (NumDesTools.ConflictResolver.FileVersionSnapshot?)null);
 
-                    // Do not accept an external write between publication and recapture as
-                    // our own new baseline. Compare with the bytes actually published.
-                    var updated = NumDesTools.ConflictResolver.FileVersionSnapshot.Capture(filePath);
-                    byte[] actualHash;
-                    using (var stream = File.OpenRead(filePath))
-                        actualHash = System.Security.Cryptography.SHA256.HashData(stream);
-                    updated.EnsureUnchanged("工作簿");
-                    if (!actualHash.SequenceEqual(writtenHash!))
-                        throw new InvalidOperationException("保存后文件又被外部修改；请重新打开工作簿。");
-                    return (sw.ElapsedMilliseconds, (Exception?)null, updated);
+                    return (sw.ElapsedMilliseconds, result.Error);
                 }
                 catch (Exception ex)
                 {
-                    return (0L, ex, (NumDesTools.ConflictResolver.FileVersionSnapshot?)null);
+                    return (0L, ex);
                 }
             });
 
             if (error is not null)
                 throw error;
-            _fileVersions[filePath] = savedVersion!;
 
             sw.Stop();
-            // Only acknowledge the snapshot actually written, not any later UI callbacks.
-            for (var i = 0; i < savedStores.Count; i++)
+            // 保存成功：清脏跟踪（下次无编辑即可秒过），移除文件脏标记。ColumnStore 单线程，UI 线程调。
+            foreach (var s in savedStores)
             {
-                var s = savedStores[i];
-                s.Store.AcceptSavedPlan(plans[i], structureRevisions[i]);
+                s.Store.ClearDirty();
                 RefreshDirtyCellBackgrounds(s);
             }
-            var hasLaterEdits = savedStores.Any(s => s.Store.StructureChanged || s.Store.DirtyCells.Count > 0);
-            if (hasLaterEdits)
-                _dirtyFiles.Add(filePath);
-            else
-                _dirtyFiles.Remove(filePath);
+            _dirtyFiles.Remove(filePath);
             UpdateTitle();
             StatusText.Text =
-                $"已保存：{Path.GetFileName(filePath)}（耗时 {elapsedMs} ms，写入 {totalDirty} 格）"
-                + (hasLaterEdits ? "；仍有后续未保存的更改" : "");
-            return !hasLaterEdits;
+                $"已保存：{Path.GetFileName(filePath)}（耗时 {elapsedMs} ms，写入 {totalDirty} 格）";
+            return true;
         }
         catch (Exception ex)
         {
@@ -1805,16 +1728,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         finally
         {
             Tabs.IsEnabled = true;
-            IsEnabled = wasWindowEnabled;
-            _isSaving = false;
             Cursor = Cursors.Arrow;
         }
     }
 
     private void OnUndoClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving)
-            return;
         if (CurrentSheetState is not { } state)
             return;
         if (state.UndoStack.Count == 0)
@@ -3085,13 +3004,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 列头现为纯列名字符串（BuildDataColumns 设 Header=columnName）。
         var header = grid.CurrentCell.Column.Header?.ToString() ?? "?";
         var rowIdx = view.RowIndex;
-        var structureRevision = state.Store.StructureRevision;
         var win = new Window
         {
             Title = $"完整值（可编辑，关窗写回）— {header} 行 {rowIdx + 1}",
             Width = 600,
             Height = 400,
-            Owner = FullValuePresenter is null ? this : null,
+            Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         var tb = new TextBox
@@ -3106,48 +3024,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             FontSize = 14,
         };
         win.Content = tb;
-        bool CommitFullValue(bool apply)
-        {
-            if (_windowClosed || !_sheets.Values.Any(s => ReferenceEquals(s, state)) || tb.Text == value)
-                return true;
-            if (state.Store.StructureRevision != structureRevision)
-            {
-                win.Title = "工作表结构已改变：请复制内容，或还原原文后关闭";
-                return false;
-            }
-            var current = view[colIndex] ?? string.Empty;
-            if (current != value && current != tb.Text)
-            {
-                win.Title = "单元格已被修改：请复制内容，或还原原文后关闭";
-                return false;
-            }
-            if (apply)
-            {
-                if (current != tb.Text)
-                {
-                    view[colIndex] = tb.Text;
-                    state.UndoStack.Push(new CellBatchAction([
-                        new CellEditRecord(view.RowIndex, colIndex, current, tb.Text),
-                    ]));
-                    state.RedoStack.Clear();
-                    MarkEditedFileDirty(state);
-                }
-                value = tb.Text;
-            }
-            return true;
-        }
-        var edit = new FullValueEdit(state, win, CommitFullValue);
-        _fullValueEdits.Add(edit);
-        win.Closing += (_, args) => args.Cancel |= !CommitFullValue(false);
         win.Closed += (_, _) =>
         {
-            CommitFullValue(true);
-            _fullValueEdits.Remove(edit);
+            if (tb.Text != value)
+            {
+                view[colIndex] = tb.Text; // RowView 索引器 → SetCell 标脏
+                // #6：关窗写回也进撤销栈（一次 Ctrl+Z 撤回这次编辑）。
+                state.UndoStack.Push(
+                    new CellBatchAction([
+                        new CellEditRecord(view.RowIndex, colIndex, value, tb.Text),
+                    ])
+                );
+                state.RedoStack.Clear();
+                MarkCurrentFileDirty();
+            }
         };
-        if (FullValuePresenter is { } present)
-            present(win);
-        else
-            win.Show();
+        win.Show();
     }
 
     // ── 搜索 ─────────────────────────────────────────────────────────────
@@ -3163,7 +3055,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnSearchClick(object sender, RoutedEventArgs e)
     {
-        var generation = ++_searchGeneration;
         var keyword = SearchBox.Text.Trim();
         if (string.IsNullOrEmpty(keyword))
         {
@@ -3178,17 +3069,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // ponytail: 搜索必须在后台线程，不能在 UI 线程遍历 6 万行 DataTable。
         // 且不能把 DataTable 传进 Task.Run——它是 UI 绑定对象。先在 UI 线程拷成快照。
         var targets = new List<(string FileName, string SheetName, string[,] Data)>();
-        var searchedSheets = new List<SheetState>();
-        void AddTarget(SheetState sheet)
-        {
-            searchedSheets.Add(sheet);
-            targets.Add(BuildSearchSnapshot(sheet));
-        }
         switch (scope)
         {
             case "当前 Sheet":
                 if (CurrentSheetState is { } cur)
-                    AddTarget(cur);
+                    targets.Add(BuildSearchSnapshot(cur));
                 break;
             case "当前工作簿":
                 // 当前工作簿的所有 sheet（不是全部打开文件）
@@ -3198,11 +3083,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 )
                     foreach (var t in sheetList)
                         if (_sheets.TryGetValue(t, out var s))
-                            AddTarget(s);
+                            targets.Add(BuildSearchSnapshot(s));
                 break;
             case "所有工作簿":
                 foreach (var state in _sheets.Values)
-                    AddTarget(state);
+                    targets.Add(BuildSearchSnapshot(state));
                 break;
         }
 
@@ -3214,15 +3099,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         SearchResultText.Text = "搜索中…";
         var kw = keyword;
-        var results = await Task.Run(() =>
-        {
-            BeforeSearchWork?.Invoke();
-            return SearchSnapshots(targets, kw);
-        });
-        AfterSearchWork?.Invoke();
-        if (_windowClosed || generation != _searchGeneration
-            || searchedSheets.Any(sheet => !_sheets.Values.Contains(sheet)))
-            return;
+        var results = await Task.Run(() => SearchSnapshots(targets, kw));
 
         SearchResults.ItemsSource = results;
         SearchResults.DisplayMemberPath = nameof(SearchResultItem.Display);
@@ -3372,14 +3249,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_isSaving)
-        {
-            e.Cancel = true;
-            return;
-        }
         // A live TextBox edit has not raised CellEditEnding or _dirtyFiles yet.
         // Validate every closing grid before the clean/no-prompt decision or load cancellation.
-        if (!TryCommitFullValueEdits(_sheets.Values) || !TryCommitClosingEdits(_sheets.Values))
+        if (!TryCommitClosingEdits(_sheets.Values))
         {
             e.Cancel = true;
             return;

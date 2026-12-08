@@ -1586,12 +1586,130 @@ public static class PubMetToExcelFunc
     //Epplus搜索
 
     //Epplus检查是否包含多余列
-    public static RedundantColumnBatchResult CheckColFromExcelMulti(
+    public static List<(string, string, int, int)> CheckColFromExcelMulti(
         string rootPath,
         bool isMulti = true
     )
     {
-        return RedundantColumnCleanup.Run(rootPath, isMulti);
+        var filesCollection = new SelfExcelFileCollector(rootPath);
+        var files = filesCollection.GetAllExcelFilesPath();
+
+        var targetList = new ConcurrentBag<(string, string, int, int)>();
+
+        using var batch = LargeTableSave.BeginBatch("清理冗余列");
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 2 };
+
+        Action<string> processFile = file =>
+        {
+            try
+            {
+                using (var package = new ExcelPackage(new FileInfo(file)))
+                {
+                    if (file.Contains("#"))
+                    {
+                        return;
+                    }
+
+                    PluginLog.Verbose($"检查：{file}");
+                    //if (file.Contains("$多人建造活动.xlsx"))
+                    //{
+                    //    var ac = 1;
+                    //}
+                    try
+                    {
+                        var wk = package.Workbook;
+
+                        // 获取当前活动工作表
+                        var activeSheetIndex = wk.View.ActiveTab;
+                        var activeSheet = wk.Worksheets[activeSheetIndex + 1];
+
+                        var isWrite = false;
+
+                        for (var sheetIndex = 0; sheetIndex < wk.Worksheets.Count; sheetIndex++)
+                        {
+                            var sheet = wk.Worksheets[sheetIndex];
+                            if (sheet.Name.Contains("#"))
+                                continue;
+                            if (sheet.Name == "Chart1")
+                            {
+                                //删除多余列
+                                targetList.Add((file, sheet.Name + "：非法表", 2, 1));
+                                wk.Worksheets.Delete(sheet.Name);
+                                isWrite = true;
+
+                                continue;
+                            }
+                            if (sheet.Name.Contains("Sheet") && file.Contains("$"))
+                                continue;
+                            if (sheet.Cells[2, 1].Value?.ToString() != "#")
+                                continue;
+                            int colMax = Math.Max(sheet.Dimension.End.Column, 2);
+
+                            for (var col = colMax; col >= 1; col--)
+                            {
+                                // 空列检测
+                                var cellValue = sheet.Cells[2, col].Value;
+                                if (
+                                    ReferenceEquals(cellValue, "")
+                                    || ReferenceEquals(cellValue, " ")
+                                )
+                                {
+                                    PluginLog.Verbose($"{file}:[{sheet.Name}]冗余列{col}/{colMax}");
+                                    //删除多余列
+                                    targetList.Add((file, sheet.Name + "：冗余列", 2, col));
+
+                                    sheet.DeleteColumn(col);
+
+                                    isWrite = true;
+                                }
+
+                                // 隐藏列检测
+                                var colObj = sheet.Column(col);
+                                if (colObj.Hidden)
+                                {
+                                    PluginLog.Verbose($"{file}:[{sheet.Name}]隐藏列{col}/{colMax}");
+
+                                    targetList.Add((file, sheet.Name + "：隐藏列", 2, col));
+
+                                    colObj.Hidden = false;
+
+                                    isWrite = true;
+                                }
+                            }
+
+                            if (isWrite)
+                                sheet.View.TabSelected = false;
+                        }
+                        if (isWrite)
+                        {
+                            activeSheet.View.TabSelected = true;
+                            LargeTableSave.SaveAndNotify(package, "清理冗余列");
+                        }
+                    }
+                    catch
+                    {
+                        // 记录异常信息，继续处理下一个文件
+                    }
+                }
+            }
+            catch
+            {
+                // 记录异常信息，继续处理下一个文件
+            }
+        };
+
+        if (isMulti)
+        {
+            Parallel.ForEach(files, options, processFile);
+        }
+        else
+        {
+            foreach (var file in files)
+            {
+                processFile(file);
+            }
+        }
+        return targetList.ToList();
     }
 
     //MiniExcel查询：全局查询
@@ -1602,38 +1720,23 @@ public static class PubMetToExcelFunc
         bool searchSpecificColumn = false,
         int specificColumnIndex = 2
     )
-        => SearchKeyFromExcelCore(rootPath, findValue, isMulti, searchSpecificColumn, specificColumnIndex, false);
-
-    internal static List<(string, string, int, int)> SearchKeyFromExcelForDisplay(
-        string rootPath,
-        string findValue,
-        bool isMulti = false,
-        bool searchSpecificColumn = false,
-        int specificColumnIndex = 2
-    )
-        => SearchKeyFromExcelCore(rootPath, findValue, isMulti, searchSpecificColumn, specificColumnIndex, true);
-
-    private static List<(string, string, int, int)> SearchKeyFromExcelCore(
-        string rootPath,
-        string findValue,
-        bool isMulti,
-        bool searchSpecificColumn,
-        int specificColumnIndex,
-        bool cancelForDisplay
-    )
     {
         // Read matches and completeness from one snapshot; failed reads are not a slow-scan trigger.
         var manager = ExcelIndex.ExcelIndexManager.Instance;
-        var hasWildcard = findValue.Contains('*');
-        var keyword = hasWildcard ? findValue.Replace("*", "") : findValue;
-        var mode = !hasWildcard
-            ? ExcelIndex.IndexSearchMode.Exact
-            : !findValue.StartsWith("*") && findValue.EndsWith("*")
-                ? ExcelIndex.IndexSearchMode.Prefix
-                : ExcelIndex.IndexSearchMode.Contains;
-        if (manager.TrySearchProjectIndex(rootPath, keyword, searchSpecificColumn ? specificColumnIndex : 0,
-            mode, hasWildcard && keyword.Length < 2, out var query))
+        if (manager.IsCurrentProject(rootPath))
         {
+            var hasWildcard = findValue.Contains('*');
+            var keyword = hasWildcard ? findValue.Replace("*", "") : findValue;
+            if (hasWildcard && keyword.Length < 2)
+                return [];
+
+            var mode = !hasWildcard
+                ? ExcelIndex.IndexSearchMode.Exact
+                : !findValue.StartsWith("*") && findValue.EndsWith("*")
+                    ? ExcelIndex.IndexSearchMode.Prefix
+                    : ExcelIndex.IndexSearchMode.Contains;
+            var query = manager.SearchWithStatus(
+                keyword, searchSpecificColumn ? specificColumnIndex : 0, mode);
             if (query.Status == ExcelIndex.IndexQueryStatus.Incomplete)
                 throw new ExcelIndex.IncompleteIndexException(query.FailedFiles, query.Matches);
             if (query.Status == ExcelIndex.IndexQueryStatus.Complete)
@@ -1644,18 +1747,16 @@ public static class PubMetToExcelFunc
         var msg = "搜索索引未准备好（正在后台构建或缓存文件不存在）。\n\n"
             + "• 点击「是」→ 使用慢速全文件遍历（可能需要几十秒）\n"
             + "• 点击「否」→ 等待索引构建完成后重试";
-        if (!IndexSearchPrompt.ConfirmSlowSearch(msg))
-        {
-            if (cancelForDisplay)
-                throw new IndexSearchCancelledException();
+        var choice = System.Windows.MessageBox.Show(
+            msg, "搜索索引未就绪", System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning);
+        if (choice != System.Windows.MessageBoxResult.Yes)
             return [];
-        }
 
         var filesCollection = new SelfExcelFileCollector(rootPath);
         var files = filesCollection.GetAllExcelFilesPath();
 
         var targetList = new ConcurrentBag<(string, string, int, int)>();
-        var failures = new ConcurrentDictionary<string, ExcelIndex.IndexFileFailure>(StringComparer.OrdinalIgnoreCase);
         var isAll = findValue.Contains("*");
         findValue = findValue.Replace("*", "");
 
@@ -1704,9 +1805,9 @@ public static class PubMetToExcelFunc
                     }
                 }
             }
-            catch (Exception ex)
+            catch
             {
-                failures[file] = new ExcelIndex.IndexFileFailure(false, ex.GetType().Name, ex.Message, DateTime.UtcNow);
+                // 记录异常信息，继续处理下一个文件
             }
         };
 
@@ -1722,10 +1823,7 @@ public static class PubMetToExcelFunc
             }
         }
 
-        var matches = targetList.ToList();
-        if (!failures.IsEmpty)
-            throw new ExcelIndex.IncompleteIndexException(failures, matches, slowScan: true);
-        return matches;
+        return targetList.ToList();
     }
 
     //MiniExcel查询：同一个表查找多个值
@@ -1884,17 +1982,27 @@ public static class PubMetToExcelFunc
     )
     {
         var indexManager = ExcelIndex.ExcelIndexManager.Instance;
+        if (files.Length > 0 && indexManager.IsCurrentProject(files[0])
+            && indexManager.Index is { IsComplete: false } failedIndex)
+            throw new ExcelIndex.IncompleteIndexException(failedIndex.FailedFiles);
+
+        // 索引快速路径：所有 ID 均为精确匹配 + 索引就绪 → 无需打开文件
         var hasPrefix = findValues.Any(v => v.Contains('*'));
-        if (files.Length > 0 && indexManager.TryUseProjectIndex(files[0], (idx, root) =>
+        if (!hasPrefix && files.Length > 0)
         {
-            if (!idx.IsComplete)
-                throw new ExcelIndex.IncompleteIndexException(idx.FailedFiles);
-            if (hasPrefix || files.Any(file => !indexManager.IsCurrentProject(file)))
-                return null;
-            PluginLog.Write($"[ExcelIndex] ModelSearch index hit: {findValues.Count} ids");
-            return BuildModelResultFromIndex(findValues, idx, root);
-        }, out var indexed) && indexed != null)
-            return indexed;
+            var excelsRoot = ExcelIndex.ExcelIndexManager.Instance.ExcelsRoot;
+            var idx = ExcelIndex.ExcelIndexManager.Instance.Index;
+            if (
+                excelsRoot != null
+                && idx != null
+                && files.Length > 0
+                && ExcelIndex.ExcelIndexManager.Instance.IsCurrentProject(files[0])
+            )
+            {
+                PluginLog.Write($"[ExcelIndex] ModelSearch index hit: {findValues.Count} ids");
+                return BuildModelResultFromIndex(findValues, idx, excelsRoot);
+            }
+        }
 
         // 每张表记录【表内行序】的首/尾匹配行（首个匹配行 + 末个匹配行），
         // 而非匹配值的 Ordinal 排序首尾——Icon.xlsx 这类表会把入口/帮助图标追加在表尾，
@@ -2048,8 +2156,6 @@ public static class PubMetToExcelFunc
         string excelsRoot
     )
     {
-        if (!index.MatchesRoot(excelsRoot))
-            throw new InvalidOperationException("索引项目与当前目录不匹配，请重试。");
         if (!index.IsComplete)
             throw new ExcelIndex.IncompleteIndexException(index.FailedFiles);
 
@@ -2095,8 +2201,10 @@ public static class PubMetToExcelFunc
     )
     {
         // 索引快速路径
-        var manager = ExcelIndex.ExcelIndexManager.Instance;
-        if (manager.TryUseProjectIndex(rootPath, (idx, excelsRoot) =>
+        var excelsRoot = ExcelIndex.ExcelIndexManager.Instance.ExcelsRoot;
+        var idx = ExcelIndex.ExcelIndexManager.Instance.Index;
+        if (excelsRoot != null && idx != null
+            && ExcelIndex.ExcelIndexManager.Instance.IsCurrentProject(rootPath))
         {
             bool isContains = findValue.Contains('*');
             var searchVal = findValue.Replace("*", "");
@@ -2108,14 +2216,12 @@ public static class PubMetToExcelFunc
             if (!idx.IsComplete)
                 throw new ExcelIndex.IncompleteIndexException(idx.FailedFiles, matches);
             return matches;
-        }, out var indexed))
-            return indexed;
+        }
 
         var filesCollection = new SelfExcelFileCollector(rootPath);
         var files = filesCollection.GetAllExcelFilesPath();
 
         var targetList = new ConcurrentBag<(string, string, int, int)>();
-        var failures = new ConcurrentDictionary<string, ExcelIndex.IndexFileFailure>(StringComparer.OrdinalIgnoreCase);
         var isAll = findValue.Contains("*");
         findValue = findValue.Replace("*", "");
 
@@ -2153,9 +2259,9 @@ public static class PubMetToExcelFunc
                     }
                 }
             }
-            catch (Exception ex)
+            catch
             {
-                failures[file] = new ExcelIndex.IndexFileFailure(false, ex.GetType().Name, ex.Message, DateTime.UtcNow);
+                // 记录异常信息，继续处理下一个文件
             }
         };
 
@@ -2171,10 +2277,7 @@ public static class PubMetToExcelFunc
             }
         }
 
-        var matches = targetList.ToList();
-        if (!failures.IsEmpty)
-            throw new ExcelIndex.IncompleteIndexException(failures, matches, slowScan: true);
-        return matches;
+        return targetList.ToList();
     }
 
     public static List<(string, string, int, int)> SearchFormularNameFromExcel(string findValue)

@@ -16,8 +16,6 @@ namespace NumDesTools.UI
 
         private readonly TextMarkerService _textMarkerService;
         private readonly string _originalText;
-        private bool _boundariesChanged;
-        private bool _resetting;
 
         public List<string> UpdatedTexts { get; private set; }
 
@@ -30,42 +28,11 @@ namespace NumDesTools.UI
             TextEditor.WordWrap = true;
             _originalText = string.Join("\n", initialTexts);
             TextEditor.Text = _originalText;
-            TextEditor.Document.Changing += Document_Changing;
 
             _textMarkerService = new TextMarkerService(TextEditor.TextArea.TextView);
             TextEditor.TextArea.TextView.BackgroundRenderers.Add(_textMarkerService);
             TextEditor.TextArea.TextView.LineTransformers.Add(_textMarkerService);
             TextEditor.TextArea.SelectionChanged += TextArea_SelectionChanged;
-        }
-
-        private void Document_Changing(object? sender, DocumentChangeEventArgs e)
-        {
-            var stack = TextEditor.Document.UndoStack;
-            if (_resetting || !stack.AcceptChanges ||
-                (e.RemovedText.Text.IndexOfAny(new[] { (char)13, (char)10 }) < 0 &&
-                 e.InsertedText.Text.IndexOfAny(new[] { (char)13, (char)10 }) < 0))
-                return;
-
-            // Changing runs inside AvalonEdit's document update undo group, before
-            // its document operation is pushed. Playback restores the exact
-            // previous safety state, not a guess from text or line positions.
-            stack.PushOptional(new BoundaryUndoOperation(this, _boundariesChanged));
-            _boundariesChanged = true;
-        }
-
-        private sealed class BoundaryUndoOperation : IUndoableOperation
-        {
-            private readonly SuperFindAndReplaceWindow _window;
-            private readonly bool _before;
-
-            public BoundaryUndoOperation(SuperFindAndReplaceWindow window, bool before)
-            {
-                _window = window;
-                _before = before;
-            }
-
-            public void Undo() => _window._boundariesChanged = _before;
-            public void Redo() => _window._boundariesChanged = true;
         }
 
         private void TextArea_SelectionChanged(object sender, EventArgs e)
@@ -126,48 +93,19 @@ namespace NumDesTools.UI
                     return;
             }
 
-            if (selectedText.IndexOfAny(new[] { '\r', '\n' }) >= 0 ||
-                replaceText.IndexOfAny(new[] { '\r', '\n' }) >= 0)
-            {
-                MatchCountTextBlock.Text = "不能跨单元格替换或增删换行。";
-                return;
-            }
-            // Apply matches separately, from right to left, so the existing newline
-            // objects are never removed and each match remains inside one cell.
-            var text = TextEditor.Text;
-            var offsets = new List<int>();
-            for (var next = 0; next <= text.Length - selectedText.Length;)
-            {
-                var match = text.IndexOf(selectedText, next, StringComparison.Ordinal);
-                if (match < 0) break;
-                offsets.Add(match);
-                next = match + selectedText.Length;
-            }
-            for (var i = offsets.Count - 1; i >= 0; i--)
-                TextEditor.Document.Replace(offsets[i], selectedText.Length, replaceText);
+            TextEditor.Text = TextEditor.Text.Replace(selectedText, replaceText);
             _textMarkerService.RemoveAll(_ => true);
             UpdateMatchCount(0);
         }
 
         private void Reset_Click(object sender, RoutedEventArgs e)
         {
-            _resetting = true;
-            try
-            {
-                TextEditor.Text = _originalText;
-                _boundariesChanged = false;
-            }
-            finally { _resetting = false; }
+            TextEditor.Text = _originalText;
             UpdateMatchCount(0);
         }
 
         private void Confirm_Click(object sender, RoutedEventArgs e)
         {
-            if (_boundariesChanged)
-            {
-                MatchCountTextBlock.Text = "单元格边界被修改，请撤销相关修改或重置后重试；禁止增删换行。";
-                return;
-            }
             UpdatedTexts = new List<string>(TextEditor.Text.Split('\n'));
             DialogResult = true;
             Close();

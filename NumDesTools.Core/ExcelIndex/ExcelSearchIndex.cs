@@ -23,8 +23,7 @@ public sealed record IndexFileFailure(
 /// <summary>搜索索引：cell值 → 命中列表，含字符串池和文件MD5快照</summary>
 public class ExcelSearchIndex
 {
-    // Older caches cannot reconstruct empty/filtered sheets or workbook sheet order.
-    private const int CurrentFormatVersion = 3;
+    private const int CurrentFormatVersion = 2;
 
     public ExcelSearchIndex()
         : this(CurrentFormatVersion) { }
@@ -282,9 +281,7 @@ public class ExcelSearchIndex
     /// <summary>
     /// 先写临时文件再替换正式文件，防止写入中断导致 JSON 损坏。
     /// </summary>
-    public void SaveToDisk(string jsonPath) => SaveToDisk(jsonPath, null);
-
-    internal bool SaveToDisk(string jsonPath, Func<string, string, bool>? publish)
+    public void SaveToDisk(string jsonPath)
     {
         var ok = TryAtomicWriteWithRetry(
             jsonPath,
@@ -301,15 +298,13 @@ public class ExcelSearchIndex
                 JsonSerializer.Serialize(gz, this, _opts);
                 gz.Flush();
                 fs.Flush();
-            },
-            publish
+            }
         );
         if (!ok)
             PluginLog.Write($"[ExcelIndex] SaveToDisk write failed after retries");
-        return ok;
     }
 
-    private static bool TryAtomicWriteWithRetry(string jsonPath, Action<string> writeAction, Func<string, string, bool>? publish)
+    private static bool TryAtomicWriteWithRetry(string jsonPath, Action<string> writeAction)
     {
         const int maxRetries = 3;
         const int retryDelayMs = 200;
@@ -322,16 +317,7 @@ public class ExcelSearchIndex
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(jsonPath)!);
                 writeAction(tmpPath);
-                if (publish != null)
-                {
-                    if (!publish(tmpPath, jsonPath))
-                    {
-                        File.Delete(tmpPath);
-                        return true; // Retired publication is not an IO failure.
-                    }
-                }
-                else
-                    File.Move(tmpPath, jsonPath, overwrite: true);
+                File.Move(tmpPath, jsonPath, overwrite: true);
                 return true;
             }
             catch (IOException) when (attempt < maxRetries)
@@ -380,11 +366,6 @@ public class ExcelSearchIndex
             idx.RebuildLookups();
             return idx;
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            PluginLog.Write($"[ExcelIndex] LoadFromDisk access failure: {ex.GetType().Name}: {ex.Message}");
-            throw;
-        }
         catch (Exception ex)
         {
             PluginLog.Write($"[ExcelIndex] LoadFromDisk failed: {ex.GetType().Name}: {ex.Message}");
@@ -398,41 +379,21 @@ public class ExcelSearchIndex
         }
     }
 
-    /// <summary>Compare full project roots, independent of Windows casing and trailing separators.</summary>
-    internal bool MatchesRoot(string root)
-    {
-        if (string.IsNullOrWhiteSpace(ExcelsRoot) || string.IsNullOrWhiteSpace(root)
-            || !Path.IsPathFullyQualified(ExcelsRoot))
-            return false;
-        try
-        {
-            return string.Equals(
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(ExcelsRoot)),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)),
-                StringComparison.OrdinalIgnoreCase
-            );
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>根据 Excels 根目录路径生成 JSON 文件名（可读且唯一）</summary>
     public static string GetIndexPath(string excelsRoot)
     {
-        // Hash the entire canonical path rather than only its final directory names.
-        // Pre-hash cache files are deliberately not auto-loaded: rebuild them from
-        // the requested project instead of trusting a potentially collided cache.
-        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(excelsRoot))
-            .ToUpperInvariant();
-        var hash = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalized))
-        );
+        // 取 Excels 父路径各段拼成文件名，如 C:\M1Work\public\Excels → M1Work_public
+        var parent = Path.GetDirectoryName(excelsRoot.TrimEnd(Path.DirectorySeparatorChar));
+        var segments = new List<string>();
+        var dir = new DirectoryInfo(parent ?? excelsRoot);
+        // 取最多2级父目录名，避免文件名过长
+        for (int i = 0; i < 2 && dir != null && dir.Parent != null; i++, dir = dir.Parent)
+            segments.Insert(0, dir.Name);
+        var name = string.Join("_", segments).Replace(' ', '_');
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "NumDesTools",
-            $"excel_index_{hash}.json"
+            $"excel_index_{name}.json"
         );
     }
 }

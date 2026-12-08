@@ -62,7 +62,7 @@ public sealed class IndexSnapshotReuseTests : IDisposable
             var oracle = new ExcelIndexBuilder(_root) { FileListOverride = () => files }.Build();
             AddEmptySheetMetadata(oracle, anchor, "c_empty");
             Assert.True(current.IsComplete);
-            Assert.Equal(3, current.FormatVersion);
+            Assert.Equal(2, current.FormatVersion);
             Assert.Equal(Resolve(oracle), Resolve(current));
             Assert.Equal(SheetPairs(oracle), SheetPairs(current));
             Assert.Equal(before, JsonSerializer.Serialize(previous));
@@ -90,7 +90,7 @@ public sealed class IndexSnapshotReuseTests : IDisposable
         var cache = Path.Combine(_root, "format-2.json.gz");
         current.SaveToDisk(cache);
         var loaded = Assert.IsType<ExcelSearchIndex>(ExcelSearchIndex.LoadFromDisk(cache));
-        Assert.Equal(3, loaded.FormatVersion);
+        Assert.Equal(2, loaded.FormatVersion);
         Assert.Equal(Resolve(current), Resolve(loaded));
         Assert.Equal(current.Sheets, loaded.Sheets);
         Assert.Equal(current.AllSheets, loaded.AllSheets);
@@ -200,8 +200,7 @@ public sealed class IndexSnapshotReuseTests : IDisposable
             index.Sheets.Add(sheetName);
             index.SheetIds[sheetName] = sheetId;
         }
-        if (!index.AllSheets.Contains((fileId, sheetId)))
-            index.AllSheets.Add((fileId, sheetId));
+        index.AllSheets.Add((fileId, sheetId));
     }
 
     private string Workbook(string name, params (string Sheet, string? Value)[] sheets)

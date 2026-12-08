@@ -83,16 +83,9 @@ internal sealed partial class ExcelIndexManager
 
     private void RetryFailedFiles(CancellationToken ct, int generation, string root, long ticket)
     {
-        SemaphoreSlim gate;
-        lock (_stateLock)
-        {
-            if (!IsCurrentBuild(ct, generation, root)) return;
-            gate = _buildGate;
-        }
-        CacheBuildLease? workerLease = null;
         try
         {
-            gate.Wait(ct);
+            _buildGate.Wait(ct);
         }
         catch (OperationCanceledException)
         {
@@ -112,17 +105,6 @@ internal sealed partial class ExcelIndexManager
             }
             if (existing == null || existing.IsComplete)
                 return;
-            var cachePath = _indexPath(root);
-            lock (_stateLock)
-            {
-                if (!IsCurrentBuild(ct, generation, root))
-                    return;
-                _knownCachePath = cachePath;
-                _cacheBuildLock ??= new CacheBuildLease(IndexCachePending.AcquireBuildLock(cachePath));
-                workerLease = _cacheBuildLock;
-                workerLease.AddWorker();
-                _ownedPendingMarkers.Add(IndexCachePending.Begin(cachePath, root));
-            }
             ExcelSearchIndex built;
             using (var buildCt = WaitForRoom(ct))
             {
@@ -135,13 +117,12 @@ internal sealed partial class ExcelIndexManager
             lock (_stateLock)
                 if (!IsCurrentBuild(ct, generation, root))
                     return;
-            SaveForCurrentBuild(built, cachePath, ct, generation, root);
+            built.SaveToDisk(_indexPath(root));
             lock (_stateLock)
             {
                 if (!IsCurrentBuild(ct, generation, root))
                     return;
                 _index = built;
-                ClearOwnedMarkersIfCurrent(built, ct, generation, root);
             }
             OnIndexPublished(built, ct, generation, root);
         }
@@ -162,8 +143,7 @@ internal sealed partial class ExcelIndexManager
         }
         finally
         {
-            lock (_stateLock) ReleaseWorkerLeaseUnderLock(workerLease);
-            gate.Release();
+            _buildGate.Release();
         }
     }
 }

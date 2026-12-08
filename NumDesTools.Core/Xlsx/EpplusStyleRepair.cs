@@ -20,19 +20,6 @@ public static class EpplusStyleRepair
     public static int FixDanglingNamedStyles(string xlsxPath)
     {
         using var zip = ZipFile.Open(xlsxPath, ZipArchiveMode.Update);
-        return FixDanglingNamedStyles(zip);
-    }
-
-    /// <summary>Repair an owned seekable ZIP stream without reopening its pathname.</summary>
-    public static int FixDanglingNamedStyles(Stream stream)
-    {
-        stream.Position = 0;
-        using var zip = new ZipArchive(stream, ZipArchiveMode.Update, leaveOpen: true);
-        return FixDanglingNamedStyles(zip);
-    }
-
-    private static int FixDanglingNamedStyles(ZipArchive zip)
-    {
         var entry = zip.GetEntry("xl/styles.xml");
         if (entry is null)
             return 0;

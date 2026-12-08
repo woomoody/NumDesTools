@@ -22,7 +22,6 @@ public sealed class ColumnStore
     // 字典只在编辑时增长，不为全表预分配；ClearDirty 时清空。
     private readonly Dictionary<(int Row, int Col), string?> _originalValues = [];
     private bool _structureChanged;
-    internal long StructureRevision { get; private set; }
 
     private ColumnStore(IReadOnlyList<string> columnNames, int initialRowCapacity)
     {
@@ -78,7 +77,6 @@ public sealed class ColumnStore
     public int AppendRow()
     {
         EnsureRowCapacity(_rowCount + 1);
-        StructureRevision++;
         return _rowCount++;
     }
 
@@ -161,7 +159,6 @@ public sealed class ColumnStore
         }
 
         _rowCount++;
-        StructureRevision++;
         RemapDirtyForInsert(at);
         _structureChanged = true;
     }
@@ -190,7 +187,6 @@ public sealed class ColumnStore
         }
 
         _rowCount--;
-        StructureRevision++;
         RemapDirtyForDelete(at);
         _structureChanged = true;
     }
@@ -202,49 +198,6 @@ public sealed class ColumnStore
         _dirty.Clear();
         _originalValues.Clear();
         _structureChanged = false;
-    }
-
-    // Rebase only the cells actually published. A later revert to the old loaded value
-    // may already have removed its old dirty marker, so inspect every saved plan cell.
-    internal void AcceptSavedPlan(SheetWritePlan plan, long structureRevision)
-    {
-        if (StructureRevision != structureRevision)
-        {
-            // Row/column coordinates may have shifted while writing; an incremental
-            // reconciliation cannot identify the new baseline safely.
-            _structureChanged = true;
-            _originalValues.Clear();
-            return;
-        }
-
-        _structureChanged = false;
-        void Rebase(int row, int col, string? saved)
-        {
-            var cell = (row, col);
-            var current = plan.Full ? _columns[col][row] ?? string.Empty : _columns[col][row];
-            if (string.Equals(current, saved, StringComparison.Ordinal))
-            {
-                _dirty.Remove(cell);
-                _originalValues.Remove(cell);
-            }
-            else
-            {
-                _dirty.Add(cell);
-                _originalValues[cell] = saved;
-            }
-        }
-
-        if (plan.Full)
-        {
-            for (var row = 0; row < plan.RowCount; row++)
-            for (var col = 0; col < plan.ColCount; col++)
-                Rebase(row, col, plan.FullData![row, col]);
-        }
-        else
-        {
-            foreach (var (row, col, value) in plan.DirtyCells)
-                Rebase(row, col, value);
-        }
     }
 
     /// <summary>
@@ -270,7 +223,6 @@ public sealed class ColumnStore
         }
 
         _columns = expanded;
-        StructureRevision++;
         _structureChanged = true;
     }
 
@@ -292,7 +244,6 @@ public sealed class ColumnStore
         var lastName = _columnNames[lastCol];
         _columnNames.RemoveAt(lastCol);
         _columnNameIndex.Remove(lastName);
-        StructureRevision++;
 
         var affected = _dirty.Where(cell => cell.Col == lastCol).ToList();
         foreach (var cell in affected)

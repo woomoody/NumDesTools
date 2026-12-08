@@ -137,18 +137,8 @@ public static class ExcelConflictEntry
             {
                 // allHashFiles（# 文件 + .xll）全部以对方版本为准，不进 picker
                 using var repo = new Repository(gitRoot);
-                var autoErrors = new List<string>();
                 foreach (var p in allHashFiles)
-                {
-                    var error = AutoAcceptTheirs(repo, gitRoot, p);
-                    if (error != null) autoErrors.Add($"{p}: {error}");
-                }
-                if (autoErrors.Count > 0)
-                {
-                    System.Windows.MessageBox.Show(
-                        "自动接受失败，冲突仍需处理：\n" + string.Join("\n", autoErrors), "错误");
-                    break;
-                }
+                    AutoAcceptTheirs(repo, gitRoot, p);
 
                 conflictedFiles = skipHash
                     ? allXlsx.Where(p => !Path.GetFileName(p).Contains('#')).ToList()
@@ -626,20 +616,6 @@ public static class ExcelConflictEntry
         IProgress<(int done, int total, string file)>? progress = null
     )
     {
-        var result = BatchAutoResolveDetailed(gitRoot, conflictFiles, progress);
-        return (result.Manual, result.Errors);
-    }
-
-    public sealed record BatchAutoResolveResult(
-        List<string> Resolved, List<string> Manual, List<string> Errors, List<string> Skipped
-    );
-
-    public static BatchAutoResolveResult BatchAutoResolveDetailed(
-        string gitRoot,
-        IReadOnlyList<string> conflictFiles,
-        IProgress<(int done, int total, string file)>? progress = null
-    )
-    {
         var tmpDir = Path.Combine(Path.GetTempPath(), "NumDesExcelDiff");
         Directory.CreateDirectory(tmpDir);
 
@@ -743,8 +719,6 @@ public static class ExcelConflictEntry
 
         // ── 阶段二：串行 Apply + git-add（Index.Write 文件级互斥，必须串行）──────
         var manual = new List<string>();
-        var resolved = new List<string>();
-        var skipped = new List<string>();
         var errors = diffErrors.Select(e => $"{Path.GetFileName(e.relPath)}: {e.msg}").ToList();
         int done = 0;
 
@@ -761,7 +735,6 @@ public static class ExcelConflictEntry
             if (!diffResults.TryGetValue(relPath, out var diff))
             {
                 // 未在 diffResults 中 = 冲突已解决或无需处理，跳过
-                skipped.Add(relPath);
                 done++;
                 continue;
             }
@@ -781,7 +754,6 @@ public static class ExcelConflictEntry
                     relPath.Replace('/', Path.DirectorySeparatorChar)
                 );
                 ConflictApplier.Apply(diff, workingPath, gitAdd: true);
-                resolved.Add(relPath);
             }
             catch (Exception ex)
             {
@@ -804,14 +776,13 @@ public static class ExcelConflictEntry
                 $"[BatchAutoResolve] {errors.Count} 个文件处理报错:\n" + string.Join("\n", errors)
             );
 
-        return new BatchAutoResolveResult(resolved, manual, errors, skipped);
+        return (manual, errors);
     }
 
     // ── 内部 ─────────────────────────────────────────────────────────────────
 
-    // 文件名含 # 或扩展名为 .xll：直接用对方版本覆盖工作区并 git add。
-    // 非正式 # sheet 的忽略规则属于 Differ，不是这个整文件规则。
-    internal static string? AutoAcceptTheirs(Repository repo, string gitRoot, string relativePath)
+    // 文件名含 # 或全部 sheet 含 #：直接用对方版本覆盖工作区并 git add
+    internal static void AutoAcceptTheirs(Repository repo, string gitRoot, string relativePath)
     {
         try
         {
@@ -825,97 +796,44 @@ public static class ExcelConflictEntry
                 ReadGitHeadFile(gitDir, "CHERRY_PICK_HEAD")
                 ?? ReadGitHeadFile(gitDir, "MERGE_HEAD");
             if (theirsSha == null)
-                return "无法确定对方提交（没有 MERGE_HEAD 或 CHERRY_PICK_HEAD）。";
+                return;
             var commit = repo.Lookup<Commit>(theirsSha);
             if (commit == null)
-                return "无法读取对方提交。";
+                return;
             var entry = commit[relativePath.Replace('\\', '/')];
             if (entry == null)
-                return "对方提交中不存在此文件，未自动接受。";
+                return;
 
             var blob = (Blob)entry.Target;
             Directory.CreateDirectory(Path.GetDirectoryName(workingPath)!);
-            // Keep an owned copy until staging finishes. A failed index write must not
-            // silently leave the newly accepted file presented as the old conflict.
-            string? backup = null;
-            var retainBackup = false;
-            try
+            var write = XlsxEditor.AtomicFileWriter.Write(workingPath, temp =>
             {
-                if (targetVersion.Exists)
+                using (var src = blob.GetContentStream())
+                using (var dst = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                    src.CopyTo(dst);
+                if (!ConflictFileTypes.IsDiffableTable(relativePath)) return;
+                if (ExcelConflictDiffer.GetStructuralConflicts(temp).Count > 0)
+                    throw new InvalidOperationException("对方文件存在重复主键，禁止自动接受。");
+                var conflict = repo.Index.Conflicts[relativePath.Replace('\\', '/')];
+                foreach (var stage in new[] { conflict?.Ancestor, conflict?.Ours, conflict?.Theirs })
                 {
-                    backup = workingPath + "." + Guid.NewGuid().ToString("N") + ".autoaccept-backup";
-                    File.Copy(workingPath, backup, overwrite: false);
-                    targetVersion.EnsureUnchanged("目标");
-                }
-                var write = XlsxEditor.AtomicFileWriter.Write(workingPath, temp =>
-                {
-                    using (var src = blob.GetContentStream())
-                    using (var dst = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
-                        src.CopyTo(dst);
-                    if (!ConflictFileTypes.IsDiffableTable(relativePath)) return;
-                    if (ExcelConflictDiffer.GetStructuralConflicts(temp).Count > 0)
-                        throw new InvalidOperationException("对方文件存在重复主键，禁止自动接受。");
-                    var conflict = repo.Index.Conflicts[relativePath.Replace('\\', '/')];
-                    foreach (var stage in new[] { conflict?.Ancestor, conflict?.Ours, conflict?.Theirs })
-                    {
-                        if (stage == null) continue;
-                        var stagePath = temp + ".stage";
-                        try
-                        {
-                            using (var src = repo.Lookup<Blob>(stage.Id).GetContentStream())
-                            using (var dst = File.Create(stagePath)) src.CopyTo(dst);
-                            if (ExcelConflictDiffer.GetStructuralConflicts(stagePath).Count > 0)
-                                throw new InvalidOperationException("冲突来源存在重复主键，禁止自动接受。");
-                        }
-                        finally { File.Delete(stagePath); }
-                    }
-                }, targetVersion);
-                if (!write.Succeeded)
-                    throw new InvalidOperationException("自动接受失败；目标未替换，未执行 git add。", write.Error);
-
-                try
-                {
-                    repo.Index.Add(relativePath.Replace('\\', '/'));
-                    repo.Index.Write();
-                }
-                catch (Exception stageError)
-                {
+                    if (stage == null) continue;
+                    var stagePath = temp + ".stage";
                     try
                     {
-                        var published = FileVersionSnapshot.Capture(workingPath);
-                        using var expected = blob.GetContentStream();
-                        using var current = new FileStream(workingPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        if (!System.Security.Cryptography.SHA256.HashData(expected).SequenceEqual(
-                                System.Security.Cryptography.SHA256.HashData(current)))
-                            throw new InvalidOperationException("文件在暂存失败后被外部修改，拒绝覆盖。");
-                        current.Dispose();
-                        published.EnsureUnchanged("自动接受结果");
-                        if (backup != null)
-                        {
-                            var restored = XlsxEditor.AtomicFileWriter.Write(workingPath,
-                                temp => File.Copy(backup, temp), published);
-                            if (!restored.Succeeded)
-                                throw new IOException("恢复原文件失败。", restored.Error);
-                        }
-                        else
-                        {
-                            published.EnsureUnchanged("自动接受结果");
-                            File.Delete(workingPath);
-                        }
+                        using (var src = repo.Lookup<Blob>(stage.Id).GetContentStream())
+                        using (var dst = File.Create(stagePath)) src.CopyTo(dst);
+                        if (ExcelConflictDiffer.GetStructuralConflicts(stagePath).Count > 0)
+                            throw new InvalidOperationException("冲突来源存在重复主键，禁止自动接受。");
                     }
-                    catch (Exception restoreError)
-                    {
-                        retainBackup = backup != null;
-                        throw new InvalidOperationException(
-                            $"git 暂存失败：{stageError.Message}；恢复失败：{restoreError.Message}。原文件备份：{backup ?? "无"}", stageError);
-                    }
-                    throw new InvalidOperationException($"git 暂存失败，已恢复原文件：{stageError.Message}", stageError);
+                    finally { File.Delete(stagePath); }
                 }
-            }
-            finally
-            {
-                if (backup != null && !retainBackup) TryDelete(backup);
-            }
+            }, targetVersion);
+            if (!write.Succeeded)
+                throw new InvalidOperationException("自动接受失败；目标未替换，未执行 git add。", write.Error);
+
+            repo.Index.Add(relativePath.Replace('\\', '/'));
+            repo.Index.Write();
 
             var sha8 = theirsSha.Length >= 8 ? theirsSha[..8] : theirsSha;
             PluginLog.Verbose(
@@ -927,14 +845,12 @@ public static class ExcelConflictEntry
                 ConflictApplier.AppendMergeMsgPublic(gitRoot, Path.GetFileName(relativePath));
             }
             catch { }
-            return null;
         }
         catch (Exception ex)
         {
             PluginLog.Write(
                 $"[SkipHash] {Path.GetFileName(relativePath)} 自动接受对方版本失败: {ex.Message}"
             );
-            return ex.Message;
         }
     }
 

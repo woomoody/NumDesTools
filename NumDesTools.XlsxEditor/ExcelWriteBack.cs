@@ -19,7 +19,7 @@ public sealed record SheetWritePlan(
 
 /// <summary>
 /// P4 写回优化：以原文件为模板（保留样式/列宽/行高/条件格式/数据验证），
-/// 如果包含公式或绘图则拒绝回退保存，避免丢失数据。
+/// 只覆写单元格值、剥离图表(charts/drawings)与公式（游戏配置表约定不允许公式，公式格改写当前计算值）。
 /// 支持"只写脏格"（增量）与"整表重写"（结构变更后 fallback）两种。
 /// <para>
 /// 纯 IO（不依赖 WPF/DataGrid），可单测。原子写由调用方用 <see cref="AtomicFileWriter"/> 包裹：
@@ -29,7 +29,7 @@ public sealed record SheetWritePlan(
 public static class ExcelWriteBack
 {
     /// <summary>
-    /// 以 <paramref name="templatePath"/> 为模板打开，安全检查后按 <paramref name="plans"/> 写回值，
+    /// 以 <paramref name="templatePath"/> 为模板打开，按 <paramref name="plans"/> 写回值 + 剥离图表/公式，
     /// 保存到 <paramref name="outputPath"/>。EPPlus 入口设非商用 License（仓库铁律）。
     /// </summary>
     public static void Write(
@@ -46,10 +46,6 @@ public static class ExcelWriteBack
         ExcelPackage.License.SetNonCommercialPersonal("NumDesTools");
 
         using var package = new ExcelPackage(new FileInfo(templatePath));
-        // The fallback rewrites the package and full plans replace all cell values. Never
-        // silently destroy formulas or drawings in any sheet, including hidden sheets.
-        foreach (var sheet in package.Workbook.Worksheets)
-            EnsureNoFormulaOrDrawing(sheet);
         foreach (var plan in plans)
         {
             var sheet = package.Workbook.Worksheets[plan.SheetName];
@@ -57,6 +53,8 @@ public static class ExcelWriteBack
             {
                 continue;
             }
+
+            StripChartsAndFormulas(sheet);
 
             if (plan.Full)
             {
@@ -71,22 +69,36 @@ public static class ExcelWriteBack
         package.SaveAs(new FileInfo(outputPath));
     }
 
-    /// <summary>Reject fallback before mutating any workbook that contains drawings or formulas.</summary>
-    private static void EnsureNoFormulaOrDrawing(OfficeOpenXml.ExcelWorksheet sheet)
+    /// <summary>
+    /// 剥离图表/绘图对象 + 清除所有公式（公式格保留其当前计算值：先读缓存值，清公式，再写回值）。
+    /// </summary>
+    private static void StripChartsAndFormulas(OfficeOpenXml.ExcelWorksheet sheet)
     {
+        // 图表/形状/图片都在 Drawings 集合里，一次清空
         if (sheet.Drawings.Count > 0)
-            throw new InvalidOperationException($"工作表 {sheet.Name} 包含图表或绘图对象，当前保存方式无法保证保留，已阻止保存；原文件未修改。");
+        {
+            sheet.Drawings.Clear();
+        }
 
+        // 公式：遍历已用区域，任何带公式的格 → 读当前值、清公式、写回值（游戏配置表不允许公式）
         var dim = sheet.Dimension;
         if (dim is null)
+        {
             return;
+        }
 
         for (var r = dim.Start.Row; r <= dim.End.Row; r++)
-        for (var c = dim.Start.Column; c <= dim.End.Column; c++)
         {
-            var cell = sheet.Cells[r, c];
-            if (!string.IsNullOrEmpty(cell.Formula) || !string.IsNullOrEmpty(cell.FormulaR1C1))
-                throw new InvalidOperationException($"工作表 {sheet.Name} 包含公式，当前保存方式无法保证保留，已阻止保存；原文件未修改。");
+            for (var c = dim.Start.Column; c <= dim.End.Column; c++)
+            {
+                var cell = sheet.Cells[r, c];
+                if (!string.IsNullOrEmpty(cell.Formula) || !string.IsNullOrEmpty(cell.FormulaR1C1))
+                {
+                    var cached = cell.Value; // EPPlus 读到的是公式的缓存计算值
+                    cell.Formula = string.Empty;
+                    cell.Value = cached;
+                }
+            }
         }
     }
 

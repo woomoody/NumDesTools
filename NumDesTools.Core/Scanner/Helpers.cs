@@ -1,5 +1,4 @@
 using Newtonsoft.Json;
-using System.Text;
 
 namespace NumDesTools.Scanner;
 
@@ -30,24 +29,38 @@ internal static class Helpers
 
     internal static HashSet<string> LoadSet(string path)
     {
-        var state = SetState(path);
-        var dict = ScannerStateTransaction.Decode(state.Read()[0], static () => new Dictionary<string, string>(), path);
-        return dict.Keys.ToHashSet();
+        if (!File.Exists(path))
+            return [];
+        try
+        {
+            var dict =
+                JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(path))
+                ?? [];
+            return dict.Keys.ToHashSet();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     internal static void SaveSet(string path, string itemId, bool overwriteExisting = true)
     {
-        var state = SetState(path);
-        var before = state.Read();
-        var dict = ScannerStateTransaction.Decode(before[0], static () => new Dictionary<string, string>(), path);
+        Dictionary<string, string> dict = [];
+        if (File.Exists(path))
+            try
+            {
+                dict =
+                    JsonConvert.DeserializeObject<Dictionary<string, string>>(
+                        File.ReadAllText(path)
+                    ) ?? [];
+            }
+            catch { }
         if (!overwriteExisting && dict.ContainsKey(itemId))
             return;
         dict[itemId] = DateTime.Today.ToString("yyyy-MM-dd");
-        state.Write(before, [Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(dict, Formatting.Indented))]);
+        File.WriteAllText(path, JsonConvert.SerializeObject(dict, Formatting.Indented));
     }
-
-    private static ScannerStateTransaction SetState(string path)
-        => new(path + ".scanner.lock", path + ".scanner.journal", path);
 
     internal static (string mcpToken, string projectKey) LoadFeishuConfig()
     {

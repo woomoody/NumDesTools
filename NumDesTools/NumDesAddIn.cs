@@ -59,38 +59,23 @@ namespace NumDesTools;
 [ComVisible(true)]
 public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 {
-    internal sealed class ExcelStateScope : IDisposable
+    private sealed class ExcelStateScope : IDisposable
     {
         private readonly Application _app;
         private readonly XlCalculation _calculation;
         private readonly bool _screenUpdating;
         private readonly bool _enableEvents;
-        private bool _calculationAttempted, _screenAttempted, _eventsAttempted;
         private bool _disposed;
 
         public ExcelStateScope(Application app)
         {
             _app = app;
-            // Capture all values before the first mutation; a failed getter must not
-            // cause a guessed value to be written back to the host.
             _calculation = app.Calculation;
             _screenUpdating = app.ScreenUpdating;
             _enableEvents = app.EnableEvents;
-            try
-            {
-                // A COM setter may change the host before throwing.
-                _calculationAttempted = true;
-                app.Calculation = XlCalculation.xlCalculationManual;
-                _screenAttempted = true;
-                app.ScreenUpdating = false;
-                _eventsAttempted = true;
-                app.EnableEvents = false;
-            }
-            catch
-            {
-                Dispose();
-                throw;
-            }
+            app.Calculation = XlCalculation.xlCalculationManual;
+            app.ScreenUpdating = false;
+            app.EnableEvents = false;
         }
 
         public void Dispose()
@@ -98,21 +83,29 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             if (_disposed)
                 return;
             _disposed = true;
-            if (_calculationAttempted)
-                Restore(() => _app.Calculation = _calculation, "Calculation");
-            if (_screenAttempted)
-                Restore(() => _app.ScreenUpdating = _screenUpdating, "ScreenUpdating");
-            if (_eventsAttempted)
-                Restore(() => _app.EnableEvents = _enableEvents, "EnableEvents");
-        }
-
-        private static void Restore(System.Action action, string property)
-        {
-            try { action(); }
+            try
+            {
+                _app.Calculation = _calculation;
+            }
             catch (Exception ex)
             {
-                try { PluginLog.Write($"[excel-state] restore {property} failed: {ex.Message}"); }
-                catch { /* Logging must never interrupt other restorations. */ }
+                PluginLog.Write($"[excel-state] restore Calculation failed: {ex.Message}");
+            }
+            try
+            {
+                _app.ScreenUpdating = _screenUpdating;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[excel-state] restore ScreenUpdating failed: {ex.Message}");
+            }
+            try
+            {
+                _app.EnableEvents = _enableEvents;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"[excel-state] restore EnableEvents failed: {ex.Message}");
             }
         }
     }
@@ -138,7 +131,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
     public static string CheckSheetValueText = Cfg("CheckSheetValueText");
     public static string ShowDnaLogText = Cfg("ShowDnaLogText");
     public static string ShowAiText = Cfg("ShowAIText");
-    public static string LiteLLMApiKey = Config.Llm.ApiKey;
+    public static string LiteLLMApiKey = Cfg("LiteLLMApiKey");
     public static string LiteLLMApiUrl = Cfg("LiteLLMApiUrl");
     public static string LiteLLMModel = Cfg("LiteLLMModel");
     public static List<string> LiteLLMModelList = Cfg("LiteLLMModelList")
@@ -488,14 +481,10 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
         _lastClickTimes[control.Id] = DateTime.Now;
 
         App.StatusBar = false;
-        // These operations manage their own complete host-state transaction.
-        var hiddenCellOperation = control.Id is "CheckHiddenCellVsto" or "CheckHiddenCellVstoAll";
-        var hiddenCellFailed = false;
         ExcelStateScope? excelState = null;
         try
         {
-            if (!hiddenCellOperation)
-                excelState = new ExcelStateScope(App);
+            excelState = new ExcelStateScope(App);
         }
         catch (System.Runtime.InteropServices.COMException ex)
             when (unchecked((uint)ex.HResult) == 0x800A03EC)
@@ -513,14 +502,13 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
 
         var sw = new Stopwatch();
         sw.Start();
-        var dispatchCompleted = false;
+
+        // Bug4：点击任意 Ribbon 按钮时先清除 Overlay（Ribbon 是 Excel 进程内子控件，PID 检测无效）
+        if (CrosslightController.IsActive)
+            CrosslightOverlay.Instance.ClearCross();
 
         try
         {
-            // The overlay can fail too; it must run inside the state transaction.
-            if (CrosslightController.IsActive)
-                CrosslightOverlay.Instance.ClearCross();
-
             //路由执行
             if (_handlers.TryGetValue(control.Id, out var handler))
             {
@@ -530,19 +518,13 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
                 }
                 catch (Exception ex)
                 {
-                    if (hiddenCellOperation || control.Id is "AutoInsertNumChanges" or "AutoInsertExcelDataModelCreat")
-                        hiddenCellFailed = true;
-                    if ((control.Id is "AutoInsertNumChanges" or "AutoInsertExcelDataModelCreat") && NumChangesErrorPresenter != null)
-                        NumChangesErrorPresenter(control.Id, ex, control);
-                    else
-                        HandleError(control.Id, ex, control);
+                    HandleError(control.Id, ex, control);
                 }
             }
             else
             {
                 PluginLog.Verbose($"未知按钮ID: {control.Id}");
             }
-            dispatchCompleted = true;
         }
         finally
         {
@@ -550,17 +532,11 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             var ts2 = sw.ElapsedMilliseconds;
             excelState?.Dispose();
             // 克隆活动自己管理 ScreenUpdating 和 StatusBar，外层不再覆盖
-            var completion = hiddenCellFailed || !dispatchCompleted ? "执行失败" : "执行完成";
-            try
+            if (control.Id != "ActivityClone")
             {
-                if (control.Id != "ActivityClone")
-                    App.StatusBar = $"[{completion}] {control.Tag} 耗时： {(double)ts2 / 1000}s";
+                App.StatusBar = $"[执行完成] {control.Tag} 耗时： {(double)ts2 / 1000}s";
             }
-            catch (Exception ex)
-            {
-                try { PluginLog.Write($"[ribbon] status update failed: {ex.Message}"); } catch { }
-            }
-            try { PluginLog.Write($"[{completion}] {control.Tag} 耗时： {ts2}ms"); } catch { }
+            PluginLog.Write($"[执行完成] {control.Tag} 耗时： {ts2}ms");
         }
     }
 

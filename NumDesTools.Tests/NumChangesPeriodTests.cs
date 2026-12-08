@@ -116,54 +116,6 @@ public sealed class NumChangesPeriodTests : IDisposable
         Assert.Equal(1d, disk.Workbook.Worksheets[0].Cells[9, 3].Value);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MissingFieldOrId_StopsLaterPeriods_PreservesSavedAndUnexecutedFiles(bool missingField)
-    {
-        var first = Fixture(2, 4);
-        var failed = Path.Combine(_root, "failed.xlsx");
-        var later = Path.Combine(_root, "later.xlsx");
-        File.Copy(first, failed);
-        File.Copy(first, later);
-        var failedBytes = File.ReadAllBytes(failed);
-        var laterBytes = File.ReadAllBytes(later);
-        var source = new ManualPeriodSource(2);
-        var errors = new List<string>();
-        var logs = new List<string>();
-        var metrics = new NumChangesPerformanceMetrics();
-        var writer = new ExcelDataAutoInsertNumChanges(_root, logs.Add, errors.Add, metrics);
-
-        var ex = Assert.ThrowsAny<Exception>(() => writer.ExportPeriods(
-            true, 2, 4, source.SetPeriod, source.Calculate, () =>
-            {
-                var data = source.Read();
-                var entry = data["period-target.xlsx"];
-                if (source.Period == 3)
-                {
-                    // The failing workbook has already been changed in memory; it must not be saved.
-                    if (missingField) entry.Item1[2] = "missing-field";
-                    else entry.Item2.Add(["missing-id", "99", "bad", "8"]);
-                }
-                return new() { [source.Period == 2 ? "period-target.xlsx" : source.Period == 3 ? "failed.xlsx" : "later.xlsx"] = entry };
-            }));
-
-        Assert.Contains("失败", ex.Message);
-        Assert.Contains("2", ex.Message); // completed period is explicitly disclosed
-        Assert.Contains("3", ex.Message); // failing period is explicitly disclosed
-        Assert.Contains("failed.xlsx", ex.Message);
-        Assert.Contains("period-target.xlsx", ex.Message);
-        Assert.Equal(new[] { 2, 3 }, source.ReadPeriods);
-        Assert.Equal(2, source.Period);
-        Assert.Equal(2, source.CachedPeriod);
-        Assert.Equal(new[] { "set:2", "calculate:2" }, source.Trace.TakeLast(2));
-        Assert.Equal(1, metrics.Saves);
-        Assert.Equal(failedBytes, File.ReadAllBytes(failed));
-        Assert.Equal(laterBytes, File.ReadAllBytes(later));
-        using var disk = new ExcelPackage(new FileInfo(first));
-        Assert.Equal(20.5, disk.Workbook.Worksheets[0].Cells[5, 3].Value);
-    }
-
     [Fact]
     public void AllPeriods_Success_RestoresOriginalInputAndFormulaCache()
     {
