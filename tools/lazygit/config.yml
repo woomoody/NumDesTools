@@ -97,6 +97,12 @@ customCommands:
     command: "C:/Users/cent/AppData/Local/Microsoft/WindowsApps/Microsoft.PowerShell_8wekyb3d8bbwe/pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/revert_commit_no_commit.ps1 -Hash {{ .SelectedCommit.Hash }}"
     output: log
     loadingText: "正在 revert（不 commit）..."
+  - key: "R"
+    description: "重新合并（指定提交或撤销回滚）"
+    context: commits
+    command: "C:/Users/cent/AppData/Local/Microsoft/WindowsApps/Microsoft.PowerShell_8wekyb3d8bbwe/pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:/Pro/ExcelToolsAlbum/ExcelDna-Pro/NumDesTools/tools/lazygit/reapply_merge_source_diff.ps1 -SelectedHash {{ .SelectedCommit.Hash }}"
+    output: terminal
+    loadingText: "正在重新合并..."
   - key: "m"
     description: "用预填消息直接 commit（配合 Q/W）"
     context: files
