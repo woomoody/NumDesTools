@@ -15,6 +15,8 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $lockReady = Wait-GitIndexLock
 if (-not $lockReady) { exit 1 }
 
+# LiteLLM 暂停使用：保留代码以便以后恢复，但 Ctrl+A 不再等待网关/重试。
+$ENABLE_LITELLM = $false
 $LITELLM_URL = if ($env:LITELLM_URL) { $env:LITELLM_URL } else { "https://litellm.solotopia.net/v1/chat/completions" }
 $LITELLM_KEY = $env:LITELLM_API_KEY
 if (-not $LITELLM_KEY) {
@@ -46,7 +48,20 @@ function Get-FilteredDiff($staged) {
     }
     if (-not $files) { return "" }
     $parts = foreach ($f in $files) {
-        if ($staged) { git diff --cached -- $f } else { git diff -- $f }
+        $extension = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+        if ($extension -in @('.xlsx', '.xlsm', '.xls')) {
+            # xlsx 的 diff driver 会启动 python-calamine 全表展开；提交标题不需要逐格内容。
+            $summary = if ($staged) {
+                git diff --cached --no-ext-diff --no-textconv --numstat -- $f
+            } else {
+                git diff --no-ext-diff --no-textconv --numstat -- $f
+            }
+            "Excel 文件变更（省略逐格 diff，避免阻塞）：$f [$summary]"
+        } elseif ($staged) {
+            git diff --cached --no-ext-diff --no-textconv -- $f
+        } else {
+            git diff --no-ext-diff --no-textconv -- $f
+        }
     }
     return ($parts -join "`n")
 }
@@ -306,7 +321,7 @@ function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [strin
 }
 
 $result = @{ ok = $false; msg = $null; diag = @(); model = $MODEL }
-if ($LITELLM_KEY) {
+if ($ENABLE_LITELLM -and $LITELLM_KEY) {
     $result = Get-AiCommitMessage -model $MODEL -diff $diff
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
@@ -316,11 +331,11 @@ if ($LITELLM_KEY) {
         foreach ($d in $result.diag) { Write-Output $d }
     }
 } else {
-    Write-Warning "LITELLM_API_KEY 未设置，跳过 LiteLLM 主/备用模型。"
+    Write-Warning "LiteLLM 已暂停，直接使用 Codex CLI 的 ChatGPT 登录态。"
 }
 
 if (-not $result.ok) {
-    Write-Warning "LiteLLM 不可用；改用 Codex CLI 的 ChatGPT 登录态生成提交信息。"
+    Write-Warning "使用 Codex CLI 的 ChatGPT 登录态生成提交信息。"
     $result = Get-CodexAiCommitMessage -prompt $prompt
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
