@@ -68,6 +68,7 @@ $env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
 - Normal 模式 `Ctrl+C`：复制当前单元格纯文本到 Windows 系统剪贴板；`Ctrl+V`：从系统剪贴板读取矩形 TSV 批量粘贴，保留空单元格并作为一次编辑/撤销单元提交（编辑态不拦截）
 - `Ctrl+Z` / `Ctrl+Y`：Normal 模式逐次撤销 / 重做已提交编辑；编辑态不会触发
 - `F4` / `Ctrl+Shift+S`：主动另存为同目录时间戳副本（原文件不动）
+- `:saveas`：主动另存为（终端拦截功能键时使用）
 - `Ctrl+S` / `:w`：只保存已有改动；无改动时不写盘
 - `Ctrl+O`：从当前工作簿所在目录递归扫描 `.xlsx` 打开选择器（dirty 时先确认 save/discard/cancel）
 - `q` / `Esc`：退出（dirty 时进入确认）；**加载中 `Esc` = 取消加载**

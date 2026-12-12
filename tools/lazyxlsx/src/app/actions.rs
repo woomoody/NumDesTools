@@ -851,6 +851,12 @@ fn execute_command(
         None => (trimmed, ""),
     };
     match name {
+        "saveas" => {
+            app.save_requested = true;
+            app.save_in_place = false;
+            app.save_as_requested = true;
+            app.status = String::from(":saveas 主动另存为时间戳副本");
+        }
         "w" => {
             app.save_requested = true;
             app.save_in_place = false;
