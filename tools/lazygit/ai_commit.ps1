@@ -83,9 +83,11 @@ if (-not $diff) {
     exit 0
 }
 
-# 截断超长 diff
+# 截断超长 diff：保留头尾，避免后面的文件/表变更完全丢失
 if ($diff.Length -gt 30000) {
-    $diff = $diff.Substring(0, 30000) + "`n... (truncated)"
+    $headChars = 18000
+    $tailChars = 11000
+    $diff = $diff.Substring(0, $headChars) + "`n... (middle truncated) ...`n" + $diff.Substring($diff.Length - $tailChars)
 }
 
 # 2. 调 LiteLLM 生成 commit message
@@ -261,7 +263,9 @@ function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [strin
                     $kind = Get-CodexFailureKind -Output $run.output
                     if ($kind -eq 'timeout') {
                         $diag += "Codex $model 请求超过 ${TimeoutSeconds}s，已终止本次请求；不会继续无限等待。"
-                        return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth ($model)" }
+                        # 当前模型慢不等于登录失效；继续尝试目录中的下一个 Luna。
+                        $modelUnavailable = $true
+                        break
                     }
                     if ($kind -eq 'auth') {
                         $diag += "Codex 登录可能已过期；请运行 codex login status 检查，必要时 codex login 重新授权。"

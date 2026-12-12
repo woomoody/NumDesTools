@@ -20,6 +20,9 @@ function Invoke-CodexCommitAttempt {
     switch ($script:mode) {
         'auth' { return @{ exitCode = 1; output = '401 Unauthorized' } }
         'network' { return @{ exitCode = 1; output = 'connection timed out' } }
+        'timeout' {
+            if ($model -eq 'gpt-8-luna') { return @{ exitCode = 124; output = 'Codex request timed out after 30s.' } }
+        }
         'all-removed' { return @{ exitCode = 1; output = 'model_not_found' } }
         'removed' {
             if ($model -eq 'gpt-8-luna') { return @{ exitCode = 1; output = "The '$model' model is not supported when using Codex with a ChatGPT account." } }
@@ -64,9 +67,15 @@ try {
     Assert-True ($result.ok -and ($script:attempts -join ',') -eq 'gpt-10-luna') 'automatically pick a new model when old one disappears'
     Write-Output 'PASS: new model absent from source is discovered automatically'
 
-    foreach ($mode in @('auth', 'network', 'format', 'all-removed')) {
+    foreach ($mode in @('auth', 'network', 'timeout', 'format', 'all-removed')) {
         Reset-Case $mode
         $result = Get-CodexAiCommitMessage -prompt 'fixture diff' -StatePath $statePath
+        if ($mode -eq 'timeout') {
+            Assert-True ($result.ok -and ($script:attempts -join ',') -eq 'gpt-8-luna,gpt-9-luna') 'timeout must fall through to the next Luna'
+            Assert-True ($result.model -match 'gpt-9-luna') 'timeout fallback must report the successful model'
+            Write-Output 'PASS: timeout switches to the next Luna instead of reporting auth failure'
+            continue
+        }
         Assert-True (-not $result.ok) "$mode must fail without producing a commit message"
         $expected = if ($mode -eq 'auth') { 'gpt-8-luna' } elseif ($mode -eq 'all-removed') { 'gpt-8-luna,gpt-9-luna' } else { 'gpt-8-luna,gpt-8-luna' }
         Assert-True (($script:attempts -join ',') -eq $expected) "$mode retry bounds and model-switch policy"
