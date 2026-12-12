@@ -1,6 +1,6 @@
 # lazyxlsx
 
-独立 Rust TUI，用于浏览/编辑 `.xlsx`（多 sheet）并做原地覆盖保存（临时文件 + 原子替换）。
+独立 Rust TUI，用于浏览/编辑 `.xlsx`（多 sheet）并安全保存时间戳副本。
 
 - **位置**：`NumDesTools-xlsx-tui\tools\lazyxlsx`（独立 git 仓，本工程同时保留早期版 `tools\xlsx-tui` 与 `tools\xlsx-tui-poc`）
 - **定位**：`NumDesTools.XlsxEditor`（WPF）的终端版；在 yazi / lazygit 工作流里就地查看与编辑表格
@@ -67,7 +67,7 @@ $env:LAZYXLSX_TRACE = '1'          # 或指定文件路径
 - 编辑态 `Esc`：取消编辑；`Left`/`Right` 在文本中移动 caret，字符在 caret 处插入；`Backspace`/`Delete` 按 caret 位置删除
 - Normal 模式 `Ctrl+C`：复制当前单元格纯文本到 Windows 系统剪贴板；`Ctrl+V`：从系统剪贴板读取矩形 TSV 批量粘贴，保留空单元格并作为一次编辑/撤销单元提交（编辑态不拦截）
 - `Ctrl+Z` / `Ctrl+Y`：Normal 模式逐次撤销 / 重做已提交编辑；编辑态不会触发
-- `Ctrl+S`：保存（先写 `*.xlsx.tui.tmp`，成功后替换原文件）
+- `Ctrl+Shift+S` / `Ctrl+S`：另存为同目录时间戳副本（原文件不动）
 - `Ctrl+O`：从当前工作簿所在目录递归扫描 `.xlsx` 打开选择器（dirty 时先确认 save/discard/cancel）
 - `q` / `Esc`：退出（dirty 时进入确认）；**加载中 `Esc` = 取消加载**
 - dirty 退出确认：`s` 保存并退出，`y` 放弃并退出，`n` 取消
@@ -214,7 +214,7 @@ cargo install --path tools/lazyxlsx --force --locked
 
 ## 风险与注意
 
-- `Ctrl+S` 是覆盖原文件，请先在副本上试用
+- `Ctrl+Shift+S` / `Ctrl+S` 默认不覆盖原文件；原地覆盖必须使用 `:w!` 或 `:wq!`
 - 保存失败会保留 dirty 状态并显示错误；原文件不应被删除
 
 ## 明确不支持

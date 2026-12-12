@@ -77,6 +77,23 @@ fn ctrl_o_maps_to_begin_open_picker_only_in_normal_mode() {
 }
 
 #[test]
+fn ctrl_shift_s_maps_to_safe_timestamped_save() {
+    let event = Event::Key(KeyEvent::new(
+        KeyCode::Char('S'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ));
+    assert_eq!(
+        map_event(event.clone(), Mode::Normal, grid()),
+        Some(AppAction::Save)
+    );
+    assert_eq!(
+        map_event(event, Mode::Insert, grid()),
+        Some(AppAction::Save),
+        "保存快捷键在编辑态也应交给既有安全保存链"
+    );
+}
+
+#[test]
 fn ctrl_z_and_ctrl_y_map_only_in_normal_mode() {
     let undo = Event::Key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
     let redo = Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
