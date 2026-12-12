@@ -78,6 +78,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             }
             // Ctrl+S 只保存已有改动；主动另存严格使用 Ctrl+Shift+S。
             KeyCode::Char('s') => Some(AppAction::Save),
+            KeyCode::F(4) => Some(AppAction::SaveAs),
             KeyCode::Left if mode == Mode::Insert => Some(AppAction::EditWordLeft),
             KeyCode::Right if mode == Mode::Insert => Some(AppAction::EditWordRight),
             KeyCode::Char('u') if mode == Mode::Insert => Some(AppAction::EditKillToStart),
@@ -189,6 +190,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Enter | KeyCode::F(2) => Some(AppAction::BeginEdit),
             KeyCode::Delete => Some(AppAction::EntryClear),
             KeyCode::Esc => Some(AppAction::ExitEntry),
+            KeyCode::F(4) => Some(AppAction::SaveAs),
             KeyCode::Char(c) => Some(AppAction::EntryChar(c)),
             _ => None,
         },

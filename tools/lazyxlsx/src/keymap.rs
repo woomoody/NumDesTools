@@ -227,8 +227,8 @@ pub const GROUPS: &[Group] = &[
         title: "文件与退出",
         bindings: &[
             Binding {
-                keys: "Ctrl+Shift+S / Ctrl+S / :w",
-                what: "保存为时间戳副本（原文件不动）",
+                keys: "F4 / Ctrl+Shift+S",
+                what: "主动另存为时间戳副本（原文件不动）",
                 hot: Some("保存"),
             },
             Binding {
