@@ -23,6 +23,10 @@ if (-not $LITELLM_KEY) {
     Write-Warning "未找到 LITELLM_API_KEY，将跳过 LiteLLM 并尝试 Codex ChatGPT 登录。"
 }
 $MODEL = "glm-5.3-flash"
+$CODEX_TIMEOUT_SEC = 30
+if ($env:LAZYGIT_CODEX_TIMEOUT_SEC -match '^\d+$') {
+    $CODEX_TIMEOUT_SEC = [Math]::Min(300, [Math]::Max(5, [int]$env:LAZYGIT_CODEX_TIMEOUT_SEC))
+}
 
 # 1. 获取 diff
 function Get-ChangedFiles($staged) {
@@ -206,7 +210,7 @@ function Get-AiCommitMessage([string]$model, [string]$diff, [int]$maxAttempts = 
 # LiteLLM 主模型和备用模型都失败时，使用 Codex CLI 的 ChatGPT 登录态。
 # 只把 diff 放进 prompt；运行于空临时目录、read-only sandbox，不允许改仓库。
 . (Join-Path $PSScriptRoot 'lg_codex_models.ps1')
-function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [string]$StatePath = '') {
+function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [string]$StatePath = '', [int]$TimeoutSeconds = 30) {
     $diag = @()
     $codex = Get-Command codex -ErrorAction SilentlyContinue
     if (-not $codex) {
@@ -252,9 +256,13 @@ function Get-CodexAiCommitMessage([string]$prompt, [int]$maxAttempts = 2, [strin
                     "--output-last-message", $outputFile,
                     "-"
                 )
-                $run = Invoke-CodexCommitAttempt -CodexPath $codex.Source -CodexArgs $codexArgs -Prompt $codexPrompt
+                $run = Invoke-CodexCommitAttempt -CodexPath $codex.Source -CodexArgs $codexArgs -Prompt $codexPrompt -TimeoutSeconds $TimeoutSeconds
                 if ($run.exitCode -ne 0) {
                     $kind = Get-CodexFailureKind -Output $run.output
+                    if ($kind -eq 'timeout') {
+                        $diag += "Codex $model 请求超过 ${TimeoutSeconds}s，已终止本次请求；不会继续无限等待。"
+                        return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth ($model)" }
+                    }
                     if ($kind -eq 'auth') {
                         $diag += "Codex 登录可能已过期；请运行 codex login status 检查，必要时 codex login 重新授权。"
                         return @{ ok = $false; msg = $null; diag = $diag; model = "Codex ChatGPT auth ($model)" }
@@ -336,7 +344,7 @@ if ($ENABLE_LITELLM -and $LITELLM_KEY) {
 
 if (-not $result.ok) {
     Write-Warning "使用 Codex CLI 的 ChatGPT 登录态生成提交信息。"
-    $result = Get-CodexAiCommitMessage -prompt $prompt
+    $result = Get-CodexAiCommitMessage -prompt $prompt -TimeoutSeconds $CODEX_TIMEOUT_SEC
     foreach ($d in $result.diag) { Write-Output $d }
     if (-not $result.ok) {
         Write-Error "AI 生成失败：LiteLLM 与 Codex ChatGPT 登录回退均未得到有效提交标题；Codex 登录可能已过期，请运行 codex login status 检查，必要时运行 codex login 重新授权；未提交更改。"

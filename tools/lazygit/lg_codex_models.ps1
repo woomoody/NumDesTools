@@ -24,18 +24,81 @@ function Set-CodexLunaPreference {
 
 function Get-CodexFailureKind {
     param([string]$Output)
+    if ($Output -match '(?i)codex request timed out after') { return 'timeout' }
     if ($Output -match '(?i)\b401\b|unauthori[sz]ed|not logged in|authentication|refresh_token|token.{0,40}expired') { return 'auth' }
     if ($Output -match '(?i)model_not_(found|available)|(?:model[^\r\n]{0,120}(?:not supported|not found|does not exist|not available|unavailable|not have access))|(?:not have access to[^\r\n]{0,40}model)') { return 'model' }
     return 'other'
 }
 
 function Invoke-CodexCommitAttempt {
-    param([string]$CodexPath, [string[]]$CodexArgs, [string]$Prompt)
+    param(
+        [string]$CodexPath,
+        [string[]]$CodexArgs,
+        [string]$Prompt,
+        [ValidateRange(5, 300)][int]$TimeoutSeconds = 30
+    )
+
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.WorkingDirectory = (Get-Location).Path
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+
+    $extension = [IO.Path]::GetExtension($CodexPath)
+    if ($extension -ieq '.ps1') {
+        $start.FileName = (Get-Process -Id $PID).Path
+        $start.ArgumentList.Add('-NoProfile')
+        $start.ArgumentList.Add('-File')
+        $start.ArgumentList.Add($CodexPath)
+        foreach ($arg in $CodexArgs) { $start.ArgumentList.Add([string]$arg) }
+    } elseif ($extension -ieq '.cmd' -or $extension -ieq '.bat') {
+        $start.FileName = $env:ComSpec
+        $command = '"' + $CodexPath + '"'
+        foreach ($arg in $CodexArgs) { $command += ' "' + ([string]$arg -replace '"', '\"') + '"' }
+        $start.ArgumentList.Add('/d')
+        $start.ArgumentList.Add('/s')
+        $start.ArgumentList.Add('/c')
+        $start.ArgumentList.Add($command)
+    } else {
+        $start.FileName = $CodexPath
+        foreach ($arg in $CodexArgs) { $start.ArgumentList.Add([string]$arg) }
+    }
+
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    $started = $false
+    $timedOut = $false
     try {
-        $output = @($Prompt | & $CodexPath @CodexArgs 2>&1)
-        return @{ exitCode = $LASTEXITCODE; output = ($output -join "`n") }
+        $started = $process.Start()
+        if (-not $started) { throw "无法启动 Codex：$CodexPath" }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Write($Prompt)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            $timedOut = $true
+            try { $process.Kill($true) } catch { }
+            $process.WaitForExit()
+        }
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        $output = @($stdout, $stderr) | Where-Object { $_ } | Join-String -Separator "`n"
+        if ($timedOut) {
+            return @{ exitCode = 124; output = "Codex request timed out after ${TimeoutSeconds}s.`n$output" }
+        }
+        return @{ exitCode = $process.ExitCode; output = $output }
     } catch {
         return @{ exitCode = 1; output = $_.Exception.Message }
+    } finally {
+        if ($started -and -not $process.HasExited) {
+            try { $process.Kill($true) } catch { }
+        }
+        $process.Dispose()
     }
 }
 

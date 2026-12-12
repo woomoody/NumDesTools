@@ -12,7 +12,7 @@ $function = $ast.Find({ param($node) $node -is [Management.Automation.Language.F
 function Get-Command { [CmdletBinding()] param([string]$Name) [pscustomobject]@{ Source = 'offline-fixture-codex' } }
 function Get-CodexModelCatalog { param($CodexPath, $WorkingDirectory) $script:models }
 function Invoke-CodexCommitAttempt {
-    param([string]$CodexPath, [string[]]$CodexArgs, [string]$Prompt)
+    param([string]$CodexPath, [string[]]$CodexArgs, [string]$Prompt, [int]$TimeoutSeconds = 30)
     $index = [array]::IndexOf($CodexArgs, '--model')
     if ($index -lt 0) { throw 'FAIL: exec must explicitly select a catalog model' }
     $model = $CodexArgs[$index + 1]

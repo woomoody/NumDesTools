@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'ai_commit.ps1'
 $text = Get-Content -LiteralPath $scriptPath -Raw -Encoding UTF8
+$codexHelperPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'lg_codex_models.ps1'
+$codexHelperText = Get-Content -LiteralPath $codexHelperPath -Raw -Encoding UTF8
 
 if ($text -notmatch '\$env:LITELLM_API_KEY') {
     throw 'ai_commit.ps1 must read LITELLM_API_KEY'
@@ -48,5 +50,8 @@ if ($text -notmatch 'Write-Output "AI source:') {
 }
 if ($text -notmatch 'Codex 登录可能已过期' -or $text -notmatch 'codex login status' -or $text -notmatch 'codex login') {
     throw 'AI commit failure must suggest checking Codex login and reauthorizing if needed'
+}
+if ($codexHelperText -notmatch 'TimeoutSeconds' -or $codexHelperText -notmatch 'WaitForExit\(' -or $codexHelperText -notmatch 'Kill\(\$true\)') {
+    throw 'Codex commit attempt must have a bounded timeout and kill its owned process tree'
 }
 Write-Output 'AI commit contract passed.'
