@@ -72,7 +72,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
         return match key.code {
             // Ctrl+Shift+S 是显式的“另存为”快捷键；当前安全策略与 Ctrl+S 相同，
             // 都写入同目录时间戳副本，不覆盖源文件。
-            KeyCode::Char('S') => Some(AppAction::Save),
+            KeyCode::Char('S') => Some(AppAction::SaveAs),
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 Some(AppAction::Save)
             }

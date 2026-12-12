@@ -413,6 +413,12 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
         AppAction::Save if matches!(app.mode, Mode::Normal | Mode::Entry | Mode::QuitConfirm) => {
             app.save_requested = true;
             app.save_in_place = false;
+            app.save_as_requested = false;
+        }
+        AppAction::SaveAs if matches!(app.mode, Mode::Normal | Mode::Entry) => {
+            app.save_requested = true;
+            app.save_in_place = false;
+            app.save_as_requested = true;
         }
         AppAction::BeginOpenPicker if app.mode == Mode::Normal => begin_open_picker(app),
         AppAction::PickerChar(c) if app.mode == Mode::OpenPicker => {

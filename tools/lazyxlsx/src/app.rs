@@ -266,6 +266,7 @@ pub enum AppAction {
     CommitEdit,
     CancelEdit,
     Save,
+    SaveAs,
     BeginOpenPicker,
     PickerChar(char),
     PickerBackspace,
@@ -425,6 +426,7 @@ pub struct App {
     pub save_requested: bool,
     /// 本次保存是否原地覆盖（默认 false = 时间戳另存，T4.6）
     pub save_in_place: bool,
+    pub save_as_requested: bool,
     pub quit_requested: bool,
     pub quit_after_save: bool,
     pub viewport_rows: usize,
@@ -538,6 +540,7 @@ impl App {
             baseline,
             save_requested: false,
             save_in_place: false,
+            save_as_requested: false,
             quit_requested: false,
             quit_after_save: false,
             viewport_rows: 20,
@@ -1223,12 +1226,15 @@ impl App {
     pub fn clear_save_request(&mut self) {
         self.save_requested = false;
         self.save_in_place = false;
+        self.save_as_requested = false;
     }
 
     /// 本次保存要用的模式（`:w!` / 确认框覆盖键 → 原地覆盖；其余一律安全另存）。
     pub fn requested_save_mode(&self) -> crate::save::SaveMode {
         if self.save_in_place {
             crate::save::SaveMode::InPlace
+        } else if self.save_as_requested {
+            crate::save::SaveMode::TimestampedEvenNoChanges
         } else {
             crate::save::SaveMode::Timestamped
         }

@@ -17,6 +17,8 @@ use crate::model::{CellChange, WorkbookModel};
 pub enum SaveMode {
     /// 时间戳另存（默认，安全）
     Timestamped,
+    /// 主动“另存为”，即使当前没有改动也创建副本。
+    TimestampedEvenNoChanges,
     /// 原地覆盖（显式要求）
     InPlace,
 }
@@ -116,7 +118,7 @@ pub fn save_with_mode_at(
     mode: SaveMode,
     now: SystemTime,
 ) -> Result<SaveOutcome, SaveError> {
-    if changes.is_empty() {
+    if changes.is_empty() && !matches!(mode, SaveMode::TimestampedEvenNoChanges) {
         return Ok(SaveOutcome {
             path: source.to_path_buf(),
             in_place: mode.is_in_place(),
@@ -129,7 +131,7 @@ pub fn save_with_mode_at(
 
     let target = match mode {
         SaveMode::InPlace => source.to_path_buf(),
-        SaveMode::Timestamped => {
+        SaveMode::Timestamped | SaveMode::TimestampedEvenNoChanges => {
             let target = timestamped_target(source, now);
             std::fs::copy(source, &target)?;
             target
