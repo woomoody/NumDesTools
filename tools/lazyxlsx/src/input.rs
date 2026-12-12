@@ -74,7 +74,7 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             // 都写入同目录时间戳副本，不覆盖源文件。
             KeyCode::Char('S') => Some(AppAction::SaveAs),
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                Some(AppAction::Save)
+                Some(AppAction::SaveAs)
             }
             KeyCode::Char('s') => Some(AppAction::Save),
             KeyCode::Left if mode == Mode::Insert => Some(AppAction::EditWordLeft),
