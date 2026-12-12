@@ -76,9 +76,8 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 Some(AppAction::SaveAs)
             }
-            // Windows Terminal 常把 Ctrl+Shift+S 也传成 Ctrl+S；因此 Ctrl+S
-            // 统一走主动另存，避免快捷键在真实终端里变成“没有改动、未写盘”。
-            KeyCode::Char('s') => Some(AppAction::SaveAs),
+            // Ctrl+S 只保存已有改动；主动另存严格使用 Ctrl+Shift+S。
+            KeyCode::Char('s') => Some(AppAction::Save),
             KeyCode::Left if mode == Mode::Insert => Some(AppAction::EditWordLeft),
             KeyCode::Right if mode == Mode::Insert => Some(AppAction::EditWordRight),
             KeyCode::Char('u') if mode == Mode::Insert => Some(AppAction::EditKillToStart),
