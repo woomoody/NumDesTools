@@ -23,7 +23,7 @@ if (-not $LITELLM_KEY) {
     Write-Warning "未找到 LITELLM_API_KEY，将跳过 LiteLLM 并尝试 Codex ChatGPT 登录。"
 }
 $MODEL = "glm-5.3-flash"
-$CODEX_TIMEOUT_SEC = 30
+$CODEX_TIMEOUT_SEC = 90
 if ($env:LAZYGIT_CODEX_TIMEOUT_SEC -match '^\d+$') {
     $CODEX_TIMEOUT_SEC = [Math]::Min(300, [Math]::Max(5, [int]$env:LAZYGIT_CODEX_TIMEOUT_SEC))
 }
