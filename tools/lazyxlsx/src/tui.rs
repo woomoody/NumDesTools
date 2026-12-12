@@ -381,20 +381,38 @@ fn try_save(path: &Path, app: &mut App) -> Result<(), TuiError> {
     let mode = app.requested_save_mode();
     match crate::save::save_with_mode(path, &app.workbook, &app.changes, mode) {
         Ok(outcome) => {
+            // `Shift+U` 在 lazygit 中打开的是 git 缓存临时副本。保存历史版本时，
+            // 结果必须回到仓库里的原 XLSX 目录，而不是留在 LocalAppData 缓存目录。
+            let output = if !outcome.in_place {
+                if let Some(origin) = app.git_origin() {
+                    let target =
+                        crate::save::timestamped_target(origin, std::time::SystemTime::now());
+                    std::fs::copy(&outcome.path, &target)?;
+                    let _ = std::fs::remove_file(&outcome.path);
+                    crate::save::SaveOutcome {
+                        path: target,
+                        ..outcome
+                    }
+                } else {
+                    outcome
+                }
+            } else {
+                outcome
+            };
             app.clear_save_request();
             app.clear_dirty_and_changes();
-            if outcome.no_changes {
+            if output.no_changes {
                 app.status = String::from("没有改动，未写盘");
-            } else if outcome.in_place {
-                app.status = format!("已原地覆盖保存 {}", outcome.file_name());
+            } else if output.in_place {
+                app.status = format!("已原地覆盖保存 {}", output.file_name());
             } else {
                 // 安全另存：原文件不动，切到新副本继续看（要覆盖源文件得用 :w!）
                 app.status = format!(
                     "已另存为 {}（原文件未改动）· 原地覆盖用 :w!",
-                    outcome.file_name()
+                    output.file_name()
                 );
                 if !app.quit_after_save {
-                    app.open_requested = Some(outcome.path.clone());
+                    app.open_requested = Some(output.path.clone());
                 }
             }
             if app.quit_after_save {
