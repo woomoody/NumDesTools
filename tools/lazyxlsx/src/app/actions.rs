@@ -469,7 +469,7 @@ pub fn apply_action_with_clipboard<C: Clipboard>(
             {
                 return apply_action_with_clipboard(
                     app,
-                    crate::app::confirm_action(choice),
+                    crate::app::confirm_action(app.mode, choice),
                     clipboard,
                 );
             }

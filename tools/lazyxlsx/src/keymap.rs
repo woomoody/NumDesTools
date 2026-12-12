@@ -252,13 +252,13 @@ pub const GROUPS: &[Group] = &[
                 hot: None,
             },
             Binding {
-                keys: "确认框：↑/↓ 或 j/k",
-                what: "选择「另存并退出 / 覆盖 / 放弃 / 返回」",
+                keys: "确认框：1-4 / ↑↓ / j-k",
+                what: "选择「另存为并退出 / 覆盖 / 放弃 / 返回」",
                 hot: None,
             },
             Binding {
                 keys: "确认框：Enter",
-                what: "执行当前高亮项（默认＝时间戳另存）",
+                what: "执行当前高亮项（另存为=同目录原名+时间戳）",
                 hot: None,
             },
             Binding {

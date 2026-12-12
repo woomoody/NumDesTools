@@ -49,17 +49,17 @@ pub enum Mode {
 /// 确认弹窗里的一个选项。选项表与渲染、键盘共用同一份，避免「画的和按的不一致」。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmChoice {
-    /// s：时间戳另存并退出（非破坏）
+    /// 1 / s：时间戳另存并退出（非破坏）
     QuitSaveAs,
-    /// S：原地覆盖并退出
+    /// 2 / S：原地覆盖并退出
     QuitOverwrite,
-    /// y：放弃改动并退出
+    /// 3 / y：放弃改动并退出
     QuitDiscard,
-    /// s：时间戳另存并打开
+    /// 1 / s：时间戳另存并打开
     OpenSaveAs,
-    /// y：放弃改动并打开
+    /// 2 / y：放弃改动并打开
     OpenDiscard,
-    /// n / Esc：返回
+    /// 4 / n / Esc：返回
     Cancel,
 }
 
@@ -69,32 +69,36 @@ pub fn confirm_options(mode: Mode) -> &'static [(ConfirmChoice, &'static str)] {
         Mode::QuitConfirm => &[
             (
                 ConfirmChoice::QuitSaveAs,
-                "s   时间戳另存并退出（原文件不动）",
+                "1 / s   另存为并退出（原名_时间戳.xlsx，同目录）",
             ),
-            (ConfirmChoice::QuitOverwrite, "S   原地覆盖并退出"),
-            (ConfirmChoice::QuitDiscard, "y   放弃并退出"),
-            (ConfirmChoice::Cancel, "n   返回（不退出）"),
+            (
+                ConfirmChoice::QuitOverwrite,
+                "2 / S   覆盖原文件并退出（危险）",
+            ),
+            (ConfirmChoice::QuitDiscard, "3 / y   放弃改动并退出"),
+            (ConfirmChoice::Cancel, "4 / n   返回，不退出"),
         ],
         Mode::OpenConfirm => &[
             (
                 ConfirmChoice::OpenSaveAs,
-                "s   时间戳另存并打开（原文件不动）",
+                "1 / s   另存为后打开（原名_时间戳.xlsx）",
             ),
-            (ConfirmChoice::OpenDiscard, "y   放弃改动并打开"),
-            (ConfirmChoice::Cancel, "n   返回（取消打开）"),
+            (ConfirmChoice::OpenDiscard, "2 / y   放弃改动并打开"),
+            (ConfirmChoice::Cancel, "3 / n   返回，不打开"),
         ],
         _ => &[],
     }
 }
 
-/// 把选项翻译成对应的动作（键盘 Enter 与字母键走同一条路）。
-pub fn confirm_action(choice: ConfirmChoice) -> AppAction {
+/// 把确认框选项翻译成对应动作（键盘 Enter 与字母键走同一条路）。
+pub fn confirm_action(mode: Mode, choice: ConfirmChoice) -> AppAction {
     match choice {
         ConfirmChoice::QuitSaveAs => AppAction::ConfirmQuitSave,
         ConfirmChoice::QuitOverwrite => AppAction::ConfirmQuitSaveInPlace,
         ConfirmChoice::QuitDiscard => AppAction::ConfirmQuit(true),
         ConfirmChoice::OpenSaveAs => AppAction::ConfirmOpenSave,
         ConfirmChoice::OpenDiscard => AppAction::ConfirmOpen(true),
+        ConfirmChoice::Cancel if mode == Mode::OpenConfirm => AppAction::ConfirmOpen(false),
         ConfirmChoice::Cancel => AppAction::ConfirmQuit(false),
     }
 }

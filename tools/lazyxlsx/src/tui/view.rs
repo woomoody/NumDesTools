@@ -966,11 +966,11 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
             String::from("j/k 选择 | ←/→ 左右平移 | Enter 打开这一版 | a 整行/单列 | Esc 关闭")
         }
         Mode::Help => String::from("Esc 或 ? 关闭帮助"),
-        Mode::QuitConfirm => String::from("s 另存并退出 | S 覆盖并退出 | y 放弃 | n 取消"),
+        Mode::QuitConfirm => String::from("1/s 另存为并退出 | 2/S 覆盖原文件 | 3/y 放弃 | 4/n 返回"),
         Mode::OpenPath => String::from("输入路径 | Enter 打开 | Esc 取消"),
         Mode::Address => String::from("输入 A1 地址 | Enter 跳转 | Esc 取消"),
         Mode::OpenPicker => String::from("输入关键词过滤 | ↑/↓ 选择 | Enter 打开 | Esc 取消"),
-        Mode::OpenConfirm => String::from("s 另存并打开 | y 放弃改动并打开 | n 取消"),
+        Mode::OpenConfirm => String::from("1/s 另存为后打开 | 2/y 放弃并打开 | 3/n 返回"),
     };
     let help = Paragraph::new(mode_tip).style(Style::default().fg(Color::DarkGray));
     frame.render_widget(help, area);
@@ -1126,8 +1126,13 @@ fn confirm_dialog_lines<'a>(mode: Mode, app: &App, title: &'a str) -> Vec<Line<'
         };
         lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
     }
+    let number_keys = if mode == Mode::QuitConfirm {
+        "1-4"
+    } else {
+        "1-3"
+    };
     lines.push(Line::from(Span::styled(
-        "↑/↓ 或 j/k 选择 · Enter 确认 · Esc 取消（字母键同样可用）",
+        format!("↑/↓ 或 j/k 选择 · Enter 执行 · {number_keys} 直接选择 · Esc 返回"),
         Style::default().fg(Color::DarkGray),
     )));
     lines

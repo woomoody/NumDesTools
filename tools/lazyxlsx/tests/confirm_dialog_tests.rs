@@ -139,6 +139,14 @@ fn quit_dialog_letter_shortcuts_still_work() {
         map_event(key(KeyCode::Char('S')), Mode::QuitConfirm, grid()),
         Some(lazyxlsx::app::AppAction::ConfirmQuitSaveInPlace)
     );
+    assert_eq!(
+        map_event(key(KeyCode::Char('1')), Mode::QuitConfirm, grid()),
+        Some(lazyxlsx::app::AppAction::ConfirmQuitSave)
+    );
+    assert_eq!(
+        map_event(key(KeyCode::Char('4')), Mode::QuitConfirm, grid()),
+        Some(lazyxlsx::app::AppAction::ConfirmQuit(false))
+    );
 }
 
 // ── 选中项行为 ───────────────────────────────────────────
@@ -223,6 +231,15 @@ fn open_dialog_enter_on_discard_row_opens_without_saving() {
     assert!(!app.save_requested, "放弃时不得写文件");
 }
 
+#[test]
+fn open_dialog_enter_on_cancel_row_returns_without_opening() {
+    let mut app = app_of(Mode::OpenConfirm);
+    apply_action(&mut app, lazyxlsx::app::AppAction::ConfirmMove { delta: 2 }).expect("down");
+    apply_action(&mut app, lazyxlsx::app::AppAction::ConfirmActivate).expect("activate");
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(!app.save_requested && !app.quit_requested);
+}
+
 // ── 渲染：高亮跟着走，且弹窗遮住背景 ─────────────────────
 
 #[test]
@@ -231,7 +248,7 @@ fn highlight_marker_follows_the_selection() {
     let first = render(&app);
     assert!(first.contains("▸"), "应有高亮标记\n{first}");
     assert!(
-        first.contains("▸ s") || first.contains("▸s"),
+        first.contains("▸ 1 / s") || first.contains("▸1 / s"),
         "初始高亮在第一项（时间戳另存）\n{first}"
     );
 
@@ -239,7 +256,7 @@ fn highlight_marker_follows_the_selection() {
     let second = render(&app);
     let compact: String = second.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        compact.contains("▸S") && compact.contains("原地覆盖并退出"),
+        compact.contains("▸2/S") && compact.contains("覆盖原文件并退出"),
         "高亮应移到第二项（原地覆盖）\n{second}"
     );
 }
@@ -249,7 +266,7 @@ fn open_dialog_shows_arrow_hint_and_still_covers_grid() {
     let app = app_of(Mode::OpenConfirm);
     let screen = render(&app);
     let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(compact.contains("Enter确认"), "应提示 Enter 确认\n{screen}");
+    assert!(compact.contains("Enter执行"), "应提示 Enter 执行\n{screen}");
     assert!(compact.contains("打开确认"), "应有标题\n{screen}");
     assert!(!screen.contains("1002"), "弹窗必须遮住后面的表格\n{screen}");
 }

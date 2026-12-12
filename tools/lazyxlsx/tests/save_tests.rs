@@ -341,6 +341,6 @@ fn quit_confirmation_dialog_documents_both_save_keys() {
         screen.push('\n');
     }
     let compact: String = screen.chars().filter(|c| *c != ' ').collect();
-    assert!(compact.contains("时间戳另存并退出"), "{screen}");
-    assert!(compact.contains("原地覆盖并退出"), "{screen}");
+    assert!(compact.contains("另存为并退出"), "{screen}");
+    assert!(compact.contains("覆盖原文件并退出"), "{screen}");
 }

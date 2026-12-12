@@ -246,10 +246,12 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Up | KeyCode::Char('k') => Some(AppAction::ConfirmMove { delta: -1 }),
             KeyCode::Down | KeyCode::Char('j') => Some(AppAction::ConfirmMove { delta: 1 }),
             KeyCode::Enter => Some(AppAction::ConfirmActivate),
-            KeyCode::Char('y') => Some(AppAction::ConfirmQuit(true)),
-            KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmQuit(false)),
-            KeyCode::Char('s') => Some(AppAction::ConfirmQuitSave),
-            KeyCode::Char('S') => Some(AppAction::ConfirmQuitSaveInPlace),
+            KeyCode::Char('1') | KeyCode::Char('s') => Some(AppAction::ConfirmQuitSave),
+            KeyCode::Char('2') | KeyCode::Char('S') => Some(AppAction::ConfirmQuitSaveInPlace),
+            KeyCode::Char('3') | KeyCode::Char('y') => Some(AppAction::ConfirmQuit(true)),
+            KeyCode::Char('4') | KeyCode::Char('n') | KeyCode::Esc => {
+                Some(AppAction::ConfirmQuit(false))
+            }
             _ => None,
         },
         Mode::OpenPath => match key.code {
@@ -310,9 +312,11 @@ fn map_key(key: KeyEvent, mode: Mode) -> Option<AppAction> {
             KeyCode::Up | KeyCode::Char('k') => Some(AppAction::ConfirmMove { delta: -1 }),
             KeyCode::Down | KeyCode::Char('j') => Some(AppAction::ConfirmMove { delta: 1 }),
             KeyCode::Enter => Some(AppAction::ConfirmActivate),
-            KeyCode::Char('y') => Some(AppAction::ConfirmOpen(true)),
-            KeyCode::Char('n') | KeyCode::Esc => Some(AppAction::ConfirmOpen(false)),
-            KeyCode::Char('s') => Some(AppAction::ConfirmOpenSave),
+            KeyCode::Char('1') | KeyCode::Char('s') => Some(AppAction::ConfirmOpenSave),
+            KeyCode::Char('2') | KeyCode::Char('y') => Some(AppAction::ConfirmOpen(true)),
+            KeyCode::Char('3') | KeyCode::Char('n') | KeyCode::Esc => {
+                Some(AppAction::ConfirmOpen(false))
+            }
             _ => None,
         },
     }

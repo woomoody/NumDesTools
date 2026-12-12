@@ -201,9 +201,9 @@ fn quit_dialog_is_fully_chinese() {
     for expected in [
         "退出确认",
         "有未保存的改动",
-        "时间戳另存并退出",
-        "原地覆盖并退出",
-        "放弃并退出",
+        "另存为并退出",
+        "覆盖原文件并退出",
+        "放弃改动并退出",
     ] {
         assert!(
             screen.contains(expected),
