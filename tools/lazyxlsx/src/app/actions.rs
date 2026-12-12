@@ -1342,7 +1342,7 @@ fn request_open_path(app: &mut App, open_path: PathBuf) {
         app.open_confirm_path = Some(open_path);
         app.confirm_selected = 0;
         app.status = String::from(
-            "有未保存改动：↑/↓ 选择 · Enter 确认（s 另存并打开 / y 放弃并打开 / n 取消）",
+            "有未保存改动：1/s 另存为后打开 · 2/y 放弃并打开 · 3/n 返回 · ↑↓/j/k + Enter",
         );
         return;
     }
@@ -1409,8 +1409,9 @@ fn request_quit(app: &mut App) {
     if app.dirty {
         app.mode = Mode::QuitConfirm;
         app.confirm_selected = 0;
-        app.status =
-            String::from("有未保存改动：↑/↓ 选择 · Enter 确认（s 另存并退出 / y 放弃 / n 取消）");
+        app.status = String::from(
+            "有未保存改动：1/s 另存并退出 · 2/S 覆盖并退出 · 3/y 放弃 · 4/n 返回 · ↑↓/j/k + Enter",
+        );
         return;
     }
     app.quit_requested = true;

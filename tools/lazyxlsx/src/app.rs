@@ -69,7 +69,7 @@ pub fn confirm_options(mode: Mode) -> &'static [(ConfirmChoice, &'static str)] {
         Mode::QuitConfirm => &[
             (
                 ConfirmChoice::QuitSaveAs,
-                "1 / s   另存为并退出（原名_时间戳.xlsx，同目录）",
+                "1 / s   另存为并退出（同目录原名_时间戳.xlsx，原文件不动）",
             ),
             (
                 ConfirmChoice::QuitOverwrite,
@@ -81,7 +81,7 @@ pub fn confirm_options(mode: Mode) -> &'static [(ConfirmChoice, &'static str)] {
         Mode::OpenConfirm => &[
             (
                 ConfirmChoice::OpenSaveAs,
-                "1 / s   另存为后打开（原名_时间戳.xlsx）",
+                "1 / s   另存为后打开（同目录原名_时间戳.xlsx，原文件不动）",
             ),
             (ConfirmChoice::OpenDiscard, "2 / y   放弃改动并打开"),
             (ConfirmChoice::Cancel, "3 / n   返回，不打开"),
