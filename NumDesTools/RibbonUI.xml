@@ -129,6 +129,7 @@
                                         <button id='Button_CardRatioSim' size='large' label='万能卡概率' image='nd_万能卡概率' screentip='相册万能卡概率模拟' onAction='OnButtonClick' tag='万能卡概率' />
                                 </group>
                                 <group id='NormalFun' label='杂项'>
+                                        <button id='LazyUsage' size='large' label='AI负载监控' image='nd_插件日志' onAction='OnButtonClick' screentip='打开本机 Hermes 监控，越线响铃，Q 退出' tag='AI负载监控' />
                                         <button id='ShowDnaLog' size='large' getLabel='GetLableText' image='nd_插件日志' onAction='OnButtonClick' screentip='展示插件Log' tag='插件日志开关' />
                                         <button id='GlobalVariableDefault' size='large' label='默认配置' image='nd_默认配置' onAction='OnButtonClick' screentip='恢复插件配置为默认' tag='默认配置' />
                                 </group>

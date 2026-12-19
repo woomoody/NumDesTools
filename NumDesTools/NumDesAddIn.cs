@@ -384,6 +384,7 @@ public partial class NumDesAddIn : ExcelRibbon, IExcelAddIn
             ["CheckFileFormat"] = CheckFileFormat_Click,
             ["CopyFileName"] = CopyFileName_Click,
             ["CopyFilePath"] = CopyFilePath_Click,
+            ["LazyUsage"] = _ => OpenUsageMonitor(),
             ["ShowDnaLog"] = ShowDnaLog_Click,
             ["GlobalVariableDefault"] = GlobalVariableDefault_Click,
             ["Button15"] = AliceBigRicher_Click,
