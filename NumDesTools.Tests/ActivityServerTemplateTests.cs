@@ -196,7 +196,24 @@ public class ActivityServerTemplateTests
     [Fact]
     public void MissingVersionFieldsPreserveBaselineAndAllowLaterIncrementalCsv()
     {
-        string[] row = ["10", "活动", "-1", "7", "2", "", "", "8", "无活动组", "660", "旧", "说明", "任务", "备注", "来源"];
+        string[] row =
+        [
+            "10",
+            "活动",
+            "-1",
+            "7",
+            "2",
+            "",
+            "",
+            "8",
+            "无活动组",
+            "660",
+            "旧",
+            "说明",
+            "任务",
+            "备注",
+            "来源",
+        ];
         var prior = ActivityServerTemplates.Merge(null, row, null);
         var local = row.ToArray();
         Array.Fill(local, "", 9, 6);
@@ -215,7 +232,107 @@ public class ActivityServerTemplateTests
         Assert.Equal("", next.Values[11]);
         Assert.Equal("人工", next.Values[12]);
         Assert.Equal("660", next.Values[9]);
-        Assert.Equal("任务", next.State.Written[12]);
+        Assert.Null(next.State.Written[12]);
+        Assert.Null(next.State.Written[11]);
+    }
+
+    [Theory]
+    [InlineData("offline")]
+    [InlineData("partial")]
+    [InlineData("removed")]
+    [InlineData("csv")]
+    public void ManualOwnershipSurvivesReturningToOldAutomaticValue(string mode)
+    {
+        string[] row =
+        [
+            "10",
+            "活动",
+            "-1",
+            "7",
+            "2",
+            "",
+            "",
+            "8",
+            "无活动组",
+            "660",
+            "原批次",
+            "原说明",
+            "",
+            "",
+            "",
+        ];
+        var first = ActivityServerTemplates.Compare(new(), new() { ["10"] = row }, new());
+        var manual = row.ToArray();
+        manual[10] = "";
+        manual[11] = "人工";
+        var source = row.ToArray();
+        source[10] = mode == "offline" ? "" : "第二批";
+        source[11] = "";
+        var seen = ActivityServerTemplates.Compare(
+            new() { ["10"] = manual },
+            mode is "removed" or "partial" ? new() : new() { ["10"] = source },
+            first.States,
+            partialSnapshot: mode == "partial"
+        );
+        var prior = ActivityServerTemplates.Deserialize(seen.Serialize());
+        Assert.Null(prior["2:10"].Written[10]);
+        Assert.Null(prior["2:10"].Written[11]);
+        Assert.Equal("原批次", first.States["2:10"].Written[10]);
+        foreach (var batch in new[] { "第三批", "第四批" })
+        {
+            source[10] = batch;
+            source[11] = "新说明";
+            source[12] = batch;
+            var next = ActivityServerTemplates.Compare(
+                new() { ["10"] = row },
+                new() { ["10"] = source },
+                prior
+            );
+            row = next.Changes["10"].Values;
+            Assert.Equal("原批次", row[10]);
+            Assert.Equal("原说明", row[11]);
+            Assert.Equal(batch, row[12]);
+            prior = ActivityServerTemplates.Deserialize(next.Serialize());
+        }
+    }
+
+    [Fact]
+    public void EqualValueFormulaIsProtectedEvenAfterReplacementWithLiteral()
+    {
+        string[] row =
+        [
+            "10",
+            "活动",
+            "-1",
+            "7",
+            "2",
+            "",
+            "",
+            "8",
+            "无活动组",
+            "660",
+            "旧",
+            "",
+            "",
+            "",
+            "",
+        ];
+        var first = ActivityServerTemplates.Compare(new(), new() { ["10"] = row }, new());
+        var seen = ActivityServerTemplates.Compare(
+            new() { ["10"] = row },
+            new(),
+            first.States,
+            partialSnapshot: true,
+            formulaColumns: new() { ["10"] = [10, 11] }
+        );
+        var saved = ActivityServerTemplates.Deserialize(seen.Serialize())["2:10"];
+        Assert.Null(saved.Written[10]);
+        Assert.Null(saved.Written[11]);
+        var source = row.ToArray();
+        source[10] = "新";
+        source[11] = "非空";
+        Assert.Equal(row, ActivityServerTemplates.Merge(row, source, saved).Values);
+        Assert.Equal(row, ActivityServerTemplates.Merge(row, source, null, [11]).Values);
     }
 
     [Fact]

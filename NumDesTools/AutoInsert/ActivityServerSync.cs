@@ -49,6 +49,8 @@ internal static class ActivityServerSync
         int last = sheet.UsedRange.Row + sheet.UsedRange.Rows.Count - 1;
         Excel.Range area = sheet.Range["A1", "O" + last];
         object[,] data = area.Value2;
+        object[,] formulas = area.Formula;
+        var formulaColumns = new Dictionary<string, HashSet<int>>();
         bool extend = Enumerable.Range(10, 6).All(i => data[1, i] == null);
         for (int j = 1; j <= (extend ? 9 : 15); j++)
             if (Text(data[1, j]) != Headers[j - 1])
@@ -62,6 +64,14 @@ internal static class ActivityServerSync
                 throw new InvalidDataException($"活动模板第{i}行缺 ID 或扩展区域有数据");
             existing.Add(row[0], row);
             locations.Add(row[0], i);
+            for (int j = 1; j <= 15; j++)
+            {
+                if (formulas[i, j] is not string text || !text.StartsWith('='))
+                    continue;
+                if (!formulaColumns.TryGetValue(row[0], out var columns))
+                    formulaColumns[row[0]] = columns = new();
+                columns.Add(j - 1);
+            }
         }
         Excel.Worksheet? ledger = null;
         foreach (Excel.Worksheet ws in book.Worksheets)
@@ -90,7 +100,13 @@ internal static class ActivityServerSync
         using var reader = useCsv ? File.OpenText(csvPath) : null;
         var snapshot = reader == null ? null : ReadSnapshot(reader);
         var plan = Catalog.Load(book.Path).Plan(existing, Defaults(book), snapshot);
-        var batch = Compare(existing, plan.Rows, previous, partialSnapshot: useCsv);
+        var batch = Compare(
+            existing,
+            plan.Rows,
+            previous,
+            partialSnapshot: useCsv,
+            formulaColumns: formulaColumns
+        );
         var append = batch
             .Changes.Where(x => !existing.ContainsKey(x.Key) && x.Value.Values.Length != 0)
             .ToArray();

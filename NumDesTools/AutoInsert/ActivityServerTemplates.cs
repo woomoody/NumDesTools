@@ -30,8 +30,29 @@ internal static class ActivityServerTemplates
 
     internal sealed record Change(string[] Values, Baseline State, string Status);
 
-    internal static Change Merge(string[]? current, string[]? source, Baseline? previous)
+    // Ownership is one-way. Never mutate the caller's checkpoint before write verification.
+    private static Baseline Observe(Baseline prior, string[] current, HashSet<int>? formulas)
     {
+        string?[]? copy = null;
+        for (int i = 0; i < prior.Written.Length; i++)
+            if (
+                prior.Written[i] is { } last
+                && (current[i] != last || formulas?.Contains(i) == true)
+            )
+                (copy ??= prior.Written.ToArray())[i] = null;
+        return copy == null ? prior : prior with { Written = copy };
+    }
+
+    internal static Change Merge(
+        string[]? current,
+        string[]? source,
+        Baseline? previous,
+        HashSet<int>? formulas = null
+    )
+    {
+        var original = previous;
+        if (previous != null && current != null)
+            previous = Observe(previous, current, formulas);
         if (source == null)
             return new(
                 current!,
@@ -44,7 +65,7 @@ internal static class ActivityServerTemplates
         var values = current?.ToArray() ?? new string[source.Length];
         var owned = previous?.Written.ToArray() ?? new string?[source.Length];
         var input = source.ToArray();
-        bool conflict = false;
+        bool conflict = !ReferenceEquals(original, previous);
         for (int i = 0; i < source.Length; i++)
         {
             // Missing metadata (offline or partial CSV) is not a request to erase it.
@@ -54,15 +75,19 @@ internal static class ActivityServerTemplates
                 continue;
             }
             // Existing template business columns are manual, including intentional blanks.
-            if (previous == null && current != null && (i < 9 || current[i] != ""))
+            if (
+                previous == null
+                && current != null
+                && (i < 9 || current[i] != "" || formulas?.Contains(i) == true)
+            )
             {
                 if (i >= 9 && current[i] != source[i])
                     conflict = true;
                 continue;
             }
-            if (previous != null && (owned[i] == null || current![i] != owned[i]))
+            if (previous != null && owned[i] == null)
             {
-                conflict |= owned[i] != null || (i >= 9 && current![i] != source[i]);
+                conflict |= current![i] != source[i] && (i >= 9 || previous.Input[i] != source[i]);
                 continue;
             }
             values[i] = source[i];
@@ -209,10 +234,28 @@ internal static class ActivityServerTemplates
         Dictionary<string, string[]> existing,
         Dictionary<string, string[]> proposed,
         Dictionary<string, Baseline> previous,
-        bool partialSnapshot = false
+        bool partialSnapshot = false,
+        Dictionary<string, HashSet<int>>? formulaColumns = null
     )
     {
         var states = new Dictionary<string, Baseline>(previous);
+        // Also observe IDs outside the current CSV and rows blocked by a kind conflict.
+        foreach (var (key, state) in previous)
+        {
+            var id = state.Input[0];
+            if (
+                existing.TryGetValue(id, out var row)
+                && (
+                    (partialSnapshot && !proposed.ContainsKey(id))
+                    || row[4] != state.Input[4]
+                    || (
+                        proposed.TryGetValue(id, out var candidate)
+                        && candidate[4] != state.Input[4]
+                    )
+                )
+            )
+                states[key] = Observe(state, row, formulaColumns?.GetValueOrDefault(id));
+        }
         var changes = new Dictionary<string, Change>();
         foreach (var id in proposed.Keys.Union(previous.Values.Select(x => x.Input[0])))
         {
@@ -221,7 +264,7 @@ internal static class ActivityServerTemplates
             var source = proposed.GetValueOrDefault(id);
             var current = existing.GetValueOrDefault(id);
             var key = (source ?? current)?[4] + ":" + id;
-            var prior = previous.GetValueOrDefault(key);
+            var prior = states.GetValueOrDefault(key);
             if (
                 (prior != null && current == null)
                 || (current != null && current[4] != (source ?? current)[4])
@@ -234,8 +277,8 @@ internal static class ActivityServerTemplates
                 // Do not resurrect deleted rows or transfer ownership across kinds.
                 var saved =
                     prior
-                    ?? previous.GetValueOrDefault("1:" + id)
-                    ?? previous.GetValueOrDefault("2:" + id);
+                    ?? states.GetValueOrDefault("1:" + id)
+                    ?? states.GetValueOrDefault("2:" + id);
                 changes[id] = new(
                     current ?? [],
                     saved ?? new(source!, new string?[Headers.Length]),
@@ -243,7 +286,7 @@ internal static class ActivityServerTemplates
                 );
                 continue;
             }
-            var change = Merge(current, source, prior);
+            var change = Merge(current, source, prior, formulaColumns?.GetValueOrDefault(id));
             changes.Add(id, change);
             states[key] = change.State;
         }
@@ -328,7 +371,9 @@ internal static class ActivityServerTemplates
                     || !propose().Rows.TryGetValue(id, out var resolved)
                     || resolved[flag] != "1"
                 )
-                    throw new InvalidDataException($"{id} 活动组标记冲突，请核对活动关闭时间和是否活动组");
+                    throw new InvalidDataException(
+                        $"{id} 活动组标记冲突，请核对活动关闭时间和是否活动组"
+                    );
                 row[close] = resolved[close];
                 row[flag] = resolved[flag];
             }
