@@ -1,5 +1,4 @@
 using System.Text;
-using MiniExcelLibs;
 using NumDesTools;
 using NumDesTools.Activity;
 using NumDesTools.AutoInsert;
@@ -36,7 +35,7 @@ public static class ExcelDataAutoInsertActivityServer
         var fixSheet = indexWk.Worksheets["活动模板"];
         var lifeTypeSheet = indexWk.Worksheets["生命周期"];
 
-        var fixData = PubMetToExcel.ExcelDataToList(fixSheet);
+        (List<object>, List<List<object>>) fixData = PubMetToExcel.ExcelDataToList(fixSheet);
         var fixTitle = fixData.Item1;
         List<List<object>> fixDataList = fixData.Item2;
         //删除活动名或者活动id列为空的数据
@@ -82,7 +81,7 @@ public static class ExcelDataAutoInsertActivityServer
         var sourceData = new List<(string, double, double, int, int, int, string)>();
         var errorLog = new StringBuilder();
 
-        for (int col = 1; col <= sourceMaxCol - 3 + 1; col++)
+        for (int col = 1; col <= sourceMaxCol - 5 + 1; col++)
         {
             for (int row = 1; row <= sourceMaxRow - 3 + 1; row++)
             {
@@ -186,6 +185,51 @@ public static class ExcelDataAutoInsertActivityServer
                 );
         }
 
+        // Keep the workbook authoritative. Resolve missing schedule keys in memory only.
+        if (fixTitle.Contains("活动枚举类型"))
+        {
+            try
+            {
+                if (!fixTitle.Take(9).SequenceEqual(ActivityServerTemplates.Headers.Take(9)))
+                    throw new InvalidDataException("活动模板前九列与标准表头不符");
+                var catalog = ActivityServerTemplates.Catalog.Load((string)indexWk.Path);
+                var existing = fixDataList.ToDictionary(
+                    row => row[fixIds].ToString()!,
+                    row => row.Select(v => v?.ToString() ?? "").ToArray()
+                );
+                var missing = sourceData.Select(x => x.Item1)
+                    .Except(fixDataList.Select(row => row[nameOrId].ToString())).ToHashSet();
+                var scheduled = sourceData.Select(x => x.Item1).ToHashSet();
+                var planned = new Lazy<ActivityServerTemplates.Proposal>(() =>
+                    catalog.Plan(existing, ActivityServerSync.Defaults((Workbook)indexWk), null)
+                );
+                catalog.PrepareExport(
+                    fixDataList.Where(row => scheduled.Contains(row[nameOrId].ToString()!)),
+                    () => planned.Value
+                );
+                if (missing.Count > 0)
+                {
+                    var proposal = planned.Value;
+                    foreach (var group in proposal.Rows.Values.GroupBy(row => row[nameOrId]))
+                    {
+                        if (!missing.Contains(group.Key) || group.Count() != 1)
+                            continue;
+                        var row = group.Single();
+                        if (!existing.ContainsKey(row[0]))
+                            fixDataList.Add(row.Cast<object>().ToList());
+                    }
+                }
+                var continuous = fixDataList.Where(row => catalog.ContinuousIds.Contains(row[fixIds].ToString()!))
+                    .Select(row => row[nameOrId].ToString()!).ToHashSet();
+                sourceData = ActivityServerGenerationHelper.Coalesce(sourceData, continuous);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"活动模板补缺失败：{ex.Message}");
+                return;
+            }
+        }
+
         // 构建本次批量处理的活动ID集合（用于续开链路检测）
         var batchIds = new HashSet<string>();
         foreach (var a in sourceData)
@@ -231,29 +275,9 @@ public static class ExcelDataAutoInsertActivityServer
                 continue;
             }
 
-            var sourceStartTimeLong = (long)
-                (DateTime.FromOADate(a.Item2).ToUniversalTime() - unixEpoch).TotalSeconds;
-            var sourceEndTimeLong = (long)
-                (
-                    DateTime
-                        .FromOADate(a.Item2 + a.Item6 - a.Item5 + 1 - OneMinuteInDays)
-                        .ToUniversalTime() - unixEpoch
-                ).TotalSeconds;
-
-            string ConvertToDateString(double oaDate, object hoursOffset)
-            {
-                double hoursOffsetDou = Convert.ToDouble(hoursOffset);
-                return DateTime
-                    .FromOADate(oaDate)
-                    .AddHours(hoursOffsetDou * 24)
-                    .ToString(CultureInfo.InvariantCulture);
-            }
-
-            long ConvertToUnixTime(long baseTime, object hoursOffset)
-            {
-                double hoursOffsetDou = Convert.ToDouble(hoursOffset);
-                return baseTime + (long)(hoursOffsetDou * 24 * 3600);
-            }
+            string[] times = ActivityServerGenerationHelper.Times(
+                a.Item2, a.Item6 - a.Item5 + 1, fixDataMatch[fixPush], fixDataMatch[fixCloses]
+            );
 
             var targetId = fixDataMatch[fixIds].ToString();
             var targetName = a.Item1;
@@ -298,49 +322,7 @@ public static class ExcelDataAutoInsertActivityServer
                     );
                 }
             }
-            var targetPushTimeString = ConvertToDateString(a.Item2, fixDataMatch[fixPush]);
-            var targetPushTimeLong = ConvertToUnixTime(sourceStartTimeLong, fixDataMatch[fixPush]);
-            var targetPushEndTimeString = ConvertToDateString(
-                a.Item2 + a.Item6 - a.Item5 + 1 - OneMinuteInDays,
-                0
-            //fixDataMatch[fixPushEnds]
-            );
-            var targetPushEndTimeLong = ConvertToUnixTime(
-                sourceEndTimeLong,
-                0
-            //fixDataMatch[fixPushEnds]
-            );
-            var targetPreHeatTimeString = ConvertToDateString(
-                a.Item2,
-                0 /*fixDataMatch[fixPreHeats]*/
-            );
-            var targetPreHeatTimeLong = ConvertToUnixTime(
-                sourceStartTimeLong,
-                0
-            //fixDataMatch[fixPreHeats]
-            );
-            var targetOpenTimeString = ConvertToDateString(
-                a.Item2,
-                0 /*fixDataMatch[fixOpens]*/
-            );
-            var targetOpenTimeLong = ConvertToUnixTime(
-                sourceStartTimeLong,
-                0 /*fixDataMatch[fixOpens]*/
-            );
-            var targetEndTimeString = ConvertToDateString(
-                a.Item3 - OneMinuteInDays,
-                0
-                    /*fixDataMatch[fixEnds] */+ 1
-            );
-            var targetEndTimeLong = ConvertToUnixTime(
-                sourceEndTimeLong,
-                0 /*fixDataMatch[fixEnds]*/
-            );
-            var targetCloseTimeString = ConvertToDateString(
-                a.Item3 - OneMinuteInDays,
-                fixDataMatch[fixCloses] + 1
-            );
-            var targetCloseTimeLong = ConvertToUnixTime(sourceEndTimeLong, fixDataMatch[fixCloses]);
+
             var targetActGroup = fixDataMatch[isActGroup].ToString();
             var targetOpenCondition = fixDataMatch[openCondition]?.ToString() ?? "";
             if (targetOpenCondition == "\"{}\"" || targetOpenCondition == "")
@@ -352,7 +334,7 @@ public static class ExcelDataAutoInsertActivityServer
             }
             var targetLifeType = fixDataMatch[lifeType];
             string targetLifeValue;
-            if (targetLifeType == null)
+            if (string.IsNullOrEmpty(targetLifeType?.ToString()))
             {
                 targetLifeValue = "";
             }
@@ -381,18 +363,7 @@ public static class ExcelDataAutoInsertActivityServer
             targetDataList.Add([
                 targetId,
                 targetName,
-                targetPushTimeString,
-                targetPushTimeLong.ToString(),
-                targetPushEndTimeString,
-                targetPushEndTimeLong.ToString(CultureInfo.InvariantCulture),
-                targetPreHeatTimeString,
-                targetPreHeatTimeLong.ToString(),
-                targetOpenTimeString,
-                targetOpenTimeLong.ToString(),
-                targetEndTimeString,
-                targetEndTimeLong.ToString(CultureInfo.InvariantCulture),
-                targetCloseTimeString,
-                targetCloseTimeLong.ToString(CultureInfo.InvariantCulture),
+                .. times,
                 targetActGroup,
                 targetOpenCondition,
                 targetLifeValue,
@@ -851,259 +822,21 @@ public static class ExcelDataAutoInsertActivityServer
 
     public static void ModeDataUpdate()
     {
-        var wk = AppServices.App.ActiveWorkbook;
-        var basePath = wk.Path;
-
-        var baseList = PubMetToExcel.GetExcelListObjects("活动枚举", "活动枚举");
-        if (baseList == null)
+        try
         {
-            MessageBox.Show("活动枚举 中的名称表-【活动枚举】不存在");
-            return;
-        }
-        if (baseList.DataBodyRange == null)
-        {
-            MessageBox.Show("活动枚举表无数据行");
-            return;
-        }
-        object[,] baseHeaderArray = baseList.HeaderRowRange.Value2;
-        object[,] baseArray = baseList.DataBodyRange.Value2;
-        var baseDic = ActivityDataUpdateHelper.BuildActivityEnumDefaults(
-            baseHeaderArray,
-            baseArray
-        );
-
-        var activityGroup = basePath + @"\ActivityClientHierarchyGroupData.xlsx";
-        var activityGroupSheetName = "Sheet1";
-        var activityGroupData = MiniExcel.Query(
-            activityGroup,
-            sheetName: activityGroupSheetName,
-            startCell: "B2",
-            useHeaderRow: true
-        );
-        var activityGroupRows = activityGroupData.Skip(3).ToList();
-        var activityGroupSub = basePath + @"\ActivityClientHierarchyData.xlsx";
-        var activityGroupSubSheetName = "Sheet1";
-        var activityGroupSubData = MiniExcel.Query(
-            activityGroupSub,
-            sheetName: activityGroupSubSheetName,
-            startCell: "B2",
-            useHeaderRow: true
-        );
-        var activty = basePath + @"\ActivityClientData.xlsx";
-        var activtySheetName = "Sheet1";
-        var activtyData = MiniExcel.Query(
-            activty,
-            sheetName: activtySheetName,
-            startCell: "B2",
-            useHeaderRow: true
-        );
-
-        // 预先处理activityData，建立id到type的映射
-        var activityDataMap = new Dictionary<string, List<string>>();
-        var activityIdList = new List<string>();
-        foreach (var activtyRow in activtyData.Skip(3))
-        {
-            if (activtyRow is IDictionary<string, object> activtyRowDict)
+            string report = ActivityServerSync.Run(AppServices.App.ActiveWorkbook);
+            if (report.Length > 800)
             {
-                string id = activtyRowDict["id"]?.ToString();
-                string type = activtyRowDict["type"]?.ToString();
-                string comment = activtyRowDict["#备注"]?.ToString();
-
-                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(type))
-                {
-                    activityDataMap[id] = new List<string> { comment, type };
-                }
-
-                activityIdList.Add(id);
+                ErrorLogCtp.DisposeCtp();
+                ErrorLogCtp.CreateCtp(report);
+                report = string.Join("\n", report.Split('\n').Take(2)) + "\n详情见错误日志。";
             }
+            MessageBox.Show(report);
         }
-        var activityDataIds = new HashSet<string>(activityDataMap.Keys, StringComparer.Ordinal);
-
-        // 预先处理activityGroupSubData，建立id到activityID的映射
-        var subDataMap = new Dictionary<string, string>();
-        foreach (var subRow in activityGroupSubData.Skip(3))
+        catch (Exception ex)
         {
-            if (subRow is IDictionary<string, object> subRowDict)
-            {
-                string id = subRowDict["id"]?.ToString();
-                string activityId = subRowDict["activityIds"]?.ToString();
-
-                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(activityId))
-                {
-                    subDataMap[id] = activityId; // 假设id是唯一的，否则使用Add方法
-                }
-            }
+            MessageBox.Show($"同步失败：{ex.Message}。如有部分写入，请勿保存，重新打开核对。");
         }
-
-        var activityGroupIdList = new List<string>();
-        foreach (var row in activityGroupRows)
-        {
-            if (row is IDictionary<string, object> groupRowDict)
-            {
-                var activityGroupId = groupRowDict["id"]?.ToString();
-                if (!string.IsNullOrEmpty(activityGroupId))
-                    activityGroupIdList.Add(activityGroupId);
-            }
-        }
-        var activityGroupIds = new HashSet<string>(activityGroupIdList, StringComparer.Ordinal);
-        var activityInfo = new Dictionary<string, List<string>>();
-        var activityInfoIds = new HashSet<string>(StringComparer.Ordinal);
-        // 处理activityGroupData
-        foreach (var row in activityGroupRows)
-        {
-            if (row is IDictionary<string, object> rowDict)
-            {
-                string activityGroupId = rowDict["id"]?.ToString();
-                string hierarchyActivityIDs = rowDict["hierarchyActivityIDs"]?.ToString();
-                string activityGroupComment = rowDict["#备注"]?.ToString();
-
-                if (
-                    !string.IsNullOrEmpty(activityGroupId)
-                    && !string.IsNullOrEmpty(hierarchyActivityIDs)
-                )
-                {
-                    // 处理hierarchyActivityIDs格式：[id1,id2,id3]
-                    var hierarchyActivityIDsNums = hierarchyActivityIDs
-                        .Trim('[', ']')
-                        .Split(',')
-                        .Select(s => s.Trim())
-                        .Where(s => !string.IsNullOrEmpty(s))
-                        .ToList();
-
-                    if (hierarchyActivityIDsNums.Count == 0)
-                        continue;
-
-                    foreach (var hierarchyActivityIDsNum in hierarchyActivityIDsNums)
-                    {
-                        // 通过活动id查找具体信息
-                        var activityId = ActivityDataUpdateHelper.ResolveConfiguredActivityId(
-                            hierarchyActivityIDsNum,
-                            subDataMap,
-                            activityDataIds
-                        );
-                        if (activityId is null)
-                            continue;
-
-                        var activityComment = activityDataMap[activityId][0];
-                        var activityType = activityDataMap[activityId][1];
-
-                        List<string> activityBaseInfo;
-                        if (baseDic.ContainsKey(activityType))
-                        {
-                            activityBaseInfo = baseDic[activityType];
-                        }
-                        else
-                        {
-                            activityBaseInfo = baseDic["通用"];
-                        }
-                        var activityAllInfo = new List<string>();
-                        activityAllInfo.Add(activityId);
-                        activityAllInfo.Add(activityComment);
-                        activityAllInfo.AddRange(activityBaseInfo);
-                        activityAllInfo.Add(activityType);
-                        activityAllInfo.Add(activityGroupId); // 标记归属的活动组
-                        if (activityAllInfo.Any())
-                        {
-                            activityInfo[activityId] =
-                                ActivityDataUpdateHelper.InsertActivityGroupFlag(
-                                    activityAllInfo,
-                                    activityId,
-                                    activityGroupIds
-                                );
-                            activityInfoIds.Add(activityId);
-                        }
-                    }
-                    var firstActivityId = ActivityDataUpdateHelper.FindFirstMappedActivityId(
-                        hierarchyActivityIDsNums,
-                        subDataMap,
-                        activityInfoIds
-                    );
-                    if (firstActivityId is not null)
-                    {
-                        var activityGroupAllInfo = new List<string>(
-                            activityInfo[firstActivityId]
-                        );
-                        activityGroupAllInfo[ActivityDataUpdateHelper.ActivityGroupFlagIndex] =
-                            ActivityDataUpdateHelper.GetActivityGroupFlag(
-                                activityGroupId,
-                                activityGroupIds
-                            );
-                        activityGroupAllInfo[0] = activityGroupId;
-                        activityGroupAllInfo[1] = activityGroupComment;
-                        activityGroupAllInfo[^1] = activityGroupId;
-                        if (activityGroupAllInfo.Any())
-                        {
-                            activityInfo[activityGroupId] = activityGroupAllInfo;
-                            activityInfoIds.Add(activityGroupId);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 检查重复ID
-        var repeatKeyList = activityIdList.Intersect(activityGroupIdList).ToList();
-        if (repeatKeyList.Count > 0)
-        {
-            string repeatKeys = string.Join(", ", repeatKeyList);
-            MessageBox.Show($"存在重复活动ID，无法继续写入：{repeatKeys}");
-            return;
-        }
-
-        // 处理剩余activityData
-        foreach (var activity in activityDataMap)
-        {
-            string activityId = activity.Key;
-            string activityComment;
-            string activityType;
-
-            if (!activityInfo.ContainsKey(activityId))
-            {
-                activityComment = activityDataMap[activityId][0];
-                activityType = activityDataMap[activityId][1];
-                List<string> activityBaseInfo;
-                if (baseDic.ContainsKey(activityType))
-                {
-                    activityBaseInfo = baseDic[activityType];
-                }
-                else
-                {
-                    activityBaseInfo = baseDic["通用"];
-                }
-                var activityAllInfo = new List<string>();
-                activityAllInfo.Add(activityId);
-                activityAllInfo.Add(activityComment);
-                activityAllInfo.AddRange(activityBaseInfo);
-                activityAllInfo.Add(activityType);
-                activityAllInfo.Add("无活动组"); // 标记归属的活动组
-                if (activityAllInfo.Any())
-                {
-                    activityInfo[activityId] = ActivityDataUpdateHelper.InsertActivityGroupFlag(
-                        activityAllInfo,
-                        activityId,
-                        activityGroupIds
-                    );
-                    activityInfoIds.Add(activityId);
-                }
-            }
-        }
-        // 写入数据
-        var activityArray = PubMetToExcel.DictionaryTo2DArray(activityInfo, maxCols: 9);
-
-        var activityList = PubMetToExcel.GetExcelListObjects("活动模板", "活动模板");
-        if (activityList == null)
-        {
-            MessageBox.Show("活动模板 中的名称表-【活动模板】不存在");
-            return;
-        }
-
-        var rowMax = activityArray.GetLength(0);
-        PubMetToExcel.WriteExcelDataC("活动模板", 1, 10000, 0, 8, null);
-        PubMetToExcel.WriteExcelDataC("活动模板", 1, rowMax, 0, 8, activityArray);
-
-        activityList.Resize(
-            activityList.Range.Resize[rowMax + 1, activityList.Range.Columns.Count]
-        );
     }
 
     internal static Dictionary<string, List<string>> BuildFollowUpTargetMap(string templateDir)
@@ -1208,6 +941,56 @@ internal readonly record struct ActivityNameParts(string LookupName, string Acti
 
 internal static class ActivityServerGenerationHelper
 {
+    internal static List<(string, double, double, int, int, int, string)> Coalesce(
+        List<(string, double, double, int, int, int, string)> source,
+        HashSet<string> continuous
+    )
+    {
+        var result = new List<(string, double, double, int, int, int, string)>();
+        for (var i = 0; i < source.Count; i++)
+        {
+            var row = source[i];
+            // Multi-day merged ranges are independent runs, even for a continuous activity.
+            if (i > 0 && row.Item5 == row.Item6 && source[i - 1].Item5 == source[i - 1].Item6
+                && continuous.Contains(row.Item1))
+            {
+                var last = result[^1];
+                if (last.Item1 == row.Item1 && last.Item7 == row.Item7
+                    && last.Item4 == row.Item4 && last.Item6 + 1 == row.Item5)
+                {
+                    last.Item3 = row.Item3;
+                    last.Item6 = row.Item6;
+                    result[^1] = last;
+                    continue;
+                }
+            }
+            result.Add(row);
+        }
+        return result;
+    }
+
+    // VBA uses the first date and merged height, not the last row's cached date.
+    internal static string[] Times(double start, int days, object push, object close)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(days);
+        var open = DateTime.FromOADate(start);
+        var end = open.AddDays(days).AddMinutes(-1);
+        var result = new List<string>(12);
+        void Add(DateTime value)
+        {
+            result.Add(value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            var utc = new DateTimeOffset(value, TimeSpan.FromHours(8));
+            result.Add(utc.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
+        }
+        Add(open.AddDays(Convert.ToInt32(push, CultureInfo.InvariantCulture)));
+        Add(end);
+        Add(open);
+        Add(open);
+        Add(end);
+        Add(end.AddDays(Convert.ToInt32(close, CultureInfo.InvariantCulture)));
+        return result.ToArray();
+    }
+
     internal static ActivityNameParts ParseActivityName(string activityName)
     {
         var parts = activityName.Split("：");
