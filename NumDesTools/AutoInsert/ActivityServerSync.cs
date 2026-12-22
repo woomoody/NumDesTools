@@ -77,7 +77,7 @@ internal static class ActivityServerSync
                 .Range["A1", "A" + Math.Max(2, ledger.UsedRange.Rows.Count)]
                 .Value2;
             if (Text(values[1, 1]) == Marker + "csv" && !useCsv)
-                throw new InvalidDataException("缺少上次同步的 " + CsvName);
+                marker = Marker + "csv"; // Retain the last snapshot's provenance offline.
             if (Text(values[1, 1]) != marker && Text(values[1, 1]) != Marker + "local")
                 throw new InvalidDataException("同步表标记不符");
             previous = Deserialize(
@@ -90,7 +90,7 @@ internal static class ActivityServerSync
         using var reader = useCsv ? File.OpenText(csvPath) : null;
         var snapshot = reader == null ? null : ReadSnapshot(reader);
         var plan = Catalog.Load(book.Path).Plan(existing, Defaults(book), snapshot);
-        var batch = Compare(existing, plan.Rows, previous);
+        var batch = Compare(existing, plan.Rows, previous, partialSnapshot: useCsv);
         var append = batch
             .Changes.Where(x => !existing.ContainsKey(x.Key) && x.Value.Values.Length != 0)
             .ToArray();

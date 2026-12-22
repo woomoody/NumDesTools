@@ -194,6 +194,31 @@ public class ActivityServerTemplateTests
     }
 
     [Fact]
+    public void MissingVersionFieldsPreserveBaselineAndAllowLaterIncrementalCsv()
+    {
+        string[] row = ["10", "活动", "-1", "7", "2", "", "", "8", "无活动组", "660", "旧", "说明", "任务", "备注", "来源"];
+        var prior = ActivityServerTemplates.Merge(null, row, null);
+        var local = row.ToArray();
+        Array.Fill(local, "", 9, 6);
+        var offline = ActivityServerTemplates.Merge(row, local, prior.State);
+        Assert.Equal(row, offline.Values);
+        Assert.Equal(row, offline.State.Input);
+        Assert.Equal(row, offline.State.Written);
+        var manual = row.ToArray();
+        manual[11] = "";
+        manual[12] = "人工";
+        local[10] = "新";
+        local[11] = "新说明";
+        local[12] = "新任务";
+        var next = ActivityServerTemplates.Merge(manual, local, offline.State);
+        Assert.Equal("新", next.Values[10]);
+        Assert.Equal("", next.Values[11]);
+        Assert.Equal("人工", next.Values[12]);
+        Assert.Equal("660", next.Values[9]);
+        Assert.Equal("任务", next.State.Written[12]);
+    }
+
+    [Fact]
     public void SavedBaselineRoundTripsAndFailedWriteDoesNotAdvanceIt()
     {
         string[] row =

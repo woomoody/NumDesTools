@@ -43,9 +43,16 @@ internal static class ActivityServerTemplates
             );
         var values = current?.ToArray() ?? new string[source.Length];
         var owned = previous?.Written.ToArray() ?? new string?[source.Length];
+        var input = source.ToArray();
         bool conflict = false;
         for (int i = 0; i < source.Length; i++)
         {
+            // Missing metadata (offline or partial CSV) is not a request to erase it.
+            if (i >= 9 && previous != null && string.IsNullOrWhiteSpace(source[i]))
+            {
+                input[i] = previous.Input[i];
+                continue;
+            }
             // Existing template business columns are manual, including intentional blanks.
             if (previous == null && current != null && (i < 9 || current[i] != ""))
             {
@@ -63,10 +70,10 @@ internal static class ActivityServerTemplates
         }
         string status =
             previous == null || previous.Removed ? "新增"
-            : previous.Input[10] != source[10] ? "改期"
-            : previous.Input.SequenceEqual(source) ? "未变"
+            : previous.Input[10] != input[10] ? "改期"
+            : previous.Input.SequenceEqual(input) ? "未变"
             : "更新";
-        return new(values, new(source.ToArray(), owned), conflict ? status + "·手动冲突" : status);
+        return new(values, new(input, owned), conflict ? status + "·手动冲突" : status);
     }
 
     internal static Dictionary<string, string[]> ReadSnapshot(TextReader reader)
@@ -201,13 +208,16 @@ internal static class ActivityServerTemplates
     internal static Batch Compare(
         Dictionary<string, string[]> existing,
         Dictionary<string, string[]> proposed,
-        Dictionary<string, Baseline> previous
+        Dictionary<string, Baseline> previous,
+        bool partialSnapshot = false
     )
     {
         var states = new Dictionary<string, Baseline>(previous);
         var changes = new Dictionary<string, Change>();
         foreach (var id in proposed.Keys.Union(previous.Values.Select(x => x.Input[0])))
         {
+            if (partialSnapshot && !proposed.ContainsKey(id))
+                continue;
             var source = proposed.GetValueOrDefault(id);
             var current = existing.GetValueOrDefault(id);
             var key = (source ?? current)?[4] + ":" + id;
